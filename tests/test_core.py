@@ -6310,8 +6310,9 @@ if __name__ == "__main__":
             # step_code 만으로 delta 추출(candidate 3) — 코드 내용은 FakeKernel 이 무시.
             repo.add_step(session, Step(step_code="a = 1", wait_after_ms=0))
             repo.add_step(session, Step(step_code="b = 2", wait_after_ms=0))
+            repo.add_step(session, Step(step_code="c = 3", wait_after_ms=0))
 
-            self.step("run_blocks 실행 — step1 성공 / step2 실패 (FakeKernel)")
+            self.step("run_blocks 실행 — step1 성공 / step2 실패 / step3 성공 (FakeKernel)")
             kernel = _FakeKernel({1: True, 2: False})
             asyncio.run(svc.run_blocks(session=session, kernel=kernel))
 
@@ -6324,6 +6325,13 @@ if __name__ == "__main__":
             rsteps = {s["step_id"]: s["status"] for s in reloaded.steps}
             self.assert_equal(rsteps.get(1), "completed", "재로드 step1 status 영속화 필수")
             self.assert_equal(rsteps.get(2), "failed", "재로드 step2 status 영속화 필수")
+
+            self.step("[2026-12-15] 실패해도 다음 스텝 계속 실행 + 실행 결과 기록")
+            self.assert_equal(rsteps.get(3), "completed", "실패 뒤 step3 도 실행")
+            results = {s["step_id"]: s.get("execution_result") for s in reloaded.steps}
+            self.assert_equal(results[2]["success"], False, "실패 기록")
+            self.assert_equal(results[2]["error"], "step 2 강제 실패", "오류 내용 기록")
+            self.assert_true(results[1]["success"] and results[1]["finished_at"], "성공 기록")
 
     def test_236_library_block_aggregates_multistep_imports(self):
         """[devloop] 멀티스텝/혼용 세션의 import 를 라이브러리 블럭이 union 한다.
@@ -14222,6 +14230,405 @@ if __name__ == "__main__":
         self.step("(3) 비-frozen 무회귀 — 기본 스폰은 여전히 python -u 경로")
         self.assert_true('"-u", str(worker_path)' in kernel_src, "비-frozen 커널 스폰 보존")
         self.assert_true('"-u", script_file' in wf_src, "비-frozen 샌드박스 스폰 보존")
+
+    # ──────────────────────────────────────────
+    # AI 사용자 테스트 S1 결함 A/B/C (devloop/AI_USER_TEST.md, 2026-12-15)
+    # ──────────────────────────────────────────
+
+    def _automation_ns(self):
+        """주입 헬퍼를 exec 한 네임스페이스 — Win32 접점만 가짜로 바꿔 비-Windows 에서도 검증.
+
+        ``world``: titles {hwnd: 제목}, fg(현재 앞 창), dialog(열린 저장 창), sent(전송된 키).
+        실제 대화상자/창 검증은 devloop/scenarios/helpers_hidden_desktop.py.
+        """
+        from core.automation_shim import AUTOMATION_HELPERS_SRC
+
+        world = {"titles": {}, "fg": 0, "sent": []}
+        ns: dict = {"force_english_ime": lambda hwnd=None: None}
+
+        def install():
+            exec(AUTOMATION_HELPERS_SRC, ns)  # noqa: S102
+            ns.update(
+                _ohdo_fg=lambda: world["fg"],
+                _ohdo_is_window=lambda h: h in world["titles"],
+                _ohdo_windows=lambda: list(world["titles"]),
+                _ohdo_enum=lambda parent=None: list(world["titles"]) if parent is None else [],
+                _ohdo_title=lambda h: world["titles"].get(h, ""),
+                _ohdo_pid=lambda h: h * 10,
+                _ohdo_hwnd=lambda win: int(win),
+                _ohdo_activate=lambda h: None,  # 기본: 활성화 실패(포그라운드 잠금)
+                _ohdo_attach=lambda h, backend: ("app", h),
+            )
+
+        install()
+        return ns, world, install
+
+    def _fake_runtime(self, world):
+        """pyautogui/pyperclip 과 시계를 가짜로 — 실제 키 입력과 대기 없이 실행."""
+        import contextlib
+        import sys as _sys
+        import types
+        from unittest import mock
+
+        sent = world["sent"]
+        pg = types.SimpleNamespace(
+            hotkey=lambda *k: sent.append(k),
+            press=lambda k: sent.append((k,)),
+            write=lambda t: sent.append(("write", t)),
+        )
+        clip = types.SimpleNamespace(copy=lambda t: sent.append(("copy", t)))
+        clock = [1000.0]
+
+        @contextlib.contextmanager
+        def ctx():
+            with (
+                mock.patch.dict(_sys.modules, {"pyautogui": pg, "pyperclip": clip}),
+                mock.patch("time.time", lambda: clock[0]),
+                mock.patch("time.sleep", lambda s: clock.__setitem__(0, clock[0] + s)),
+            ):
+                yield
+
+        return ctx()
+
+    def _error_of(self, fn) -> str:
+        try:
+            fn()
+        except RuntimeError as e:
+            return str(e)
+        return ""
+
+    def test_250_open_app_window_ignores_user_windows(self):
+        """[AI 사용자 테스트 A] 사용자가 열어 둔 창이 아니라 새로 뜬 창에만 연결한다.
+
+        실측: connect(title_re=".*메모장") 가 사용자의 wy-db-setup-gpo.ps1 메모장에 붙었다.
+        """
+        from unittest import mock
+
+        ns, world, install = self._automation_ns()
+        world["titles"][1] = "wy-db-setup-gpo.ps1 - 메모장"
+        ns["_ohdo_activate"] = lambda h: world.__setitem__("fg", h)
+        launched = []
+
+        def launch(cmd, **kw):
+            launched.append(cmd)
+            world["titles"][2] = "제목 없음 - 메모장"
+
+        def open_notepad(**kw):
+            return ns["open_app_window"](["notepad.exe"], r".*메모장", **kw)
+
+        with self._fake_runtime(world), mock.patch("subprocess.Popen", launch):
+            self.step("(1) 새로 뜬 창(2)에 연결, 사용자 창(1) 미사용")
+            self.assert_equal(open_notepad()[1], 2, "새 창 핸들")
+
+            self.step("(2) 라이브러리 블럭이 다시 실행돼도 세션 창을 재사용 — 창이 늘지 않음")
+            install()
+            ns["_ohdo_activate"] = lambda h: world.__setitem__("fg", h)
+            self.assert_equal(open_notepad()[1], 2, "세션 창 재사용")
+            self.assert_equal(len(launched), 1, "재실행 시 추가 실행 없음")
+
+            self.step("(3) 새 창이 안 뜨면 사용자 창으로 대체하지 않고 예외")
+            del world["titles"][2]
+            with mock.patch("subprocess.Popen", lambda cmd, **kw: None):
+                msg = self._error_of(open_notepad)
+                self.assert_true("새 창이 열리지 않았습니다" in msg, f"예외 필수: {msg!r}")
+                self.step("(4) allow_existing=True 를 명시한 경우에만 기존 창 사용")
+                self.assert_equal(open_notepad(allow_existing=True)[1], 1, "명시 시 기존 창")
+
+            self.step("(5) 메모장이 이전 탭을 복원하면 새 탭을 열고, 안 열리면 예외")
+            with mock.patch(
+                "subprocess.Popen",
+                lambda cmd, **kw: world["titles"].update({3: "내 문서 - 메모장"}),
+            ):
+                msg = self._error_of(open_notepad)
+            self.assert_true(("ctrl", "n") in world["sent"], "새 탭 시도")
+            self.assert_true("빈 문서" in msg, f"사용자 문서에 연결 금지: {msg!r}")
+
+            self.step("(6) [실측 22:17] 로딩 중 제목('메모장')일 때는 키를 보내지 않고 기다림")
+            # Win11 메모장은 새 창을 사용자 창과 같은 프로세스에 띄운다. 로딩 중 Ctrl+N 이
+            # 메모장을 충돌시켜 사용자 창까지 닫혔다 → 제목이 안정될 때까지 입력 금지.
+            import time as _time
+
+            world["sent"].clear()
+            for h in (3, 4):
+                world["titles"].pop(h, None)
+            started = {}
+
+            def loading_title(h):
+                if h == 4 and _time.time() - started["t"] < 2:
+                    return "메모장"
+                return world["titles"].get(h, "")
+
+            def launch4(cmd, **kw):
+                started["t"] = _time.time()
+                world["titles"][4] = "제목 없음 - 메모장"
+
+            ns["_ohdo_title"] = loading_title
+            with mock.patch("subprocess.Popen", launch4):
+                _, w4 = ns["open_app_window"](["notepad.exe"], r".*메모장", reuse=False)
+            self.assert_equal(w4, 4, "로딩이 끝난 새 창")
+            self.assert_equal(world["sent"], [], "로딩 중 키 입력 없음 (Ctrl+N 미전송)")
+
+            self.step("(7) 로딩 중 창이 사라지면 그 창을 버리고 다음 새 창을 찾음")
+            world["titles"].pop(4)
+            ns["_ohdo_title"] = lambda h: world["titles"].get(h, "")
+            polls = {"n": 0}
+            real_settled = ns["_ohdo_settled"]
+
+            def settled(h, timeout=15, quiet=0.8):
+                if h == 5:  # 첫 창은 로딩 중 충돌로 사라짐
+                    world["titles"].pop(5)
+                    world["titles"][6] = "제목 없음 - 메모장"
+                    return False
+                polls["n"] += 1
+                return real_settled(h, timeout, quiet)
+
+            ns["_ohdo_settled"] = settled
+            with mock.patch(
+                "subprocess.Popen", lambda cmd, **kw: world["titles"].update({5: "메모장"})
+            ):
+                _, w6 = ns["open_app_window"](["notepad.exe"], r".*메모장", reuse=False)
+            self.assert_equal(w6, 6, "사라진 창 대신 다음 새 창")
+
+    def test_251_no_keys_sent_to_wrong_window(self):
+        """[AI 사용자 테스트 B] 대상 창이 앞에 없으면 키를 하나도 보내지 않고 예외."""
+        ns, world, _ = self._automation_ns()
+        world["titles"] = {1: "제목 없음 - 메모장", 9: "운영 DB"}
+        world["fg"] = 9
+        with self._fake_runtime(world):
+            self.step("(1) 활성화 실패 → 전송 0건 + 대상/현재 창을 알려 주는 예외")
+            for fn in (
+                lambda: ns["input_text"](1, "안녕하세요"),
+                lambda: ns["input_text"](1, "ascii"),
+                lambda: ns["send_keys_to"](1, "ctrl", "s"),
+                lambda: ns["save_as_to_path"](str(PROJECT_ROOT / "x.txt"), 1),
+            ):
+                msg = self._error_of(fn)
+                self.assert_true("운영 DB" in msg and "메모장" in msg, f"예외 필수: {msg!r}")
+            self.assert_equal(world["sent"], [], "잘못된 창으로 전송된 키 없음")
+
+            self.step("(2) 확인 직후 창이 바뀌어도 전송 직전 재확인으로 차단")
+            world["fg"] = 1
+            ns["force_english_ime"] = lambda hwnd=None: world.__setitem__("fg", 9)
+            self.assert_true(self._error_of(lambda: ns["input_text"](1, "안녕")) != "", "예외")
+            self.assert_true(("ctrl", "v") not in world["sent"], "붙여넣기 미전송")
+
+            self.step("(3) 정상: 앞에 있으면 전송 (ASCII 타이핑 / 한글 붙여넣기)")
+            world["fg"] = 1
+            world["sent"].clear()
+            ns["force_english_ime"] = lambda hwnd=None: None
+            ns["input_text"](1, "abc")
+            ns["input_text"](1, "안녕")
+            self.assert_equal(
+                world["sent"], [("write", "abc"), ("copy", "안녕"), ("ctrl", "v")], "전송 순서"
+            )
+
+    def test_252_save_as_verifies_result(self):
+        """[AI 사용자 테스트 C] save_as_to_path 는 파일이 실제로 저장돼야만 성공한다.
+
+        실측: 다이얼로그가 안 열렸는데도 "저장했습니다" + step completed, 파일은 없음.
+        """
+        import tempfile
+        from pathlib import Path
+
+        ns, world, _ = self._automation_ns()
+        world["titles"] = {1: "보고서.txt - 메모장"}
+        world["fg"] = 1
+        with tempfile.TemporaryDirectory() as td, self._fake_runtime(world):
+            target = Path(td) / "out.txt"
+
+            def save():
+                return ns["save_as_to_path"](str(target), 1)
+
+            self.step("(1) 저장 창이 안 열리면 예외 — Enter/붙여넣기를 보내지 않음")
+            ns["_ohdo_dialogs"] = lambda target, known=(): []
+            self.assert_true("열리지 않았습니다" in self._error_of(save), "예외 필수")
+            self.assert_equal(
+                world["sent"],
+                [("ctrl", "shift", "s")],
+                "기존 파일을 연 창에 Ctrl+S 폴백 금지(원본 덮어쓰기 방지)",
+            )
+
+            clicked = []
+            wrote = {"on": False}
+
+            def click(dlg, button_id):
+                clicked.append((dlg, button_id))
+                if button_id == 1 and wrote["on"]:
+                    target.write_text("saved" * len(clicked), encoding="utf-8")
+
+            ns.update(
+                _ohdo_wait_save_dialog=lambda target, known, timeout: 5,
+                _ohdo_set_filename=lambda dlg, path: None,
+                _ohdo_click_button=click,
+            )
+            self.step("(2) 저장을 눌렀는데 파일이 없으면 예외 (거짓 성공 차단)")
+            self.assert_true("만들어지지 않았습니다" in self._error_of(save), "예외 필수")
+
+            self.step("(3) 이미 있던 파일이 갱신되지 않아도 예외 — 존재만으로 성공 판정 금지")
+            target.write_text("old", encoding="utf-8")
+            self.assert_true("만들어지지 않았습니다" in self._error_of(save), "예외 필수")
+
+            self.step("(4) 파일이 갱신되면 저장 경로 반환")
+            wrote["on"] = True
+            self.assert_equal(save(), str(target), "저장 경로")
+
+            self.step("(5) 덮어쓰기 확인 창에는 '예'(6) 클릭")
+            popup = {"open": True}
+            ns["_ohdo_dialogs"] = lambda target, known=(): [7] if popup["open"] else []
+
+            def click_yes(dlg, button_id):
+                clicked.append((dlg, button_id))
+                if (dlg, button_id) == (7, 6):
+                    popup["open"] = False
+                    target.write_text("overwritten-content", encoding="utf-8")
+
+            ns["_ohdo_click_button"] = click_yes
+            clicked.clear()
+            self.assert_equal(save(), str(target), "덮어쓰기 저장")
+            self.assert_equal(clicked, [(5, 1), (7, 6)], "저장 → 예")
+
+    def test_253_prompt_guides_use_verified_helpers(self):
+        """[AI 사용자 테스트 A/B/C] 가이드가 검증 헬퍼를 가르치고, 예외 삼키기를 예제로 들지 않는다."""
+        import json as _json
+        import re as _re
+
+        from core.automation_shim import AUTOMATION_HELPERS_SRC, PUBLIC_HELPERS
+        from core.prompt_builder import PromptBuilder
+
+        config = _json.loads((PROJECT_ROOT / "config" / "prompts.json").read_text(encoding="utf-8"))
+        ctx = config["system_context"]
+        guide = "\n".join(PromptBuilder(config)._build_automation_guide(is_macos=False))
+
+        self.step("(1) 가이드의 헬퍼가 실제 주입 소스에 정의돼 있음")
+        for name in PUBLIC_HELPERS:
+            self.assert_true(f"{name}(" in ctx, f"system_context 에 {name} 안내")
+            self.assert_true(f"def {name}(" in AUTOMATION_HELPERS_SRC, f"주입 소스에 {name} 정의")
+
+        self.step("(2) A — 앱 열기는 open_app_window, 기존 창 재사용 유도 문구 제거")
+        self.assert_true("open_app_window(" in guide, "prompt_builder 가이드")
+        self.assert_true("connect(title_re" not in guide.replace("`connect(title_re=...)`", ""), "")
+        self.assert_true("이미 떠 있으면 그것 재사용" not in ctx, "재사용 유도 문구 부재")
+
+        self.step("(3) C — 코드 예제의 최상위 except 는 print 후 raise")
+        for block in _re.findall(r"```python\n(.*?)```", ctx, _re.S):
+            for body in _re.findall(r"^except Exception as e:\n((?:[ ]+.*\n?)+)", block, _re.M):
+                self.assert_true(
+                    "raise" in body or "print" not in body, f"오류를 삼키는 예제 금지: {body!r}"
+                )
+
+    def test_254_exported_code_includes_helpers(self):
+        """내보낸 main.py 에 주입 헬퍼 정의와 필요 패키지 포함 (없으면 NameError)."""
+        from core.session_manager import Session, SessionManager
+        from core.workflow_engine import with_runtime_helpers
+
+        self.step("(1) 헬퍼를 쓰는 코드에만, 한 번만 추가")
+        plain = "print('hi')"
+        self.assert_equal(with_runtime_helpers(plain), plain, "미사용 코드는 그대로")
+        once = with_runtime_helpers("save_as_to_path('a.txt', win)")
+        self.assert_true("def save_as_to_path(" in once, "정의 포함")
+        self.assert_equal(with_runtime_helpers(once), once, "중복 추가 없음")
+
+        self.step("(2) export — 정의가 사용보다 앞, 문법 유효, 패키지 포함")
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as td:
+            sm = SessionManager(Path(td))
+            session = Session(
+                session_id="s",
+                title="t",
+                steps=[{"step_id": 1, "step_code": "app, win = open_app_window(['x'], 'x')"}],
+            )
+            code = sm.export_workflow(session)
+            compile(code, "main.py", "exec")
+            self.assert_true(
+                code.index("def open_app_window(") < code.index("app, win = open_app_window("),
+                "정의 먼저",
+            )
+            self.assert_true("pywinauto" in sm._collect_all_packages(session), "requirements")
+
+    def test_255_agy_stream_json_and_error_not_success(self):
+        """[2026-12-15 실측] agy 1.5.31 이 `-p ""` 를 거부 → stream-json stdin 으로 전달.
+
+        이전: CLI 오류문("empty prompt")이 success=True + 빈 코드로 처리돼 빈 스텝이 생겼다.
+        """
+        import asyncio
+        import json as _json
+        from unittest import mock
+
+        from core.adapters import cli_ai_adapter as mod
+
+        sent = {}
+
+        def popen_returning(stdout, stderr="", rc=0):
+            class _Proc:
+                returncode = rc
+
+                def __init__(self, args, **kw):
+                    sent["args"] = args
+
+                def communicate(self, input=None, timeout=None):
+                    sent["input"] = input
+                    return stdout, stderr
+
+            return _Proc
+
+        def result_line(**kw):
+            return _json.dumps({"event": "result", "result": kw}, ensure_ascii=False)
+
+        def generate(popen, pty=None):
+            adapter = mod.CliAIAdapter({"preset": "agy", "command": "agy"})
+            adapter._invoke_via_pty = pty or (lambda *a: self.assert_true(False, "PTY 미사용"))
+            with (
+                mock.patch.object(mod.shutil, "which", lambda c: c),
+                mock.patch.object(mod.subprocess, "Popen", popen),
+            ):
+                return asyncio.run(adapter.generate("가" * 50000))
+
+        self.step("(1) 긴 prompt 는 인자가 아니라 stdin 으로, 응답은 result 이벤트에서")
+        ok = result_line(status="SUCCESS", response="설명\n```python\nprint(1)\n```")
+        res = generate(popen_returning('{"event":"init"}\n' + ok))
+        self.assert_true(res.success and "print(1)" in res.code, f"코드 추출: {res.error}")
+        self.assert_true(all(len(a) < 100 for a in sent["args"]), "prompt 가 인자에 없음")
+        body = _json.loads(sent["input"])
+        self.assert_equal(body["message"]["content"], "가" * 50000, "stdin 전달")
+
+        self.step("(2) CLI 오류는 실패로 — 오류 내용 보존")
+        res = generate(
+            popen_returning(result_line(status="ERROR", response="", error="quota"), rc=3)
+        )
+        self.assert_true(not res.success and "quota" in res.error, f"실패 필수: {res.error}")
+
+        self.step("(3) 옵션이 없는 구버전 agy 는 기존 PTY 경로로 폴백")
+        old = popen_returning("", "flag provided but not defined: -input-format", 2)
+        res = generate(old, pty=lambda *a: ("```python\nprint(2)\n```", "", 0))
+        self.assert_true(res.success and "print(2)" in res.code, "PTY 폴백")
+
+    def test_256_library_block_excludes_first_step_body(self):
+        """[S1 실측 2026-12-15] 라이브러리 블럭에 1번 스텝 본문이 섞이지 않는다.
+
+        재구성된 누적 코드에 Step 1 (시작) 마커 없이 (끝) 마커만 있으면, 그 앞 전체가
+        라이브러리 블럭이 되어 1번 스텝(메모장 실행)이 정식 실행 전에 한 번 더 실행됐다.
+        """
+        from core.workflow_engine import extract_library_block
+
+        step1 = 'try:\n    app, win = open_app_window(["notepad.exe"], r".*메모장")\nexcept Exception:\n    raise'
+        chain = (
+            "import os\n\ndef helper():\n    return 1\n\n"
+            + step1
+            + "\n\n# === Step 1: 작업 1 (끝) ===\n\n# === Step 2: 입력 (시작) ===\n"
+            + "input_text(win, 'a')\n# === Step 2: 입력 (끝) ==="
+        )
+
+        class _Sess:
+            steps = [
+                {"step_id": 1, "step_code": step1, "generated_code": "import os\n\n" + step1},
+                {"step_id": 2, "step_code": "input_text(win, 'a')", "generated_code": chain},
+            ]
+
+        lib = extract_library_block(_Sess())
+        calls = [ln for ln in lib.splitlines() if 'open_app_window(["notepad' in ln]
+        self.assert_equal(calls, [], "1번 스텝 본문은 라이브러리 블럭에 없어야 함")
+        self.assert_true("def helper" in lib and "import os" in lib, "헬퍼/import 는 유지")
 
 
 if __name__ == "__main__":

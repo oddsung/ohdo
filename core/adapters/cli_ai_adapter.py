@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -71,6 +72,10 @@ CLI_AI_PRESETS: dict[str, dict] = {
         "always_args": [],
         "use_stdin": False,  # PTY path 가 stdin 처리 — 일반 stdin path 비활성
         "use_pty": True,  # ConPTY + cmd 우회 — Win32 console API 캡처
+        # 2026-12-15 실측: agy 1.5.31 은 `type prompt | agy -p ""` 를 "empty prompt" 로 거부
+        # 한다. stream-json 입력은 stdin 으로 긴 prompt 를 받고 일반 pipe 로 결과를 준다 →
+        # 먼저 시도하고, 이 옵션이 없는 구버전에서만 PTY 로 폴백.
+        "stream_json": True,
     },
     "claude_code": {
         "display_name": "Claude Code (Anthropic)",
@@ -392,6 +397,52 @@ class CliAIAdapter(BaseAIAdapter):
         clean = self._collapse_blank_lines(clean)
         return (clean, "", rc)
 
+    def _invoke_stream_json(
+        self, cli_exec: str, full_prompt: str, sandbox_dir: Path
+    ) -> Optional[tuple[str, str, int]]:
+        """agy stream-json 호출 → ``(응답, 오류, returncode)``. 옵션 미지원 구버전이면 None."""
+        args = ["--output-format", "stream-json", "--input-format", "stream-json", "--print="]
+        message = {"event": "user", "message": {"role": "user", "content": full_prompt}}
+        self._proc = subprocess.Popen(
+            self._build_args(cli_exec) + args,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            encoding="utf-8",
+            errors="replace",
+            cwd=str(sandbox_dir),
+            creationflags=_WIN_NO_CONSOLE_FLAGS,
+            env={**os.environ, **_PLAIN_OUTPUT_ENV},
+        )
+        try:
+            stdout, stderr = self._proc.communicate(
+                input=json.dumps(message, ensure_ascii=False) + "\n", timeout=self.timeout
+            )
+            returncode = self._proc.returncode
+        except subprocess.TimeoutExpired:
+            self._proc.kill()
+            self._proc.communicate()
+            raise
+        finally:
+            self._proc = None
+
+        for line in reversed((stdout or "").splitlines()):
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(event, dict) and event.get("event") == "result":
+                result = event.get("result") or {}
+                response = (result.get("response") or "").strip()
+                if result.get("status") == "SUCCESS" and response:
+                    return response, "", 0
+                return "", str(result.get("error") or "빈 응답"), returncode or 1
+
+        error = (stderr or stdout or "").strip()
+        if "flag provided but not defined" in error:
+            return None
+        return "", error, returncode or 1
+
     async def generate(
         self,
         prompt: str,
@@ -446,13 +497,18 @@ class CliAIAdapter(BaseAIAdapter):
             # 다른 path 모두 스킵하고 PTY+cmd 경로로 직행.
             if self.use_pty:
                 try:
-                    raw_output, stderr_output, returncode = self._invoke_via_pty(
-                        cli_exec, full_prompt, sandbox_dir
-                    )
+                    result = None
+                    if CLI_AI_PRESETS.get(self.preset, {}).get("stream_json"):
+                        result = self._invoke_stream_json(cli_exec, full_prompt, sandbox_dir)
+                    if result is None and not self._cancelled:
+                        result = self._invoke_via_pty(cli_exec, full_prompt, sandbox_dir)
+                    raw_output, stderr_output, returncode = result or ("", "", -1)
+                except subprocess.TimeoutExpired:
+                    raise
                 except Exception as exc:  # noqa: BLE001
                     return AIResponse(
                         success=False,
-                        error=f"{self.command} PTY 호출 실패: {exc}",
+                        error=f"{self.command} 호출 실패: {exc}",
                     )
                 if self._cancelled:
                     return AIResponse(
@@ -482,7 +538,7 @@ class CliAIAdapter(BaseAIAdapter):
                         raw_response=stderr_output or "응답 없음",
                         response_time_ms=elapsed_ms,
                         success=False,
-                        error=f"{self.command} PTY 오류 (코드 {returncode}): "
+                        error=f"{self.command} 오류 (코드 {returncode}): "
                         f"{(stderr_output or '응답 없음')[:500]}",
                     )
 

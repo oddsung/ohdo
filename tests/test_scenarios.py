@@ -1759,8 +1759,8 @@ class ScenariosTest(TestCase):
             "[회귀] win_inspector desktop template 에 텍스트 입력 표준 패턴 명시 필수",
         )
         self.assert_true(
-            "pyautogui.write" in wi_src and "pyautogui.press('tab')" in wi_src,
-            "[회귀] template 에 pyautogui.write + press('tab') 표준 시퀀스 예시 필수",
+            "input_text(win, text)" in wi_src and "pyautogui.press('tab')" in wi_src,
+            "[회귀] template 에 input_text(win) + press('tab') 표준 시퀀스 예시 필수",
         )
 
     def test_52_pywinauto_connect_found_index_auto_add(self):

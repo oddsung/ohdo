@@ -516,6 +516,7 @@ class SessionManager:
             결합된 Python 코드 문자열
         """
         from core.import_manager import assemble_script, extract_imports, merge_imports
+        from core.workflow_engine import with_runtime_helpers
 
         header = (
             "#!/usr/bin/env python3\n"
@@ -561,7 +562,7 @@ class SessionManager:
         merged_imports = merge_imports(all_imports)
         script_body = assemble_script(merged_imports, step_entries)
 
-        return header + "\n" + script_body
+        return header + "\n" + with_runtime_helpers(script_body)
 
     def export_as_project(
         self,
@@ -736,6 +737,10 @@ class SessionManager:
             for pkg in step.get("required_packages", []):
                 if pkg:
                     all_imports.append(f"import {pkg}")
+
+        # 주입 헬퍼(open_app_window 등)를 쓰는 코드는 헬퍼가 요구하는 패키지도 필요하다.
+        if "def open_app_window(" in self.export_workflow(session):
+            all_imports += ["import pyautogui", "import pyperclip", "import pywinauto"]
 
         return extract_package_names(all_imports)
 

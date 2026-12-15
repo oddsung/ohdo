@@ -199,7 +199,7 @@ class PromptBuilder:
                 parts.append(f"  {idx}. [{label}]{line_str} {msg}")
             parts.append(
                 "→ 위 문제 해결: (a) 이전 step 에서 정의한 변수 (`app`, `win`, `driver` 등) 를 "
-                "다시 정의하지 말고 그대로 재사용. (b) 모든 외부 자원 호출은 try/except 로 감쌀 것. "
+                "다시 정의하지 말고 그대로 재사용. (b) 모든 외부 자원 호출은 try/except 로 감싸고 except 끝에서 raise 할 것. "
                 "(c) 모든 import 는 코드 최상단 (라인 1~N) 에만 작성. (d) 들여쓰기/괄호 검증."
             )
             parts.append("")
@@ -425,6 +425,9 @@ class PromptBuilder:
         parts.append("- 반드시 ```python 코드블록을 포함하세요")
         parts.append("- 코드는 즉시 실행 가능한 완전한 형태로 작성하세요")
         parts.append("- import문, try/except, print()를 포함하세요")
+        parts.append(
+            "- 작업이 실패하면 except 에서 print 후 반드시 `raise` 하세요 — 삼키면 실패한 스텝이 '성공'으로 표시됩니다"
+        )
         parts.append("- 설명은 2~3줄로 짧게, 한국어로 작성하세요")
         parts.append("- 질문하지 말고 바로 코드를 생성하세요")
         # ── Jupyter 모드 호환 (블럭 단독 실행) ──
@@ -490,23 +493,16 @@ class PromptBuilder:
                 "1. **pywinauto** (최우선): 윈도우 컨트롤 제어 (버튼 클릭, 메뉴 선택, 텍스트 입력)"
             )
             parts.append(
-                "   - 🌟중요(앱 실행/연결): **`Application().connect()` 사용** (Win11 메모장/UWP 포함). idempotent try/except 패턴 (system_context 의 가이드 #14(b) 참조):"
+                "   - 🌟중요(앱 실행/연결): ohdo 가 자동 주입한 **`open_app_window()` 사용** (import 불필요, 가이드 #14(b)). 새로 뜬 창에만 연결합니다. **사용자가 이미 열어 둔 창에 `connect(title_re=...)` 로 붙지 마세요** — 사용자 문서가 훼손됩니다:"
             )
             parts.append("     ```python")
-            parts.append("     try:")
-            parts.append(
-                "         app = Application(backend='uia').connect(title_re=r'.*메모장', timeout=3, found_index=0)"
-            )
-            parts.append("     except Exception:")
-            parts.append("         subprocess.Popen(['notepad.exe'])")
-            parts.append("         time.sleep(1.5)")
-            parts.append(
-                "         app = Application(backend='uia').connect(title_re=r'.*메모장', timeout=10, found_index=0)"
-            )
-            parts.append("     win = app.window(title_re=r'.*메모장', found_index=0)")
+            parts.append("     app, win = open_app_window(['notepad.exe'], r'.*메모장')")
             parts.append("     ```")
             parts.append(
-                "   - 🌟중요(변수 명명 — type 혼동 방지): `app` = `Application` 객체 (`Application().connect()` 결과). `win` = `WindowSpecification` (`app.window()` 결과 — 본 윈도우 spec). **❌ `app = Desktop().window(...)` 절대 금지** — 이건 변수명만 `app` 이지 실제는 `WindowSpecification` 이라 후속 step 의 `app.window(...)` 호출이 자식 검색이 되어 0 windows found 에러 발생. `Desktop().window(...)` 가 반환하는 객체는 `win` (또는 다른 이름) 으로 명명할 것."
+                "   - 🌟중요(입력/저장): `input_text(win, '텍스트')`, `send_keys_to(win, 'ctrl', 'a')`, `save_as_to_path(r'전체경로', win)` 헬퍼를 사용하세요 — 대상 창이 앞에 있을 때만 키를 보내고, 저장은 파일 생성까지 확인합니다."
+            )
+            parts.append(
+                "   - 🌟중요(변수 명명 — type 혼동 방지): `app` = `Application` 객체, `win` = `WindowSpecification` (본 윈도우 spec) — `open_app_window()` 가 이 순서로 반환. **❌ `app = Desktop().window(...)` 절대 금지** — 이건 변수명만 `app` 이지 실제는 `WindowSpecification` 이라 후속 step 의 `app.window(...)` 호출이 자식 검색이 되어 0 windows found 에러 발생. `Desktop().window(...)` 가 반환하는 객체는 `win` (또는 다른 이름) 으로 명명할 것."
             )
             parts.append(
                 "   - 🌟중요(UWP wait): Win11 메모장/계산기 등은 `app.wait('ready', timeout=N)` 가 timeout 되는 경우 잦음. `win.wait('visible', timeout=N)` 또는 polling 사용 (system_context 의 가이드 #14(c))."
