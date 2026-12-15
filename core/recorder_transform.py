@@ -520,18 +520,16 @@ def _emit_text(
         return
 
     if any_ime:
-        # PR-19k (2026-05-24): 한글/CJK IME 입력 감지 — pyperclip + Ctrl+V
-        # placeholder 로 변환. LL hook 은 raw VK code 만 보므로 사용자가 친 영문
-        # layout 키 ('dkssudgktpdy') 가 OS IME 로 어떤 한글 ("안녕하세요") 으로
-        # 조합됐는지 모름. raw english 를 코멘트로 남겨 사용자가 review dialog
-        # 에서 실제 텍스트로 교체 (pyperclip 은 workflow_engine 의
-        # _ESSENTIAL_LIBRARY_IMPORTS 에 이미 포함 — import 자동).
+        # PR-19k (2026-05-24): 한글/CJK IME 입력 감지 — input_text placeholder 로 변환.
+        # LL hook 은 raw VK code 만 보므로 사용자가 친 영문 layout 키 ('dkssudgktpdy') 가
+        # OS IME 로 어떤 한글 ("안녕하세요") 으로 조합됐는지 모름. raw english 를 코멘트로
+        # 남겨 사용자가 review dialog 에서 실제 텍스트로 교체. input_text 는 주입 헬퍼
+        # (core/automation_shim.py) — 클립보드를 쓰지 않는다(결함 D, 2026-12-15).
         code_lines.append(
             f"# ⚠️ 한글/CJK IME 입력 감지 — 영문 layout 키: {text!r}. "
             f"실제 입력 텍스트로 교체 후 실행하세요."
         )
-        code_lines.append("pyperclip.copy('<여기에 실제 텍스트 입력>')")
-        code_lines.append("pyautogui.hotkey('ctrl', 'v')")
+        code_lines.append("input_text(None, '<여기에 실제 텍스트 입력>')")
         desc_parts.append(f"한글 IME 입력 (영문 키 {text!r} → 수동 교체 필요)")
         return
 

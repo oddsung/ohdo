@@ -7,6 +7,7 @@
 - A. 사용자가 이미 열어 둔 창에 연결 → ``open_app_window()`` 가 **새로 뜬 창의 핸들**만 사용
 - B. 대상 창 확인 없이 키 전송 → ``ensure_foreground()`` / ``input_text()`` /
   ``send_keys_to()`` 가 포그라운드를 확인하고, 아니면 키를 보내지 않고 예외
+- D. 한글 입력 시 사용자 클립보드 덮어씀 → ``input_text()`` 가 클립보드 대신 유니코드 키 입력
 - C. 저장 결과 미검증 → ``save_as_to_path()`` 가 다이얼로그 존재와 **파일 생성/갱신**을 확인
 
 ``workflow_engine._IME_COMPAT_SHIM`` 뒤에 붙어 커널 globals 에 exec 된다. 커널은 ``core``
@@ -199,27 +200,93 @@ def send_keys_to(win, *keys):
         _p.press(keys[0])
 
 
+def _ohdo_unicode_events(text):
+    """text → SendInput 키 이벤트 [(vk, scan, flags)]. 줄바꿈/탭은 실제 키, 나머지는 UTF-16 단위."""
+    events = []
+    text = str(text).replace("\r\n", "\n").replace("\r", "\n")
+    for ch in text:
+        if ch in "\n\t":
+            vk = 0x0D if ch == "\n" else 0x09  # VK_RETURN / VK_TAB
+            events += [(vk, 0, 0), (vk, 0, 0x0002)]  # KEYEVENTF_KEYUP
+            continue
+        data = ch.encode("utf-16-le")
+        for i in range(0, len(data), 2):  # 이모지 등 서로게이트 쌍은 두 단위
+            unit = int.from_bytes(data[i : i + 2], "little")
+            events += [(0, unit, 0x0004), (0, unit, 0x0004 | 0x0002)]  # KEYEVENTF_UNICODE
+    return events
+
+
+def _ohdo_send_unicode(text):
+    """클립보드를 쓰지 않고 text 를 포그라운드 창에 직접 입력 (SendInput KEYEVENTF_UNICODE)."""
+    import ctypes as c
+    from ctypes import wintypes as w
+
+    class _Key(c.Structure):
+        _fields_ = [
+            ("wVk", w.WORD), ("wScan", w.WORD), ("dwFlags", w.DWORD),
+            ("time", w.DWORD), ("dwExtraInfo", c.c_size_t),
+        ]  # fmt: skip
+
+    class _Union(c.Union):
+        _fields_ = [("ki", _Key), ("pad", c.c_byte * 32)]  # MOUSEINPUT 크기에 맞춤
+
+    class _Input(c.Structure):
+        _fields_ = [("type", w.DWORD), ("u", _Union)]
+
+    events = _ohdo_unicode_events(text)
+    if not events:
+        return
+    arr = (_Input * len(events))()
+    for item, (vk, scan, flags) in zip(arr, events):
+        item.type = 1  # INPUT_KEYBOARD
+        item.u.ki = _Key(vk, scan, flags, 0, 0)
+    user32 = c.WinDLL("user32", use_last_error=True)
+    sent = user32.SendInput(len(events), arr, c.sizeof(_Input))
+    if sent != len(events):
+        raise RuntimeError(
+            f"키 입력이 차단됐습니다 ({sent}/{len(events)}, 오류 {c.get_last_error()}) — "
+            "대상 앱이 관리자 권한으로 실행 중일 수 있습니다."
+        )
+
+
+def _ohdo_wait_layout(hwnd, timeout=1.0):
+    """force_english_ime 의 입력 언어 전환이 대상 창에 실제로 적용될 때까지 대기 (최대 timeout).
+
+    전환 도중 보낸 입력이 뒤섞인 사례 1건(실측 2026-12-15, 재현 안 됨)에 대한 보강.
+    """
+    import ctypes as c
+    import time as _t
+
+    u = _ohdo_u32()
+    deadline = _t.time() + timeout
+    while _t.time() < deadline:
+        tid = u.GetWindowThreadProcessId(c.c_void_p(hwnd), None)
+        if (int(u.GetKeyboardLayout(tid) or 0) & 0xFFFF) == 0x0409:
+            return
+        _t.sleep(0.05)
+
+
 def input_text(win, text):
-    """win 이 앞에 있을 때만 현재 커서 위치에 text 입력 (ASCII=타이핑, 한글 등=붙여넣기)."""
+    """win 이 앞에 있을 때만 현재 커서 위치에 text 입력. 클립보드는 쓰지 않는다.
+
+    win=None 이면 현재 앞에 있는 창에 입력한다. ASCII 는 타이핑, 한글 등은 유니코드 입력.
+    """
     import time as _t
 
     import pyautogui as _p
 
     text = str(text)
-    hwnd = ensure_foreground(win)
-    if all(ord(ch) < 128 for ch in text):
-        force_english_ime(hwnd)
-        for i in range(0, len(text), 20):  # 긴 입력 도중 창이 바뀌면 거기서 멈춘다
-            _ohdo_require_fg(hwnd)
-            _p.write(text[i : i + 20])
-    else:
-        import pyperclip as _pc
-
-        _pc.copy(text)
-        _t.sleep(0.05)
-        force_english_ime(hwnd)
+    hwnd = ensure_foreground(win if win is not None else _ohdo_fg())
+    force_english_ime(hwnd)
+    _ohdo_wait_layout(hwnd)
+    ascii_only = all(ord(ch) < 128 for ch in text)
+    for i in range(0, len(text), 20):  # 긴 입력 도중 창이 바뀌면 거기서 멈춘다
         _ohdo_require_fg(hwnd)
-        _p.hotkey("ctrl", "v")
+        chunk = text[i : i + 20]
+        if ascii_only:
+            _p.write(chunk)
+        else:
+            _ohdo_send_unicode(chunk)
     _t.sleep(0.2)
 
 
@@ -250,24 +317,57 @@ def _ohdo_settled(hwnd, timeout=15, quiet=0.8):
     raise RuntimeError(f"앱 창이 준비되지 않았습니다 (제목: '{last}').")
 
 
-def _ohdo_fresh_document(hwnd):
-    """메모장이 이전 세션의 탭을 복원했으면 새 탭을 연다 (사용자 문서에 입력 방지)."""
+# 새 빈 문서: '제목 없음' + 수정 표시(*) 없음. '*제목 없음' 은 저장 안 된 사용자 메모가 복원된 것일 수 있다.
+_OHDO_BLANK = r"^(제목 없음|Untitled) - "
+
+
+def _ohdo_document_text(hwnd):
+    """활성 문서 본문 (UIA 로 읽기만). 읽지 못하면 None."""
+    try:
+        from pywinauto import Desktop as _Desktop
+
+        doc = _Desktop(backend="uia").window(handle=hwnd).child_window(
+            control_type="Document", found_index=0
+        )
+        try:
+            return doc.iface_value.CurrentValue
+        except Exception:
+            return doc.window_text()
+    except Exception:
+        return None
+
+
+def _ohdo_is_blank_document(hwnd):
     import re as _re
+
+    if not _re.match(_OHDO_BLANK, _ohdo_title(hwnd)):
+        return False
+    text = _ohdo_document_text(hwnd)
+    return text is None or not text.strip()
+
+
+def _ohdo_fresh_document(hwnd):
+    """새 메모장 창이 빈 문서가 아니면(이전 세션 복원 등) 새 탭을 열고, 그래도 아니면 예외.
+
+    메모장은 창이 하나도 없을 때 실행하면 저장 안 된 이전 문서를 복원해 띄운다(실측) —
+    여기에 입력하면 사용자 문서가 훼손된다.
+    """
     import time as _t
 
     title = _ohdo_title(hwnd)
-    if _re.match(_OHDO_UNTITLED, title):
-        return
     if title.strip() in _OHDO_LOADING_TITLES:  # _ohdo_settled 뒤에만 호출 — 방어용
         raise RuntimeError("메모장이 아직 준비되지 않았습니다.")
+    if _ohdo_is_blank_document(hwnd):
+        return
     send_keys_to(hwnd, "ctrl", "n")
     for _ in range(20):
         _t.sleep(0.15)
-        title = _ohdo_title(hwnd)
-        if _re.match(_OHDO_UNTITLED, title):
+        if _ohdo_is_blank_document(hwnd):
             return
-    if title.endswith(("메모장", "Notepad")):
-        raise RuntimeError(f"메모장에 빈 문서를 열지 못했습니다 (현재 문서: '{title}').")
+    raise RuntimeError(
+        f"메모장에 빈 문서를 열지 못했습니다 (현재 문서: '{_ohdo_title(hwnd)}'). "
+        "사용자 문서일 수 있어 입력하지 않았습니다."
+    )
 
 
 def _ohdo_attach(hwnd, backend):

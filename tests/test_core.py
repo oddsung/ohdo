@@ -11307,7 +11307,7 @@ if __name__ == "__main__":
         def _ime_key(vk: int, ime_open: bool = True):
             return RawEvent(ts=t0, kind="key", vk_code=vk, ime_open=ime_open)
 
-        self.step("(4) 모든 text 키 ime_open=True → pyperclip + Ctrl+V + 영문 코멘트")
+        self.step("(4) 모든 text 키 ime_open=True → input_text placeholder + 영문 코멘트")
         sess = RecordingSession(id="ime", started_at=t0)
         # 'dkssud' (안녕 in 영문 layout) — 6 char 키
         for vk in (0x44, 0x4B, 0x53, 0x53, 0x55, 0x44):
@@ -11321,8 +11321,7 @@ if __name__ == "__main__":
         for needle in (
             "# ⚠️ 한글/CJK IME 입력 감지",
             "'dkssud'",
-            "pyperclip.copy(",
-            "pyautogui.hotkey('ctrl', 'v')",
+            "input_text(None, ",
         ):
             self.assert_true(
                 needle in code,
@@ -11332,6 +11331,7 @@ if __name__ == "__main__":
             "pyautogui.write(" not in code,
             f"[PR-19k] IME path 에서 pyautogui.write 호출 X (사용자 의도 손상).\n{code}",
         )
+        self.assert_true("pyperclip" not in code, f"[결함 D] 클립보드 미사용.\n{code}")
 
         self.step("(5) 모든 키 ime_open=False → 기존 pyautogui.write 유지 (회귀 가드)")
         sess2 = RecordingSession(id="noime", started_at=t0)
@@ -11351,7 +11351,7 @@ if __name__ == "__main__":
         steps3 = transform(sess3)
         code3 = steps3[0].generated_code
         self.assert_true(
-            "pyperclip.copy(" in code3 and "pyautogui.write(" not in code3,
+            "input_text(None, " in code3 and "pyautogui.write(" not in code3,
             f"[PR-19k] text 그룹 안 한 키라도 ime_open=True 면 IME path.\n{code3}",
         )
 
@@ -14258,6 +14258,8 @@ if __name__ == "__main__":
                 _ohdo_hwnd=lambda win: int(win),
                 _ohdo_activate=lambda h: None,  # 기본: 활성화 실패(포그라운드 잠금)
                 _ohdo_attach=lambda h, backend: ("app", h),
+                _ohdo_wait_layout=lambda h, timeout=1.0: None,
+                _ohdo_document_text=lambda h: world.get("doc_text", {}).get(h, ""),
             )
 
         install()
@@ -14389,6 +14391,31 @@ if __name__ == "__main__":
                 _, w6 = ns["open_app_window"](["notepad.exe"], r".*메모장", reuse=False)
             self.assert_equal(w6, 6, "사라진 창 대신 다음 새 창")
 
+            self.step("(8) 복원된 저장 안 된 메모('*제목 없음')나 본문 있는 창은 새 문서가 아님")
+            # 메모장은 창이 하나도 없을 때 실행하면 이전 세션을 복원한다(실측). '*제목 없음' 을
+            # 새 문서로 보면 사용자 메모에 입력하고 그것까지 저장해 버린다.
+            ns["_ohdo_settled"] = real_settled
+            for title, body in (
+                ("*제목 없음 - 메모장", "사용자 메모"),
+                ("제목 없음 - 메모장", "메모"),
+            ):
+                world["titles"].clear()
+                world["sent"].clear()
+                world["doc_text"] = {7: body}
+
+                def restore(cmd, _t=title, **kw):
+                    world["titles"][7] = _t
+
+                with mock.patch("subprocess.Popen", restore):
+                    msg = self._error_of(
+                        lambda: ns["open_app_window"](["notepad.exe"], r".*메모장", reuse=False)
+                    )
+                self.assert_true("입력하지 않았습니다" in msg, f"{title}: 예외 필수 {msg!r}")
+                self.assert_equal(
+                    world["sent"], [("ctrl", "n")], f"{title}: 새 탭 시도 외 입력 0건"
+                )
+            world["doc_text"] = {}
+
     def test_251_no_keys_sent_to_wrong_window(self):
         """[AI 사용자 테스트 B] 대상 창이 앞에 없으면 키를 하나도 보내지 않고 예외."""
         ns, world, _ = self._automation_ns()
@@ -14412,14 +14439,23 @@ if __name__ == "__main__":
             self.assert_true(self._error_of(lambda: ns["input_text"](1, "안녕")) != "", "예외")
             self.assert_true(("ctrl", "v") not in world["sent"], "붙여넣기 미전송")
 
-            self.step("(3) 정상: 앞에 있으면 전송 (ASCII 타이핑 / 한글 붙여넣기)")
+            self.step("(3) 정상: 앞에 있으면 전송 (ASCII 타이핑 / 한글 유니코드 입력)")
             world["fg"] = 1
             world["sent"].clear()
             ns["force_english_ime"] = lambda hwnd=None: None
+            ns["_ohdo_send_unicode"] = lambda t: world["sent"].append(("unicode", t))
             ns["input_text"](1, "abc")
             ns["input_text"](1, "안녕")
+            ns["input_text"](None, "가")  # win=None → 현재 앞 창
             self.assert_equal(
-                world["sent"], [("write", "abc"), ("copy", "안녕"), ("ctrl", "v")], "전송 순서"
+                world["sent"],
+                [("write", "abc"), ("unicode", "안녕"), ("unicode", "가")],
+                "전송 순서",
+            )
+
+            self.step("(4) [결함 D] 한글 입력에 클립보드를 쓰지 않음")
+            self.assert_true(
+                not any(e[0] == "copy" for e in world["sent"]), "pyperclip.copy 호출 0건"
             )
 
     def test_252_save_as_verifies_result(self):
@@ -14629,6 +14665,27 @@ if __name__ == "__main__":
         calls = [ln for ln in lib.splitlines() if 'open_app_window(["notepad' in ln]
         self.assert_equal(calls, [], "1번 스텝 본문은 라이브러리 블럭에 없어야 함")
         self.assert_true("def helper" in lib and "import os" in lib, "헬퍼/import 는 유지")
+
+    def test_257_unicode_input_events(self):
+        """[결함 D] 클립보드 대신 쓰는 유니코드 키 이벤트 구성 — 줄바꿈/탭/서로게이트."""
+        from core.automation_shim import AUTOMATION_HELPERS_SRC
+
+        ns: dict = {}
+        exec(AUTOMATION_HELPERS_SRC, ns)  # noqa: S102
+        ev = ns["_ohdo_unicode_events"]
+        up, uni = 0x0002, 0x0004
+
+        self.step("(1) 한글 1자 = 유니코드 down/up")
+        self.assert_equal(ev("가"), [(0, 0xAC00, uni), (0, 0xAC00, uni | up)], "가")
+        self.step("(2) 줄바꿈(\\r\\n 포함)·탭은 실제 키")
+        self.assert_equal(
+            ev("\r\n\t"), [(0x0D, 0, 0), (0x0D, 0, up), (0x09, 0, 0), (0x09, 0, up)], "Enter/Tab"
+        )
+        self.step("(3) 이모지는 서로게이트 두 단위")
+        units = [scan for _, scan, flags in ev("😀") if not flags & up]
+        self.assert_equal(units, [0xD83D, 0xDE00], "서로게이트 쌍")
+        self.step("(4) 생성 코드 주입 소스에 클립보드 사용 없음")
+        self.assert_true("pyperclip" not in AUTOMATION_HELPERS_SRC, "헬퍼가 클립보드를 쓰지 않음")
 
 
 if __name__ == "__main__":
