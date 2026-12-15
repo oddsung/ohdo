@@ -220,6 +220,29 @@ def insert_step(
     }
 
 
+def failure_context(step) -> "str | None":
+    """마지막 실행이 실패한 step 이면 재생성 프롬프트에 넣을 실패 내용 (코드 + 출력 + 오류).
+
+    AI 는 실행 전에 코드를 만들어 실제 화면/페이지를 보지 못한다. 실패한 실행의 출력에는
+    보통 그 단서(예: 읽은 페이지 텍스트)가 있으므로, 재생성 때 이를 넘겨야 같은 짐작을
+    되풀이하지 않는다(실측 2026-12-16). 재생성 대상 step 은 문맥에서 빠지므로 코드도 함께 넣는다.
+    """
+    result = _step_field(step, "execution_result") or {}
+    if not isinstance(result, dict) or result.get("success", True):
+        return None
+    code = (_step_field(step, "step_code") or "").strip()
+    output = (result.get("output") or "").strip()
+    error = (result.get("error") or "").strip()
+    parts = ["이 스텝의 이전 코드가 실행 중 실패했습니다. 아래 실행 결과를 근거로 고치세요."]
+    if code:
+        parts.append("[이전 코드]\n" + code[-3000:])
+    if output and output not in error:
+        parts.append("[실행 출력]\n" + output[-1500:])
+    if error:
+        parts.append("[오류]\n" + error[-2000:])
+    return "\n\n".join(parts)
+
+
 @router.post("/sessions/{session_id}/steps/{step_id}/regenerate")
 async def regenerate_step(
     session_id: str,
@@ -259,6 +282,7 @@ async def regenerate_step(
         element_context=body.element_context,
         is_browser_element=body.is_browser_element,
         replaces_step_id=step_id,
+        error_context=failure_context(step),
     )
     drop_kernel(app, session_id)
     if new_step is None or not response.success:

@@ -14259,6 +14259,8 @@ if __name__ == "__main__":
                 _ohdo_activate=lambda h: None,  # 기본: 활성화 실패(포그라운드 잠금)
                 _ohdo_attach=lambda h, backend: ("app", h),
                 _ohdo_wait_layout=lambda h, timeout=1.0: None,
+                _ohdo_verify_typed=lambda text, timeout=2.0: None,
+                _ohdo_focused_text=lambda: None,
                 _ohdo_document_text=lambda h: world.get("doc_text", {}).get(h, ""),
             )
 
@@ -14336,14 +14338,25 @@ if __name__ == "__main__":
                 self.step("(4) allow_existing=True 를 명시한 경우에만 기존 창 사용")
                 self.assert_equal(open_notepad(allow_existing=True)[1], 1, "명시 시 기존 창")
 
-            self.step("(5) 메모장이 이전 탭을 복원하면 새 탭을 열고, 안 열리면 예외")
-            with mock.patch(
-                "subprocess.Popen",
-                lambda cmd, **kw: world["titles"].update({3: "내 문서 - 메모장"}),
-            ):
-                msg = self._error_of(open_notepad)
-            self.assert_true(("ctrl", "n") in world["sent"], "새 탭 시도")
-            self.assert_true("빈 문서" in msg, f"사용자 문서에 연결 금지: {msg!r}")
+            self.step("(5) 복원된 창은 건드리지 않고 다시 실행해 새 빈 창을 받음")
+            # 메모장은 창이 없을 때 이전 세션을 복원한다 — 그 창에는 키를 보내지 않는다.
+            world["sent"].clear()
+            launches = []
+
+            def restore_then_blank(cmd, **kw):
+                launches.append(cmd)
+                if len(launches) == 1:
+                    world["titles"][3] = "내 문서 - 메모장"
+                else:
+                    world["titles"][8] = "제목 없음 - 메모장"
+
+            with mock.patch("subprocess.Popen", restore_then_blank):
+                _, w8 = ns["open_app_window"](["notepad.exe"], r".*메모장", reuse=False)
+            self.assert_equal(w8, 8, "다시 실행해 뜬 빈 창")
+            self.assert_equal(len(launches), 2, "한 번 더 실행")
+            self.assert_equal(world["sent"], [], "복원된 창에 키 입력 없음")
+            self.assert_true(3 in world["titles"], "복원된 창은 그대로 둠")
+            world["titles"].pop(8)
 
             self.step("(6) [실측 22:17] 로딩 중 제목('메모장')일 때는 키를 보내지 않고 기다림")
             # Win11 메모장은 새 창을 사용자 창과 같은 프로세스에 띄운다. 로딩 중 Ctrl+N 이
@@ -14401,19 +14414,18 @@ if __name__ == "__main__":
             ):
                 world["titles"].clear()
                 world["sent"].clear()
-                world["doc_text"] = {7: body}
+                world["doc_text"] = {h: body for h in (7, 9, 10)}
+                seq = iter((7, 9, 10))
 
-                def restore(cmd, _t=title, **kw):
-                    world["titles"][7] = _t
+                def restore(cmd, _t=title, _seq=seq, **kw):
+                    world["titles"][next(_seq)] = _t  # 매번 복원된 창만 뜨는 경우
 
                 with mock.patch("subprocess.Popen", restore):
                     msg = self._error_of(
                         lambda: ns["open_app_window"](["notepad.exe"], r".*메모장", reuse=False)
                     )
                 self.assert_true("입력하지 않았습니다" in msg, f"{title}: 예외 필수 {msg!r}")
-                self.assert_equal(
-                    world["sent"], [("ctrl", "n")], f"{title}: 새 탭 시도 외 입력 0건"
-                )
+                self.assert_equal(world["sent"], [], f"{title}: 입력 0건")
             world["doc_text"] = {}
 
     def test_251_no_keys_sent_to_wrong_window(self):
@@ -14449,7 +14461,7 @@ if __name__ == "__main__":
             ns["input_text"](None, "가")  # win=None → 현재 앞 창
             self.assert_equal(
                 world["sent"],
-                [("write", "abc"), ("unicode", "안녕"), ("unicode", "가")],
+                [("write", "abc"), ("unicode", "안"), ("unicode", "녕"), ("unicode", "가")],
                 "전송 순서",
             )
 
@@ -14536,8 +14548,13 @@ if __name__ == "__main__":
         guide = "\n".join(PromptBuilder(config)._build_automation_guide(is_macos=False))
 
         self.step("(1) 가이드의 헬퍼가 실제 주입 소스에 정의돼 있음")
+        selenium_parts: list = []
+        PromptBuilder(config)._append_selenium_guide(selenium_parts)
+        selenium_guide = "\n".join(selenium_parts)
         for name in PUBLIC_HELPERS:
-            self.assert_true(f"{name}(" in ctx, f"system_context 에 {name} 안내")
+            self.assert_true(
+                f"{name}(" in ctx or f"{name}(" in selenium_guide, f"가이드에 {name} 안내"
+            )
             self.assert_true(f"def {name}(" in AUTOMATION_HELPERS_SRC, f"주입 소스에 {name} 정의")
 
         self.step("(2) A — 앱 열기는 open_app_window, 기존 창 재사용 유도 문구 제거")
@@ -14686,6 +14703,359 @@ if __name__ == "__main__":
         self.assert_equal(units, [0xD83D, 0xDE00], "서로게이트 쌍")
         self.step("(4) 생성 코드 주입 소스에 클립보드 사용 없음")
         self.assert_true("pyperclip" not in AUTOMATION_HELPERS_SRC, "헬퍼가 클립보드를 쓰지 않음")
+
+    def test_258_typed_text_verified_and_imports_guarded(self):
+        """[UX 시나리오 실측 2026-12-15] 입력 결과 확인 + 라이브러리 import 실패 격리.
+
+        - 메모장에 한글이 '오늘 기기기…' 로 뒤섞여 들어갔는데 스텝은 completed (거짓 성공).
+        - webdriver_manager 미설치 import 하나가 라이브러리 블럭을 멈춰 헬퍼 정의까지 사라짐.
+        """
+        from unittest import mock
+
+        from core.automation_shim import AUTOMATION_HELPERS_SRC
+        from core.workflow_engine import guard_library_imports
+
+        ns: dict = {}
+        exec(AUTOMATION_HELPERS_SRC, ns)  # noqa: S102
+        clock = [0.0]
+
+        def verify(value):
+            ns["_ohdo_focused_text"] = lambda: value
+            with (
+                mock.patch("time.time", lambda: clock[0]),
+                mock.patch("time.sleep", lambda s: clock.__setitem__(0, clock[0] + s)),
+            ):
+                return self._error_of(lambda: ns["_ohdo_verify_typed"]("오늘 할 일\n끝"))
+
+        self.step("(1) 입력 칸 값에 텍스트가 없으면 예외 (뒤섞임 = 실패)")
+        self.assert_true("입력 확인 실패" in verify("오늘 기기기기"), "뒤섞인 입력은 실패")
+        self.step("(2) 들어갔으면 통과 (줄바꿈 표기 \\r 차이 무시) / 읽을 수 없으면 생략")
+        self.assert_equal(verify("앞내용 오늘 할 일\r끝"), "", "정상 입력 통과")
+        self.assert_equal(verify(None), "", "값을 읽을 수 없는 앱은 확인 생략")
+
+        self.step("(3) 실패한 import 뒤의 import·정의가 살아남음")
+        lib = "import json\nimport no_such_module_ohdo\nfrom os import path\ndef helper():\n    return 1"
+        out: dict = {}
+        exec(guard_library_imports(lib), out)  # noqa: S102
+        self.assert_true(callable(out.get("helper")) and "path" in out, "뒤 정의 유지")
+        self.assert_true("json" in out and "no_such_module_ohdo" not in out, "실패 import 만 빠짐")
+
+        self.step("(4) Selenium 가이드가 미설치 webdriver_manager 를 가르치지 않음")
+        from core.prompt_builder import PromptBuilder
+
+        guide = "\n".join(PromptBuilder({})._build_automation_guide(is_macos=False))
+        self.assert_true(
+            "ChromeDriverManager().install()" not in guide, "ChromeDriverManager 예제 제거"
+        )
+
+    def test_259_regenerate_passes_failure_context(self):
+        """[UX 시나리오 실측 2026-12-16] 실패한 스텝 재생성 시 실행 오류·출력·이전 코드를 AI 에 전달.
+
+        AI 는 실행 전에 코드를 만들어 페이지를 보지 못한다(표가 있다고 짐작 → 값을 못 찾음).
+        실패 출력에는 실제 페이지 텍스트가 있으므로 재생성 프롬프트에 넣어야 고칠 수 있다.
+        """
+        from api_server.routes.steps import failure_context
+        from core.prompt_builder import PromptBuilder
+
+        step = {
+            "step_code": "rows = driver.find_elements(By.CSS_SELECTOR, 'table tr')",
+            "execution_result": {
+                "success": False,
+                "output": "=== 페이지 텍스트 ===\n주문 수량: 37개",
+                "error": "RuntimeError: 수량/단가를 찾지 못했습니다",
+            },
+        }
+        ctx = failure_context(step)
+        for part in ("table tr", "주문 수량: 37개", "찾지 못했습니다"):
+            self.assert_true(part in (ctx or ""), f"실패 문맥에 {part!r}")
+        self.assert_equal(
+            failure_context({"execution_result": {"success": True}}), None, "성공은 없음"
+        )
+        self.assert_equal(failure_context({"execution_result": None}), None, "미실행은 없음")
+
+        self.step("프롬프트에 실패 문맥이 들어감")
+
+        class _Sess:
+            steps: list = []
+            project_type = "desktop"
+
+        _, user = PromptBuilder({}).build_step_prompt_split(
+            session=_Sess(), user_request="수량 읽어줘", error_context=ctx
+        )
+        self.assert_true("주문 수량: 37개" in user, "user 프롬프트에 실행 출력 포함")
+
+    def test_260_page_changes_returns_new_lines(self):
+        """[UX 시나리오 실측 2026-12-16] 동작 결과 = 동작 전후로 새로 나타난 줄 (제목·버튼 글자 아님)."""
+        import types
+        from unittest import mock
+
+        from core.automation_shim import AUTOMATION_HELPERS_SRC
+
+        ns: dict = {}
+        exec(AUTOMATION_HELPERS_SRC, ns)  # noqa: S102
+        body = {"text": "주문 확인\n주문 수량: 37개\n합계 원 확인"}
+        driver = types.SimpleNamespace(
+            find_element=lambda by, value: types.SimpleNamespace(text=body["text"])
+        )
+        before = body["text"]
+        body["text"] = before + "\n확인 완료: 46250"
+        self.assert_equal(ns["page_changes"](driver, before), ["확인 완료: 46250"], "새 줄만")
+        clock = [0.0]
+        body["text"] = before
+        with (
+            mock.patch("time.time", lambda: clock[0]),
+            mock.patch("time.sleep", lambda s: clock.__setitem__(0, clock[0] + s)),
+        ):
+            self.assert_equal(
+                ns["page_changes"](driver, before, timeout=1), [], "변화 없으면 빈 목록"
+            )
+
+    def test_261_regenerate_middle_step_uses_only_prior_steps(self):
+        """[UX 시나리오 실측 2026-12-16] 중간 스텝 재생성 — 뒤 스텝은 문맥·기준에서 제외.
+
+        2번 스텝 재생성 시 프롬프트에 3번까지 들어가 AI 가 '4번째 스텝'을 만들었고, delta 기준도
+        3번이 되어 2번 자리에 3번 코드가 저장됐다(검색이 영영 실행되지 않음).
+        """
+        import asyncio
+
+        from core.adapters.base_adapter import AIResponse
+        from core.app_service import AppService, PromptBuilder
+        from core.session_manager import Step
+        from core.storage.local_json import LocalJsonRepository
+
+        prompts = []
+
+        class _FakeAI:
+            async def generate(self, prompt, images=None, system=None):
+                prompts.append(prompt)
+                code = "s1 = 1\n\ns2 = 'regenerated'\n"
+                return AIResponse(success=True, code=code, text=code)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = LocalJsonRepository(data_dir=Path(tmp))
+            svc = AppService(session_repo=repo, ai_manager=_FakeAI())
+            sess = svc.create_session(title="regen middle")
+            for req, code in (
+                ("첫째", "s1 = 1"),
+                ("둘째", "s1 = 1\ns2 = 'old'"),
+                ("셋째_요청", "s1 = 1\ns2 = 'old'\ns3 = 'third_marker'"),
+            ):
+                repo.add_step(
+                    sess,
+                    Step(user_request=req, generated_code=code, step_code=code.split("\n")[-1]),
+                )
+            sess = svc.get_session(sess.session_id)
+            asyncio.run(
+                svc.generate_step(
+                    session=sess,
+                    user_request="둘째",
+                    prompt_builder=PromptBuilder({}),
+                    replaces_step_id=2,
+                )
+            )
+            self.assert_true(
+                "third_marker" not in prompts[-1] and "셋째_요청" not in prompts[-1],
+                "뒤 스텝(3번)이 프롬프트에 없어야 함",
+            )
+            step2 = next(s for s in svc.get_session(sess.session_id).steps if s["step_id"] == 2)
+            self.assert_equal(
+                step2["step_code"].strip(),
+                "s2 = 'regenerated'",
+                f"delta 기준은 1번 — 실제 {step2['step_code']!r}",
+            )
+
+    def test_262_type_into_skips_non_inputs_and_verifies(self):
+        """[UX 시나리오 실측 2026-12-16] 웹 입력: 버튼에 입력하지 않고, 값 확인, 실패 시 입력칸 목록."""
+        from unittest import mock
+
+        from core.automation_shim import AUTOMATION_HELPERS_SRC
+
+        class _El:
+            def __init__(self, tag, attrs):
+                self.tag_name, self.attrs, self.value = tag, attrs, ""
+                self.text = attrs.get("text", "")
+
+            def get_attribute(self, k):
+                return (
+                    self.value if k == "value" and self.tag_name != "button" else self.attrs.get(k)
+                )
+
+            def is_displayed(self):
+                return True
+
+            def clear(self):
+                self.value = ""
+
+            def send_keys(self, t):
+                self.value += t
+
+        button = _El("button", {"id": "search", "text": "검색"})
+        box = _El("input", {"id": "q", "placeholder": "지역 이름"})
+
+        class _Driver:
+            def find_elements(self, by, val):
+                if val in ("search", "q"):
+                    return [e for e in (button, box) if e.attrs.get("id") == val]
+                return [box] if "input" in val else []
+
+            def execute_script(self, *a):
+                pass
+
+        ns: dict = {}
+        exec(AUTOMATION_HELPERS_SRC, ns)  # noqa: S102
+        clock = [0.0]
+        with (
+            mock.patch("time.time", lambda: clock[0]),
+            mock.patch("time.sleep", lambda s: clock.__setitem__(0, clock[0] + s)),
+        ):
+            self.step("(1) 버튼(id=search)은 건너뛰고 실제 입력칸에 입력")
+            el = ns["type_into"](_Driver(), [("id", "search"), ("id", "q")], "서울")
+            self.assert_true(el is box and box.value == "서울", "입력칸에 들어감")
+            self.step("(2) 입력칸 후보가 없으면 실제 입력칸 목록을 담아 예외")
+            msg = self._error_of(
+                lambda: ns["type_into"](_Driver(), [("id", "search")], "서울", timeout=1)
+            )
+            self.assert_true(
+                "넣지 못했습니다" in msg and "'id': 'q'" in msg, f"입력칸 목록 포함: {msg!r}"
+            )
+
+    def test_263_labeled_value_reads_value_next_to_label(self):
+        """[UX 시나리오 실측 2026-12-16] 라벨 옆 값 — 바깥 상자 텍스트가 아니라 라벨 뒤 글자만."""
+        from core.automation_shim import AUTOMATION_HELPERS_SRC
+
+        class _Driver:
+            def __init__(self, rows):
+                self.rows = rows
+
+            def execute_script(self, js, label):
+                return [r for r in self.rows if label in r[0]]
+
+        ns: dict = {}
+        exec(AUTOMATION_HELPERS_SRC, ns)  # noqa: S102
+        drv = _Driver([("주문 수량: 37개", "단가: 1,250원"), ("단가: 1,250원", "합계 원 확인")])
+        lv = ns["labeled_value"]
+        self.assert_equal(lv(drv, "주문 수량"), "37개", "라벨 뒤 글자")
+        self.assert_equal(lv(drv, "주문 수량", number=True), 37, "숫자")
+        self.assert_equal(lv(drv, "단가", number=True), 1250, "쉼표 제거")
+        self.step("라벨만 있는 요소 → 다음 형제 요소 값")
+        self.assert_equal(lv(_Driver([("합계", "46,250원")]), "합계", number=True), 46250, "형제")
+        msg = self._error_of(lambda: lv(_Driver([("배송비", "")]), "배송비", number=True))
+        self.assert_true("찾지 못했습니다" in msg and "배송비" in msg, f"실패 메시지: {msg!r}")
+
+    def test_264_step_code_prefers_step_marker_over_diff(self):
+        """[UX 시나리오 실측 2026-12-16] 저장 step_code = 이번 스텝 마커 구간.
+
+        AI 가 '본문 생략' 된 앞 스텝을 다시 풀어 쓰면 diff 는 그 본문까지 새 코드로 봐서
+        4번 스텝 카드에 3번 스텝(입력·클릭)이 섞여 보였다 — 실행 경로는 마커를 쓰므로 일치시킴.
+        """
+        import asyncio
+
+        from core.adapters.base_adapter import AIResponse
+        from core.app_service import AppService, PromptBuilder
+        from core.session_manager import Step
+        from core.storage.local_json import LocalJsonRepository
+
+        code = (
+            "s1 = 1\n\n"
+            "# === Step 2: 클릭 (시작) ===\nclicked = 'rewritten'\n# === Step 2: 클릭 (끝) ===\n\n"
+            "# === Step 3: 저장 (시작) ===\nsaved = 'mine'\n# === Step 3: 저장 (끝) ===\n"
+        )
+
+        class _FakeAI:
+            async def generate(self, prompt, images=None, system=None):
+                return AIResponse(success=True, code=code, text=code)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = LocalJsonRepository(data_dir=Path(tmp))
+            svc = AppService(session_repo=repo, ai_manager=_FakeAI())
+            sess = svc.create_session(title="marker")
+            for c in ("s1 = 1", "s1 = 1\nclicked = 'orig'"):
+                repo.add_step(sess, Step(user_request="x", generated_code=c, step_code=c))
+            sess = svc.get_session(sess.session_id)
+            asyncio.run(
+                svc.generate_step(
+                    session=sess, user_request="저장", prompt_builder=PromptBuilder({})
+                )
+            )
+            step3 = svc.get_session(sess.session_id).steps[-1]
+            self.assert_equal(step3["step_code"].strip(), "saved = 'mine'", "마커 구간만")
+
+    def test_265_cli_quota_error_has_korean_guidance(self):
+        """[UX 시나리오 실측 2026-12-16] AI 사용 한도 초과 — 영어 원문 앞에 한국어 안내·재개 시각."""
+        from core.adapters.cli_ai_adapter import cli_error_message
+
+        raw = (
+            "Individual quota reached. Please upgrade your subscription to increase "
+            "your limits. Resets in 1h2m58s."
+        )
+        msg = cli_error_message("agy", 3, raw)
+        self.assert_true(msg.startswith("AI 사용 한도에 도달했습니다."), f"한국어 안내: {msg!r}")
+        self.assert_true("1h2m58s 뒤" in msg and raw in msg, "재개 시각 + 원문 보존")
+        plain = cli_error_message("agy", 1, "boom")
+        self.assert_equal(plain, "agy 오류 (코드 1): boom", "다른 오류는 기존 형식")
+
+    def test_266_locked_screen_gives_no_code_fix_guidance(self):
+        """[UX 시나리오 실측 2026-12-16 calc] PC 잠금 화면 — '창이 앞에 없음' 대신 잠금 해제 안내.
+        일반 메시지를 받은 AI 가 '잠금 감지 오탐' 이라며 코드를 고치려 했다."""
+        from core.automation_shim import AUTOMATION_HELPERS_SRC
+
+        g: dict = {}
+        exec(AUTOMATION_HELPERS_SRC, g)  # noqa: S102
+        g["_ohdo_fg"] = lambda: 111
+        g["_ohdo_title"] = lambda h: "Windows 기본 잠금 화면"
+        g["_ohdo_screen_locked"] = lambda cur=None: True
+        try:
+            g["_ohdo_require_fg"](222)
+            self.assert_true(False, "예외가 나야 함")
+        except RuntimeError as e:
+            self.assert_true("잠겨 있어" in str(e) and "고칠 필요" in str(e), f"안내: {e}")
+        g["_ohdo_screen_locked"] = lambda cur=None: False
+        try:
+            g["_ohdo_require_fg"](222)
+        except RuntimeError as e:
+            self.assert_true("입력 대상 창이 앞에 있지 않아" in str(e), f"일반 메시지 유지: {e}")
+
+    def test_267_app_service_lazy_init_is_thread_safe(self):
+        """[UX 시나리오 실측 2026-12-16] 기동 직후 동시 요청이 AppService 를 둘 만들어, 먼저 한
+        엔진 전환(cli_ai)이 사라지고 settings.json 엔진으로 생성되던 경합 — 하나만 만들어야 한다."""
+        import threading
+        import time as _t
+        from types import SimpleNamespace
+        from unittest import mock
+
+        import api_server.deps as deps
+        from core import app_service as aps
+
+        made = []
+
+        class _Svc:
+            def set_prompt_builder(self, _pb):
+                pass
+
+        def _slow_create(**_kw):
+            _t.sleep(0.2)  # 실제 생성(AI 매니저·저장소 로드)만큼 느리게 — 경합 창을 연다
+            svc = _Svc()
+            made.append(svc)
+            return svc
+
+        app = SimpleNamespace(state=SimpleNamespace(app_service=None, data_dir="unused"))
+        got = []
+        with (
+            mock.patch.object(deps, "load_json", return_value={}),
+            mock.patch.object(deps, "settings_path", return_value="unused"),
+            mock.patch.object(aps.AppService, "create_default", side_effect=_slow_create),
+            mock.patch.object(aps, "PromptBuilder", lambda *_a: None),
+        ):
+            ts = [
+                threading.Thread(target=lambda: got.append(deps.get_app_service(app)))
+                for _ in range(4)
+            ]
+            for t in ts:
+                t.start()
+            for t in ts:
+                t.join()
+        self.assert_equal(len(made), 1, f"AppService 는 한 번만 생성: {len(made)}")
+        self.assert_true(all(g is made[0] for g in got), "모든 요청이 같은 인스턴스")
 
 
 if __name__ == "__main__":

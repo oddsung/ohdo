@@ -359,7 +359,7 @@ class PromptBuilder:
                     "위 선택된 UI 요소 정보를 활용하여 해당 요소를 조작하는 Selenium 코드를 작성하세요."
                 )
                 parts.append(
-                    "⚠️ 웹 요소 클릭 시 반드시 find_and_click() 함수를 정의하고 사용하세요."
+                    "⚠️ 웹 요소 클릭 시 반드시 find_and_click() 을 사용하세요 (ohdo 가 자동 주입 — 정의하지 말 것)."
                 )
                 parts.append(
                     "   - off-canvas(화면 밖, x<0) 요소는 element.click()이 ElementClickInterceptedException을 발생시킵니다."
@@ -589,7 +589,11 @@ class PromptBuilder:
             "     options.add_experimental_option('detach', True)  # 스크립트 종료 후 브라우저 유지"
         )
         parts.append(
-            "     driver = webdriver.Chrome(service=Service(ChromeDriverManager().install()), options=options)"
+            "     driver = webdriver.Chrome(options=options)  # Selenium 4 가 드라이버를 자동으로 맞춤"
+        )
+        parts.append(
+            "   - 🌟중요: `webdriver_manager`(ChromeDriverManager)는 설치돼 있지 않습니다 — 쓰지 마세요."
+            " `Service(...)` 없이 `webdriver.Chrome(options=options)` 만 쓰세요."
         )
         parts.append("     ```")
         parts.append("   - detach=True가 없으면 스크립트가 끝날 때 Chrome이 자동으로 닫힙니다.")
@@ -648,7 +652,17 @@ class PromptBuilder:
             '          //*[contains(normalize-space(@title),"메뉴명") or ./text()[contains(normalize-space(),"메뉴명")]]'
         )
         parts.append(
-            "     ⑥ 웹 요소 클릭 표준 함수: 모든 웹 자동화 코드에 아래 find_and_click()을 항상 포함하세요."
+            "     ⑥-0 웹 입력칸 입력 표준 함수: ohdo 가 type_into(driver, locators, text) 를 자동 주입합니다 — "
+            "입력칸이 아닌 요소(버튼 등)는 건너뛰고, 값이 실제로 들어갔는지 확인하며, 실패하면 페이지의 실제 입력칸 목록을 담아 예외를 냅니다. "
+            "send_keys 를 직접 쓰지 말고 이것을 쓰세요. 예: type_into(driver, [('id', 'q'), ('css', 'input[type=search]'), ('xpath', '//input[contains(@placeholder,\"검색\")]')], '서울')"
+        )
+        parts.append(
+            "     ⑥-1 웹 값 읽기 표준 함수: 라벨 옆 값('수량: 37개' 등)은 ohdo 가 자동 주입한 "
+            "labeled_value(driver, '수량', number=True) 로 읽으세요 (→ 37). 동작 결과는 "
+            "page_changes(driver, page_before) 로 새로 생긴 줄만 받으세요 (가이드 #26)."
+        )
+        parts.append(
+            "     ⑥ 웹 요소 클릭 표준 함수: ohdo 가 find_and_click(driver, locators, timeout=10, visible_only=False) 을 자동 주입합니다 — 직접 정의하지 말고 바로 호출하세요 (import 불필요)."
         )
         parts.append("        이 함수는 범용으로 설계되어 어떤 웹사이트에서도 동작합니다:")
         parts.append("        - off-canvas(x<0) 요소 → JS click 자동 처리")
@@ -657,116 +671,6 @@ class PromptBuilder:
         )
         parts.append("        - 새 탭/창으로 열리는 콘텐츠 → window_handles 자동 전환")
         parts.append("        - iframe 내부 요소 → switch_to.frame() 자동 탐색")
-        parts.append("        ```python")
-        parts.append(
-            "        def find_and_click(driver, locators, timeout=10, visible_only=False):"
-        )
-        parts.append('            """범용 웹 요소 클릭 함수.')
-        parts.append(
-            '            새 탭/창·iframe 자동 탐색, PUA 아이콘 문자 자동 처리, off-canvas JS click 지원."""'
-        )
-        parts.append("            import time as _t, re as _re")
-        parts.append("            from selenium.webdriver.support.ui import WebDriverWait")
-        parts.append("            from selenium.webdriver.support import expected_conditions as EC")
-        parts.append("            from selenium.webdriver.common.by import By")
-        parts.append("            from selenium.webdriver.common.action_chains import ActionChains")
-        parts.append("            def _bv(strat, val):")
-        parts.append(
-            "                bm = {'id': By.ID, 'css': By.CSS_SELECTOR, 'xpath': By.XPATH}"
-        )
-        parts.append("                if strat == 'title':")
-        parts.append("                    v = _re.sub(r'[\\uE000-\\uF8FF]', '', val).strip()")
-        parts.append(
-            "                    return By.XPATH, f'//*[contains(normalize-space(@title),\"{v}\")]'"
-        )
-        parts.append("                if strat == 'text':")
-        parts.append("                    v = _re.sub(r'[\\uE000-\\uF8FF]', '', val).strip()")
-        parts.append(
-            "                    return By.XPATH, f'//*[not(self::script)][not(self::style)][./text()[contains(normalize-space(),\"{v}\")]]'"
-        )
-        parts.append(
-            "                if strat == 'xpath':  # xpath 전략: contains() 내부 값 앞뒤 공백 자동 제거"
-        )
-        parts.append('                    val = _re.sub(r\'contains\\(([^,]+),"([^"]+)"\\)\',')
-        parts.append(
-            "                                  lambda m: f'contains({m.group(1)},\"{m.group(2).strip()}\")', val)"
-        )
-        parts.append("                return bm.get(strat, By.XPATH), val")
-        parts.append("            def _click(ctx, by, val, vis, t):")
-        parts.append("                if vis:")
-        parts.append("                    dl = _t.time()+t; el = None")
-        parts.append("                    while _t.time() < dl:")
-        parts.append("                        for _c in ctx.find_elements(by, val):")
-        parts.append("                            try:")
-        parts.append(
-            "                                _r = ctx.execute_script('var r=arguments[0].getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height};', _c)"
-        )
-        parts.append(
-            "                                if _r['w']>0 and _r['h']>0 and _r['x']>-10 and _r['y']>-10: el=_c; break"
-        )
-        parts.append("                            except Exception: continue")
-        parts.append("                        if el: break")
-        parts.append("                        _t.sleep(0.1)")
-        parts.append("                    if el is None: raise Exception(f'visible 없음: {val}')")
-        parts.append("                else:")
-        parts.append(
-            "                    el = WebDriverWait(ctx, t).until(EC.presence_of_element_located((by, val)))"
-        )
-        parts.append(
-            "                r = ctx.execute_script('var r=arguments[0].getBoundingClientRect();return {x:r.x,y:r.y};', el)"
-        )
-        parts.append(
-            "                if r['x']<0 or r['y']<0: ctx.execute_script('arguments[0].click()',el)"
-        )
-        parts.append("                else:")
-        parts.append(
-            "                    try: ActionChains(ctx).move_to_element(el).click().perform()"
-        )
-        parts.append("                    except Exception:")
-        parts.append("                        try: el.click()")
-        parts.append(
-            "                        except Exception: ctx.execute_script('arguments[0].click()',el)"
-        )
-        parts.append("                return el")
-        parts.append("            last_err = None")
-        parts.append("            orig = None")
-        parts.append("            try: orig = driver.current_window_handle")
-        parts.append("            except Exception: pass")
-        parts.append("            for strat, val in locators:")
-        parts.append("                by, bval = _bv(strat, val)")
-        parts.append(
-            "                try: return _click(driver, by, bval, visible_only, timeout)  # 현재 컨텍스트"
-        )
-        parts.append("                except Exception as e: last_err = e")
-        parts.append("                try:  # 새 탭/창 탐색")
-        parts.append("                    for h in driver.window_handles:")
-        parts.append("                        if h == orig: continue")
-        parts.append("                        try:")
-        parts.append("                            driver.switch_to.window(h)")
-        parts.append(
-            "                            return _click(driver, by, bval, visible_only, min(timeout,4))"
-        )
-        parts.append("                        except Exception:")
-        parts.append("                            try: driver.switch_to.window(orig)")
-        parts.append("                            except Exception: pass")
-        parts.append("                    try: driver.switch_to.window(orig)")
-        parts.append("                    except Exception: pass")
-        parts.append("                except Exception as e: last_err = e")
-        parts.append("                try:  # iframe 탐색")
-        parts.append("                    driver.switch_to.default_content()")
-        parts.append("                    for _f in driver.find_elements(By.TAG_NAME,'iframe'):")
-        parts.append("                        try:")
-        parts.append("                            driver.switch_to.frame(_f)")
-        parts.append(
-            "                            return _click(driver, by, bval, visible_only, min(timeout,4))"
-        )
-        parts.append("                        except Exception: driver.switch_to.default_content()")
-        parts.append("                except Exception as e:")
-        parts.append("                    last_err = e")
-        parts.append("                    try: driver.switch_to.default_content()")
-        parts.append("                    except Exception: pass")
-        parts.append("            raise Exception(f'클릭 실패: {locators} / {last_err}')")
-        parts.append("        ```")
         parts.append(
             "        사용 예 — 일반/상위 메뉴: find_and_click(driver, [('xpath', '//*[contains(normalize-space(@title),\"공통업무\") or ./text()[contains(normalize-space(),\"공통업무\")]]')])"
         )

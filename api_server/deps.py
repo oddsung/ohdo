@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import threading
 from pathlib import Path
 from typing import Optional
 
@@ -197,6 +198,11 @@ def save_json(path: Path, data: dict) -> None:
 
 # ── AppService / 인증 / kernel / 녹화 컨트롤러 ─────────
 
+# lazy 생성 보호 — sync 엔드포인트는 스레드풀에서 동시에 돈다. 잠금 없이 두면 기동 직후
+# 첫 요청들이 AppService 를 둘 만들고, 늦게 대입된 쪽이 남아 그 사이 엔진 전환 등이
+# 사라진다(UX 시나리오 실측 2026-12-16: cli_ai 로 바꿨는데 생성은 settings.json 엔진으로).
+_LAZY_LOCK = threading.RLock()
+
 
 def get_app_service(app):
     """AppService 를 lazy 로 생성/캐시한다 (``app.state.app_service``).
@@ -204,7 +210,11 @@ def get_app_service(app):
     config/settings.json (AI) + config/prompts.json (프롬프트) 를 로드해 AI 매니저 +
     PromptBuilder 를 주입한다. data/ 가 비어 있어도(첫 실행) 부팅 자체는 항상 성공한다.
     """
-    if app.state.app_service is None:
+    if app.state.app_service is not None:
+        return app.state.app_service
+    with _LAZY_LOCK:
+        if app.state.app_service is not None:
+            return app.state.app_service
         from core.app_service import AppService, PromptBuilder
 
         # settings.json 은 --config-dir(사용자 영속) 우선, prompts.json 은 항상 번들 (handoff §81).
@@ -237,24 +247,29 @@ def require_token(
 
 def get_recording_controller(app):
     """RecordingController lazy 생성 (메시지 펌프 전용 스레드 소유, handoff §42)."""
-    if app.state.recording_controller is None:
-        from api_server.recording_pump import RecordingController
+    with _LAZY_LOCK:
+        if app.state.recording_controller is None:
+            from api_server.recording_pump import RecordingController
 
-        app.state.recording_controller = RecordingController(lambda: get_app_service(app))
+            app.state.recording_controller = RecordingController(lambda: get_app_service(app))
     return app.state.recording_controller
 
 
 def get_kernel(app, service, session_id: str):
     """세션별 ExecutionKernel lazy 생성 + 캐시 (ui_v2._get_or_create_kernel 패턴)."""
     kernel = app.state.kernels.get(session_id)
-    if kernel is None:
-        kernel = service.create_kernel()
-        kernel.start()
-        try:
-            kernel.push_secrets()
-        except Exception:
-            pass
-        app.state.kernels[session_id] = kernel
+    if kernel is not None:
+        return kernel
+    with _LAZY_LOCK:  # 같은 세션에 kernel 프로세스가 둘 뜨지 않게
+        kernel = app.state.kernels.get(session_id)
+        if kernel is None:
+            kernel = service.create_kernel()
+            kernel.start()
+            try:
+                kernel.push_secrets()
+            except Exception:
+                pass
+            app.state.kernels[session_id] = kernel
     return kernel
 
 

@@ -909,6 +909,7 @@ class AppService:
         is_browser_element: bool = False,
         previous_warnings: Optional[list[dict]] = None,
         replaces_step_id: Optional[int] = None,
+        error_context: Optional[str] = None,
     ) -> tuple[Optional[Step], "AIResponse"]:
         """사용자 요청 → 프롬프트 구성 → AI 호출 → Step 생성 + 세션에 추가.
 
@@ -953,8 +954,22 @@ class AppService:
         # - session 에는 image path keep (UI 표시 + 미래 image-based matching 기능 시 활용)
         # P1b: system_context 와 user 영역을 split — OpenAI 호환 어댑터가 system role
         # 로 분리해서 messages 에 넣을 수 있도록. Gemini CLI 는 자체 prepend.
+        # 중간 스텝 재생성: 그 스텝보다 뒤의 스텝은 문맥에서 뺀다. 넣으면 AI 가 재생성 대상을
+        # '마지막 다음의 새 스텝'으로 보고 번호를 잘못 매겨, 저장되는 코드가 뒤 스텝 것으로
+        # 바뀌었다(실측 2026-12-16: 2번 재생성 → 3번 코드가 2번 자리에).
+        prompt_session = session
+        if replaces_step_id is not None:
+            import copy as _copy
+
+            prompt_session = _copy.copy(session)
+            prompt_session.steps = [
+                s
+                for s in session.steps
+                if ((s.get("step_id") if isinstance(s, dict) else getattr(s, "step_id", 0)) or 0)
+                < replaces_step_id
+            ]
         system_text, user_text = prompt_builder.build_step_prompt_split(
-            session=session,
+            session=prompt_session,
             user_request=user_request,
             image_paths=None,
             project_type=getattr(session, "project_type", "desktop"),
@@ -962,6 +977,7 @@ class AppService:
             window_context=window_context,
             is_browser_element=is_browser_element,
             previous_warnings=previous_warnings,
+            error_context=error_context,
         )
         # 로깅용 합본 (대화 로그 저장 + on_progress 메시지) — 어댑터엔 split 전달
         prompt = (system_text + "\n\n" + user_text) if system_text else user_text
@@ -1025,12 +1041,23 @@ class AppService:
             ls = ls_data if isinstance(ls_data, dict) else {}
             if replaces_step_id is not None and ls.get("step_id") == replaces_step_id:
                 continue
+            if replaces_step_id is not None and (ls.get("step_id") or 0) > replaces_step_id:
+                continue  # 뒤 스텝은 재생성 대상의 '직전' 이 아니다
             prev_full = (ls.get("generated_code") or "").strip()
             if prev_full:
                 prev_imports = list(ls.get("step_imports", []) or [])
                 _, prev_body = _ei(prev_full)
                 break
         delta_body = _ecd(separated_body, prev_body) if prev_body else separated_body
+        # 마커가 있으면 그 구간이 이번 스텝 본문이다 — 실행 경로(extract_step_delta_code)와
+        # 같은 기준. 'Step 3 본문 생략' 같은 축약 컨텍스트를 AI 가 다시 풀어 쓰면 diff 는
+        # 앞 스텝 본문까지 새 코드로 보아, 저장된 step_code 에 앞 스텝이 섞여 보인다.
+        from .workflow_engine import _extract_by_step_marker, _is_compilable
+
+        target_id = replaces_step_id if replaces_step_id is not None else len(steps_for_prev) + 1
+        marker_body = _extract_by_step_marker(separated_body, target_id)
+        if marker_body and _is_compilable(marker_body):
+            delta_body = marker_body
         delta_imports = _eid(separated_imports, prev_imports)
 
         # G7-B (Phase 1.8): AI 가 생성한 delta_body 정적 분석. DeepSeek 같은

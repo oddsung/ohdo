@@ -104,6 +104,28 @@ CLI_AI_PRESETS: dict[str, dict] = {
 _DEFAULT_PRESET = "agy"
 
 
+_QUOTA_RE = re.compile(r"quota|rate.?limit|too many requests|resource.?exhausted|\b429\b", re.I)
+_RESET_RE = re.compile(r"resets? in ([0-9hms ]+)", re.I)
+
+
+def cli_error_message(command: str, returncode, detail: str) -> str:
+    """CLI 오류를 사용자에게 보일 문구로. 사용 한도 초과는 원문(영어) 앞에 한국어 안내를 붙인다.
+
+    실측(2026-12-16): agy 'Individual quota reached … Resets in 1h2m58s' 가 영어 원문 그대로
+    배너에 떠서, 비개발자는 무엇을 해야 할지 알기 어려웠다.
+    """
+    detail = (detail or "응답 없음")[:500]
+    msg = f"{command} 오류 (코드 {returncode}): {detail}"
+    if _QUOTA_RE.search(detail):
+        m = _RESET_RE.search(detail)
+        when = f" {m.group(1).strip()} 뒤 다시 쓸 수 있습니다." if m else ""
+        msg = (
+            f"AI 사용 한도에 도달했습니다.{when} 화면 위쪽 AI 엔진 선택에서 다른 엔진으로 바꾸거나 "
+            f"잠시 뒤 다시 시도하세요. — {msg}"
+        )
+    return msg
+
+
 def migrate_ai_settings(ai_settings: dict) -> dict:
     """[handoff §36 2026-05-24] 구 settings 를 새 구조로 자동 마이그레이션.
 
@@ -538,8 +560,9 @@ class CliAIAdapter(BaseAIAdapter):
                         raw_response=stderr_output or "응답 없음",
                         response_time_ms=elapsed_ms,
                         success=False,
-                        error=f"{self.command} 오류 (코드 {returncode}): "
-                        f"{(stderr_output or '응답 없음')[:500]}",
+                        error=cli_error_message(
+                            self.command, returncode, stderr_output or "응답 없음"
+                        ),
                     )
 
             # 2026-05-29 (handoff §36 hotfix): Windows CreateProcess 명령어 인자
@@ -648,7 +671,7 @@ class CliAIAdapter(BaseAIAdapter):
                     raw_response=error_msg,
                     response_time_ms=elapsed_ms,
                     success=False,
-                    error=f"{self.command} 오류 (코드 {returncode}): {error_msg[:500]}",
+                    error=cli_error_message(self.command, returncode, error_msg),
                 )
 
         except subprocess.TimeoutExpired:

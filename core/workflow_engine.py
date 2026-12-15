@@ -730,7 +730,9 @@ class WorkflowEngine:
             # 환각 import 가 라이브러리 블럭에서 ImportError 로 죽으면 후속 import 도 skip
             # → 모든 step cascade fail (사용자 보고 5/5 그룹웨어 세션).
             lib_result = kernel.execute_block(
-                make_browser_init_idempotent(fix_hallucinated_imports(lib_block)),
+                guard_library_imports(
+                    make_browser_init_idempotent(fix_hallucinated_imports(lib_block))
+                ),
                 step_id=LIBRARY_BLOCK_STEP_ID,
                 timeout=30,
             )
@@ -1105,6 +1107,27 @@ except Exception:
 
 # 창 격리·입력 대상 확인·저장 결과 검증 헬퍼 (core/automation_shim.py) 를 함께 주입.
 _IME_COMPAT_SHIM += AUTOMATION_HELPERS_SRC
+
+
+def guard_library_imports(code: str) -> str:
+    """라이브러리 블럭의 최상위 import 를 하나씩 try 로 감싼다 (실행할 때만, 저장 안 함).
+
+    import 하나가 실패(미설치 패키지 등)하면 블럭 실행이 거기서 멈춰 뒤의 import 와 ohdo 헬퍼
+    정의까지 사라져, 모든 스텝이 NameError 로 연쇄 실패했다(실측 2026-12-15, webdriver_manager).
+    실패한 import 는 경고만 출력하고, 그 모듈을 쓰는 스텝에서 원인이 드러나게 한다.
+    """
+    out = []
+    for line in code.split("\n"):
+        if re.match(r"^(import|from)\s+\S", line) and not line.rstrip().endswith(("(", "\\")):
+            out += [
+                "try:",
+                "    " + line,
+                "except ImportError as _ohdo_import_err:",
+                f"    print('⚠️ import 실패 — ' + {line.strip()!r} + f': {{_ohdo_import_err}}')",
+            ]
+        else:
+            out.append(line)
+    return "\n".join(out)
 
 
 def with_runtime_helpers(code: str) -> str:
