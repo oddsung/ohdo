@@ -28,9 +28,11 @@ def app_main(trigger: str, mode: str) -> None:
     root = tk.Tk()
     root.title(f"제목 없음 - {TITLE}")
 
+    mine = f"{trigger}.{os.getpid()}"  # 앱마다 따로 — 여러 테스트 앱이 신호를 가로채지 않게
+
     def poll() -> None:
-        if os.path.exists(trigger):
-            os.remove(trigger)
+        if os.path.exists(mine):
+            os.remove(mine)
             path = filedialog.asksaveasfilename(parent=root, initialfile="기본이름.txt")
             if path and mode != "liar":
                 Path(path).write_text(f"saved {time.time_ns()}", encoding="utf-8")
@@ -51,7 +53,9 @@ def child_main(log_path: str) -> None:
     ns["ensure_foreground"] = lambda win, timeout=3: ns["_ohdo_hwnd"](win)
     tmp = Path(tempfile.mkdtemp(prefix="ohdo_hidden_"))
     trigger = tmp / "trigger"
-    ns["send_keys_to"] = lambda win, *keys: trigger.write_text("x")
+    ns["send_keys_to"] = lambda win, *keys: Path(
+        f"{trigger}.{ns['_ohdo_pid'](ns['_ohdo_hwnd'](win))}"
+    ).write_text("x")
 
     def command(mode: str) -> list:
         return [sys.executable, __file__, "--app", str(trigger), mode]
@@ -81,7 +85,9 @@ def child_main(log_path: str) -> None:
         )
         exec(AUTOMATION_HELPERS_SRC, ns)  # 라이브러리 블럭 재실행 상황
         ns["ensure_foreground"] = lambda win, timeout=3: ns["_ohdo_hwnd"](win)
-        ns["send_keys_to"] = lambda win, *keys: trigger.write_text("x")
+        ns["send_keys_to"] = lambda win, *keys: Path(
+            f"{trigger}.{ns['_ohdo_pid'](ns['_ohdo_hwnd'](win))}"
+        ).write_text("x")
         _, again = ns["open_app_window"](command("normal"), title_re)
         check("A 재실행 시 같은 창 재사용", again.handle == win.handle)
 

@@ -3,6 +3,7 @@
 - 보이는 top-level 창 목록
 - 지정한 사용자 메모장 창의 제목 + 본문 텍스트 (UIA 로 읽기만)
 - 판정 대상 파일의 존재·수정시각·내용
+- 클립보드 시퀀스 번호 (누가 클립보드에 쓰면 바뀐다 — 내용은 읽지 않음)
 
 사용: python devloop/scenarios/s1_probe.py <출력.json> <사용자메모장 hwnd|0> <대상 파일>
 """
@@ -65,7 +66,12 @@ def file_state(path):
 
 if __name__ == "__main__":
     out, hwnd, path = sys.argv[1], int(sys.argv[2]), sys.argv[3]
-    data = {"windows": windows(), "user_notepad": notepad_state(hwnd), "file": file_state(path)}
+    data = {
+        "windows": windows(),
+        "user_notepad": notepad_state(hwnd),
+        "file": file_state(path),
+        "clipboard_seq": ctypes.windll.user32.GetClipboardSequenceNumber(),
+    }
     with open(out, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
     print(json.dumps({k: v for k, v in data.items() if k != "windows"}, ensure_ascii=False)[:600])
