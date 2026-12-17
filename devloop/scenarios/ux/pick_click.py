@@ -74,7 +74,9 @@ def click(ctrl) -> str:
         u.SwitchToThisWindow(top.NativeWindowHandle, True)
         time.sleep(0.7)
     else:
-        print(f"ERROR 대상 창이 가려져 있어 누르지 않음: {top.Name!r}")
+        over = auto.ControlFromPoint(x, y)
+        cover = over.GetTopLevelControl() if over else None
+        print(f"ERROR 대상 창이 가려져 있어 누르지 않음: {top.Name!r} / ({x},{y}) 위의 창: {cover and (cover.Name, cover.ClassName)}")
         sys.exit(1)
     pyautogui.moveTo(x, y, duration=0.4)
     time.sleep(0.5)

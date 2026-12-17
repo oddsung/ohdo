@@ -12,12 +12,13 @@ import {
 interface Target { window: string; key: string }
 // via: 선택 전에 (F3 일시정지 상태로) 눌러 펼치는 대상들. reset: 최종 실행 전 사용자가 연 창 정리 명령.
 // run1: 만든 단계를 바로 '이 단계 실행' 으로 돌리고, 실패하면 사용자처럼 재생성한다(2회까지).
+// look: 저장된 값을 사람이 보듯 확인 — 틀리면 '틀려요' 에 note 를 적어 다시 만들고(2회까지), 맞으면 '맞아요'.
 // act: 채팅 대신 동작 버튼으로 만든다 (dropOn: 드래그해서 놓을 곳)
-interface Step { record?: string[]; act?: string; text?: string; dropOn?: Target; say: string; pick?: Target & { via?: Target[] }; run?: boolean; run1?: boolean }
+interface Step { record?: string[]; act?: string; text?: string; dropOn?: Target; say: string; pick?: Target & { via?: Target[] }; run?: boolean; run1?: boolean; look?: { must?: string; never?: string; column?: string; note: string } }
 interface ApiInfo { baseUrl: string; token: string }
 interface StepLite {
   step_id: number; status: string; generated_code?: string; ai_description?: string;
-  execution_result?: { finished_at?: string; error?: string; output?: string } | null;
+  execution_result?: { finished_at?: string; error?: string; output?: string; check?: string; saved?: { tables: { columns: string[]; rows: string[][] }[] }[] } | null;
 }
 const STEPS: Step[] = JSON.parse(readFileSync(process.env.UX_PROMPTS || "", "utf8"));
 const REPORT = process.env.UX_REPORT || "pick_report.json";
@@ -68,6 +69,7 @@ async function main(): Promise<number> {
   const picks: object[] = [];
   const attempts: string[][] = [];
   const toasts: string[] = [];
+  const kept: object[] = [];
   const first: { step: number; tries: number; ok: boolean; failed: { code?: string; output?: string; error: string }[] }[] = [];
   let sid = "";
   let info: ApiInfo | null = null;
@@ -140,7 +142,7 @@ async function main(): Promise<number> {
       const card = cardOf(id);
       await card.scrollIntoViewIfNeeded();
       await card.hover();
-      await card.getByTitle(/재생성|Regenerate/).click();
+      await card.getByTitle(/^재생성$|같은 요청으로 다시 만들기|Regenerate with/).click();
       const ok = await waitFor(async () => {
         const n = (await steps()).find((x) => x.step_id === id);
         return !!n && n.execution_result == null;
@@ -149,6 +151,30 @@ async function main(): Promise<number> {
       return ok;
     };
     // 방금 만든 단계만 실행 (사용자가 카드의 실행 버튼을 누르는 것)
+    const looks = kept;
+    const lookAt = async (index: number, look: NonNullable<Step["look"]>) => {
+      for (let t = 0; t < 3; t++) {
+        const s = (await steps())[index];
+        const tables = (s.execution_result?.saved ?? []).flatMap((f) => f.tables);
+        const cells = tables.flatMap((tb) => {
+          const at = look.column ? tb.columns.findIndex((c) => new RegExp(look.column!).test(c)) : -1;
+          return tb.rows.flatMap((r) => (look.column ? (at < 0 ? [] : [r[at] ?? ""]) : r));
+        });
+        const bad = !cells.length || cells.some((c) => look.never && new RegExp(look.never).test(c)) ||
+          (look.must ? (look.column ? cells.some((c) => !new RegExp(look.must!).test(c)) : !cells.some((c) => new RegExp(look.must!).test(c))) : false);
+        looks.push({ step: s.step_id, try: t + 1, bad, check: s.execution_result?.check, cells: cells.slice(0, 8) });
+        log(`  값 확인 ${t + 1}: ${bad ? "틀림" : "맞음"} ${JSON.stringify(cells.slice(0, 8))}`);
+        if (s.execution_result?.check !== "needed") return;
+        if (!bad) { await win.getByTestId(`saved-ok-${s.step_id}`).click(); await sleep(800); return; }
+        if (t === 2) return;
+        await win.getByTestId(`saved-wrong-${s.step_id}`).click();
+        await win.getByTestId(`saved-check-${s.step_id}`).locator("input").fill(look.note);
+        await win.getByTestId(`saved-redo-${s.step_id}`).click();
+        await waitFor(async () => (await steps())[index].execution_result == null, 240_000, "틀려요 재생성");
+        await sleep(1500);
+        await runNew(index);
+      }
+    };
     const runNew = async (index: number) => {
       const id = (await steps())[index].step_id;
       const failed: { code?: string; output?: string; error: string }[] = []; // 실패한 시도의 코드·오류 (원인 분석용)
@@ -157,7 +183,7 @@ async function main(): Promise<number> {
         const card = cardOf(id);
         await card.scrollIntoViewIfNeeded();
         await card.hover();
-        await card.getByTitle(/이 step 실행|Run this step/i).click();
+        await card.getByTitle(/이 step 실행|이 단계만 실행|Run this step/i).click();
         const done = await waitFor(
           async () => ((await steps())[index].execution_result?.finished_at ?? "") >= since, 300_000, `단계 ${index + 1} 실행`);
         const s = (await steps())[index];
@@ -193,7 +219,7 @@ async function main(): Promise<number> {
           const d = spawnSync(VENV_PYTHON, [join(DEVLOOP_DIR, "scenarios/ux/pick_click.py"), "dismiss", s.pick.window], { encoding: "utf8" });
           if (d.stdout?.trim()) log(`  ${d.stdout.trim()}`);
         }
-        const btn = win.getByTitle(/UI 요소 선택|UI element/i).first();
+        const btn = win.getByTitle(/UI 요소 선택|버튼·칸 고르기|UI element|Pick a button/i).first();
         let attached = "";
         for (let a = 1; a <= 2 && !attached; a++) {
           await btn.click();
@@ -263,6 +289,7 @@ async function main(): Promise<number> {
       await sleep(1500);
       if (s.run) await runAll(`${i + 1}단계까지`);
       if (s.run1) await runNew(i);
+      if (s.look) await lookAt(i, s.look);
     }
 
     // 녹화하면서 만들어진 파일을 지워, 재실행이 만든 결과만 판정한다
@@ -293,7 +320,7 @@ async function main(): Promise<number> {
     const r = await fetch(`${info.baseUrl}/sessions/${sid}`, { headers: { Authorization: `Bearer ${info.token}` } });
     if (r.ok) session = (await r.json()).session;
   }
-  writeFileSync(REPORT, JSON.stringify({ engine: ENGINE, sid, app: packaged || "dev", problem, picks, attempts, toasts, first, session }, null, 2));
+  writeFileSync(REPORT, JSON.stringify({ engine: ENGINE, sid, app: packaged || "dev", problem, picks, attempts, toasts, first, looks: kept, session }, null, 2));
   await app.close();
   return problem ? 1 : 0;
 }

@@ -384,7 +384,7 @@ def run_once(name: str, idx: int) -> dict:
     time.sleep(2)
     report = json.loads(report_file.read_text(encoding="utf-8")) if report_file.exists() else {}
     post, procs = R.snapshot(), R.processes()
-    for k in ("problem", "picks", "attempts", "toasts", "first", "app"):
+    for k in ("problem", "picks", "attempts", "toasts", "first", "looks", "app"):
         result[k] = report.get(k)
     result["steps"] = [
         {
