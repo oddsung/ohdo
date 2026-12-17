@@ -748,14 +748,18 @@ def find_and_click(driver, locators, timeout=10, visible_only=False):
     from selenium.webdriver.support import expected_conditions as EC
     from selenium.webdriver.common.by import By
     from selenium.webdriver.common.action_chains import ActionChains
+    def _q(v):  # XPath 글자 — 따옴표가 둘 다 들어 있으면 이어 붙인다 (실측 2026-12-17, 기사 제목)
+        if '"' not in v: return f'"{v}"'
+        if "'" not in v: return f"'{v}'"
+        return 'concat(' + ', \'"\', '.join(f'"{p}"' for p in v.split('"')) + ')'
     def _bv(strat, val):
         bm = {'id': By.ID, 'css': By.CSS_SELECTOR, 'xpath': By.XPATH}
         if strat == 'title':
             v = _re.sub(r'[\\uE000-\\uF8FF]', '', val).strip()
-            return By.XPATH, f'//*[contains(normalize-space(@title),"{v}")]'
+            return By.XPATH, f'//*[contains(normalize-space(@title),{_q(v)})]'
         if strat == 'text':
             v = _re.sub(r'[\\uE000-\\uF8FF]', '', val).strip()
-            return By.XPATH, f'//*[not(self::script)][not(self::style)][./text()[contains(normalize-space(),"{v}")]]'
+            return By.XPATH, f'//*[not(self::script)][not(self::style)][./text()[contains(normalize-space(),{_q(v)})]]'
         if strat == 'xpath':  # xpath 전략: contains() 내부 값 앞뒤 공백 자동 제거
             val = _re.sub(r'contains\\(([^,]+),"([^"]+)"\\)',
                           lambda m: f'contains({m.group(1)},"{m.group(2).strip()}")', val)

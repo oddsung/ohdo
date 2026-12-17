@@ -11562,6 +11562,37 @@ if __name__ == "__main__":
             self.assert_equal(ns["_ohdo_image_confidence"], 0.99, "범위를 벗어난 값은 맞춤")
             self.assert_true(ns["_ohdo_captures_dir"].endswith("captures"), "캡처 폴더")
 
+    def test_313_click_text_with_both_quotes(self):
+        """[정책브리핑 실측 2026-12-17] 제목에 큰따옴표와 작은따옴표가 다 있으면 XPath 오류로 못 눌렀다."""
+        from lxml import html
+
+        from core.automation_shim import AUTOMATION_HELPERS_SRC
+
+        ns: dict = {"get_secret": None}
+        exec(AUTOMATION_HELPERS_SRC, ns)  # noqa: S102
+        for title in ("그냥 제목", "'작은' 따옴표", '"큰" 따옴표', "기관 \"'대체불가' 전략\" 제시"):
+            page = html.fromstring("<div><p>다른 글</p></div>")
+            link = html.Element("a")
+            link.text = title
+            page.append(link)
+            asked: list = []
+
+            class _Driver:
+                current_window_handle, window_handles = "w", ["w"]
+
+                def find_elements(self, by, xpath, page=page, asked=asked):
+                    asked.append([e.text for e in page.xpath(xpath)])
+                    raise StopIteration  # 찾은 것만 확인한다
+
+                def find_element(self, *_):
+                    raise RuntimeError
+
+            try:
+                ns["find_and_click"](_Driver(), [("text", title)], timeout=0)
+            except Exception:
+                pass
+            self.assert_true(asked and asked[0] == [title], f"{title}: {asked[:1]}")
+
 
 if __name__ == "__main__":
     from tests.test_runner import TestRunner
