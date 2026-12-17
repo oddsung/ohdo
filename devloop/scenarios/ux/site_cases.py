@@ -251,7 +251,80 @@ def check_wiki():
     return _result(bad, "면적·인구·높이·한국어/영어 첫 문단 일치")
 
 
-# ── 맞춰 본 적 없는 사이트: 이 시나리오의 결과를 보고 제품을 고치지 않는다 (고쳤으면 새 사이트로 바꾼다) ──
+# ── 맞춰 본 적 없는 사이트(site_korea): 결과를 보고 제품을 고쳤으면 다음에는 새 사이트를 고른다 ──
+# site_python 은 2026-12-17 에 그렇게 쓰였고 지금은 회귀 확인용이다.
+
+
+def check_korea():
+    from selenium import webdriver
+    from selenium.webdriver.common.by import By
+
+    def squash(s: str) -> str:
+        return re.sub(r"\s+", " ", s).strip()
+
+    def listed(d):
+        rows = []
+        for li in d.find_elements(By.XPATH, "//li[a[contains(@href,'pressReleaseView')]]"):
+            spans = li.find_elements(By.CSS_SELECTOR, ".source span")
+            if len(spans) >= 2:
+                title = li.find_element(By.CSS_SELECTOR, "strong").text
+                rows.append([squash(title), spans[0].text.strip(), spans[1].text.strip()])
+        return rows
+
+    o = webdriver.ChromeOptions()
+    o.add_argument("--headless=new")
+    o.add_argument("--window-size=1400,1000")
+    d = webdriver.Chrome(options=o)
+    try:
+        d.get("https://www.korea.kr/main.do")
+        time.sleep(4)
+        main = squash(d.find_element(By.TAG_NAME, "body").text)
+        d.get("https://www.korea.kr/briefing/pressReleaseList.do")
+        time.sleep(3)
+        latest = listed(d)
+        box = d.find_element(By.ID, "srchKeyword")
+        box.send_keys("예산\n")
+        time.sleep(4)
+        hits = listed(d)
+        count = re.search(r"총\s*([\d,]+)\s*건", d.find_element(By.TAG_NAME, "body").text).group(1)
+    finally:
+        d.quit()
+
+    def lines(name):
+        return [squash(re.sub(r"^\d+(?:위|[.)])\s*", "", x)) for x in (S._read(name) or "").splitlines() if x.strip()]
+
+    bad = []
+    # 채점은 실행 몇 분 뒤라 새 글이 끼어들 수 있다 — 순위·최신 글은 대부분 일치하면 맞는 것으로 본다
+    top = lines("인기.txt")
+    if len(top) != 5 or sum(x in main for x in top) < 4:
+        bad.append(f"인기뉴스: {top[:5]}")
+    rows = [[squash(c) for c in r] for r in _cells("보도자료.xlsx")]
+    # 부처별 시트도 함께 읽히므로 날짜가 든 줄만 목록으로 본다
+    data = [r for r in rows if any(re.search(r"\d{4}[.-]\d{1,2}[.-]\d{1,2}", c) for c in r)]
+    good = [r for r in data if any(w[0] in r and w[2] in r for w in latest)]
+    if len(data) != 10 or len(good) < 7:
+        bad.append(f"보도자료: {len(data)}줄 중 {len(good)}줄 일치, 예) {data[:1]} 기대 {latest[:1]}")
+    tally: dict = {}
+    for r in data:
+        who = next((c for c in r if any(c == w[2] for w in latest)), "")
+        tally[who] = tally.get(who, 0) + 1
+    tables = [r for r in rows if r not in data]
+    miss = [f"{k}={n}" for k, n in tally.items() if k and not any(k in r and str(n) in r for r in tables)]
+    if miss or not tally:
+        bad.append(f"부처별 건수 틀림: {miss} 실제 {tables[:6]}")
+    got = _nums([S._read("건수.txt") or ""])
+    want = float(count.replace(",", ""))
+    if not any(abs(n - want) <= 5 for n in got):
+        bad.append(f"건수: 기대 {count}, 실제 {(S._read('건수.txt') or '')[:80]!r}")
+    found = lines("검색.txt")
+    if len(found) != 5 or sum(any(x == h[0] for h in hits) for x in found) < 4:
+        bad.append(f"검색 제목: {found[:5]} 기대 {[h[0] for h in hits[:5]]}")
+    detail = squash(S._read("상세.txt") or "")
+    if not any(h[0] in detail and h[2] in detail for h in hits[:3]):
+        bad.append(f"상세: {detail[:200]!r} 기대 {hits[:1]}")
+    return _result(bad, f"인기 5·보도자료 10·부처별·검색 {count}건·검색 제목 5·상세 일치")
+
+
 
 
 def check_python():
@@ -264,7 +337,7 @@ def check_python():
     home = html.fromstring(_get("https://www.python.org/"))
     news = [squash(a.text_content()) for a in home.xpath("//div[contains(@class,'blog-widget')]//li/a")]
     found = html.fromstring(_get("https://www.python.org/search/?q=csv"))
-    hits = [squash(a.text_content()) for a in found.xpath("//ul[contains(@class,'list-recent-events')]//h3/a")][:5]
+    hits = [squash(a.text_content()) for a in found.xpath("//ul[contains(@class,'list-recent-events')]//h3")][:5]
     for name, want in (("소식.txt", news[:5]), ("검색.txt", hits)):
         got = [squash(re.sub(r"^\d+[.)]\s*", "", x)) for x in (S._read(name) or "").splitlines() if x.strip()]
         if not want or got != want:
@@ -284,7 +357,25 @@ def check_python():
 
 
 PY, DOCS = "Welcome to Python.org", r"^Python [\d.]+ documentation"
+KR = "대한민국 정책브리핑"
 SCENARIOS = {
+    "site_korea": {
+        "steps": [
+            _say("크롬으로 https://www.korea.kr 열어줘"),
+            _say(f"실시간 인기뉴스 제목을 위에서부터 5개 {W}\\인기.txt 에 한 줄에 하나씩 저장해줘"),
+            _say("https://www.korea.kr/briefing/pressReleaseList.do 로 이동해줘"),
+            _say(f"보도자료 목록에서 제목, 날짜, 부처를 위에서부터 10개 {W}\\보도자료.xlsx 에 저장해줘"),
+            _p(KR, "srchKeyword", "여기에 예산 입력해줘"),
+            _p(KR, "name:검색|Button"),
+            _say(f"검색 결과가 모두 몇 건인지 {W}\\건수.txt 에 저장해줘"),
+            _say(f"검색된 보도자료 제목을 위에서부터 5개 {W}\\검색.txt 에 한 줄에 하나씩 저장해줘"),
+            _say("목록의 첫 번째 보도자료를 열어줘"),
+            _say(f"이 보도자료의 제목, 부처, 날짜를 {W}\\상세.txt 에 저장해줘"),
+            _say("이전 페이지로 돌아가줘"),
+            _say(f"{W}\\보도자료.xlsx 에 부처별로 몇 건인지 세어서 '부처별' 시트로 추가해줘"),
+        ],
+        "check": check_korea,
+    },
     "site_python": {
         "steps": [
             _say("크롬으로 https://www.python.org 열어줘"),
@@ -298,7 +389,7 @@ SCENARIOS = {
             _say("https://docs.python.org/3/ 로 이동해줘"),
             _p(DOCS, "name:Library reference|Hyperlink"),
             _say("csv 모듈 설명 페이지로 들어가줘"),
-            _say(f"이 페이지 본문의 첫 문단을 {W}\\csv설명.txt 에 저장해줘"),
+            _say(f"Source code 줄 다음에 나오는 첫 설명 문단을 {W}\\csv설명.txt 에 저장해줘"),
         ],
         "check": check_python,
     },

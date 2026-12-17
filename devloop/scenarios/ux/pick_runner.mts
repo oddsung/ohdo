@@ -1,7 +1,7 @@
 // 요소 선택(클릭으로 object 지정) + 자연어 요청 UI 드라이버 — pick_run.py 가 호출.
 // 단계: { say, pick?: {window, key}, run?: true(이 단계까지 전체 실행해 대상 앱을 띄움) }
 // 주의: 실제 마우스/키보드를 사용한다.
-import { spawnSync } from "child_process";
+import { spawn, spawnSync } from "child_process";
 import { readdirSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { join } from "path";
 import { _electron as electron, type Page } from "playwright";
@@ -117,10 +117,13 @@ async function main(): Promise<number> {
       const since = stamp();
       log(`전체 실행 (${label})`);
       await win.getByRole("button", { name: /전체 실행|Run all/ }).first().click();
+      // 사용자 결정(2026-12-17): 크롬의 유출 비밀번호 경고는 테스트 중에만 치운다 (제품은 그대로)
+      const site = STEPS.find((s) => s.run1 && s.pick)?.pick?.window;
+      const watcher = site ? spawn(VENV_PYTHON, [join(DEVLOOP_DIR, "scenarios/ux/pick_click.py"), "watch", site], { stdio: "ignore" }) : null;
       const done = await waitFor(
         async () => (await steps()).every((s) => (s.execution_result?.finished_at ?? "") >= since),
         STEPS.length > 8 ? 900_000 : 300_000, "전체 실행",
-      );
+      ).finally(() => watcher?.kill());
       await sleep(1200);
       toasts.push(...(await win.locator("[data-sonner-toast]").allInnerTexts().catch(() => [])));
       const st = (await steps()).map((s) => s.status);

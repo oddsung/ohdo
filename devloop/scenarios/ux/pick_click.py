@@ -148,6 +148,13 @@ def dismiss(title: str) -> int:
 def main() -> int:
     if sys.argv[1] == "dismiss":
         return dismiss(sys.argv[2])
+    if sys.argv[1] == "watch":  # 전체 실행 동안 계속 — 드라이버가 끝나면 종료시킨다
+        while True:
+            try:
+                dismiss(sys.argv[2])
+            except Exception:
+                pass  # 화면이 바뀌는 중
+            time.sleep(2)
     if sys.argv[1] == "focus":
         return focus(int(sys.argv[2]), int(sys.argv[3]))
     if sys.argv[1] == "seq":
