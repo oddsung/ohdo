@@ -9667,6 +9667,7 @@ if __name__ == "__main__":
 
     def test_251_no_keys_sent_to_wrong_window(self):
         """[AI 사용자 테스트 B] 대상 창이 앞에 없으면 키를 하나도 보내지 않고 예외."""
+        self.require_windows()
         ns, world, _ = self._automation_ns()
         world["titles"] = {1: "제목 없음 - 메모장", 9: "운영 DB"}
         world["fg"] = 9
@@ -10836,6 +10837,7 @@ if __name__ == "__main__":
 
     def test_292_file_outline_sends_names_only(self):
         """[사용자 결정 2026-12-17] 생성 전에 엑셀 제목·빈칸 이름만 보낸다 — 셀 값·본문·폴더 내용은 안 보낸다."""
+        self.require_windows()
         import zipfile
 
         import openpyxl
@@ -11354,6 +11356,7 @@ if __name__ == "__main__":
 
     def test_307_saved_values_are_shown_for_confirmation(self):
         """[사용자 결정 2026-12-17] 웹에서 읽어 저장한 값은 사용자가 확인할 때까지 '값 확인 필요'."""
+        self.require_windows()
         import asyncio
         import types
 
