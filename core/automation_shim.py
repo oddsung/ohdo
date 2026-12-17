@@ -27,6 +27,7 @@ PUBLIC_HELPERS = (
     "page_changes",
     "labeled_value",
     "page_items",
+    "page_table",
     "fill_form",
     "fill_placeholders",
     "fill_slides",
@@ -768,6 +769,8 @@ def find_and_click(driver, locators, timeout=10, visible_only=False):
             if el is None: raise Exception(f'visible 없음: {val}')
         else:
             el = WebDriverWait(ctx, t).until(EC.presence_of_element_located((by, val)))
+        return _press(ctx, el)
+    def _press(ctx, el):
         r = ctx.execute_script('var r=arguments[0].getBoundingClientRect();return {x:r.x,y:r.y};', el)
         if r['x']<0 or r['y']<0: ctx.execute_script('arguments[0].click()',el)
         else:
@@ -776,6 +779,31 @@ def find_and_click(driver, locators, timeout=10, visible_only=False):
                 try: el.click()
                 except Exception: ctx.execute_script('arguments[0].click()',el)
         return el
+    def _first_shown(limit):
+        # 같은 글자의 숨겨진 요소가 앞에 있으면 그것이 눌려 다른 사이트로 갔다 (실측 2026-12-17, 네이버 '뉴스').
+        # 화면에 보이고 자리가 멈춘 요소를 먼저 누른다. 첫 로케이터가 늦게 뜰 수 있어 1초는 그것만 기다린다.
+        begin = _t.time()
+        while True:
+            spent = _t.time() - begin
+            for i, (strat, val) in enumerate(locators):
+                if i and spent < 1: break
+                try:
+                    for el in driver.find_elements(*_bv(strat, val)):
+                        if not el.is_displayed(): continue
+                        box = el.rect
+                        if not (box['width'] > 0 and box['height'] > 0): continue
+                        for _ in range(8):
+                            _t.sleep(0.1)
+                            if el.rect == box: break
+                            box = el.rect
+                        return el
+                except Exception: continue  # 다시 그려지는 중 — 다음 바퀴에 새로 찾는다
+            if spent >= limit: return None
+            _t.sleep(0.2)
+    el = _first_shown(min(timeout, 3))
+    if el is not None:
+        try: return _press(driver, el)
+        except Exception: pass  # 그새 사라짐 — 아래의 기존 순서로 다시 찾는다
     last_err = None
     orig = None
     try: orig = driver.current_window_handle
@@ -814,8 +842,11 @@ def page_changes(driver, page_before, timeout=5):
     """동작(클릭·제출) 전 페이지 텍스트와 비교해 **새로 나타나거나 바뀐 줄** 목록을 돌려준다.
 
     동작 결과 메시지를 짐작으로 고르면 제목·버튼 글자를 결과로 저장하는 실패가 났다
-    (실측 2026-12-16). 새 줄이 나타날 때까지 timeout 초 기다린다. 없으면 빈 목록.
+    (실측 2026-12-16). 새 줄이 나타날 때까지 timeout 초 기다린다. 처음 보는 줄이 없어도 순서가 바뀌었거나
+    같은 글자가 더 생겼으면 그 줄들을, 줄어들기만 했으면 '사라짐: …' 을 돌려준다 — 정렬·삭제가 실제로
+    됐는데 '변화 없음' 으로 실패 처리했다 (실측 2026-12-17, 실제 쇼핑몰). 변화가 없으면 빈 목록.
     """
+    import difflib as _dl
     import time as _t
 
     from selenium.webdriver.common.by import By
@@ -828,6 +859,12 @@ def page_changes(driver, page_before, timeout=5):
     while True:
         after = _lines(driver.find_element(By.TAG_NAME, "body").text)
         new = [ln for ln in after if ln not in before]
+        if not new and after != before and _t.time() >= deadline:
+            ops = _dl.SequenceMatcher(None, before, after, autojunk=False).get_opcodes()
+            new = [ln for op, _, _, a, b in ops if op != "equal" for ln in after[a:b]]
+            new = new or [
+                f"사라짐: {ln}" for op, a, b, _, _ in ops if op != "equal" for ln in before[a:b]
+            ]
         if new or _t.time() >= deadline:
             # 다음 스텝은 page_new_lines 를 읽는다. 이번 코드가 다른 이름에 담아도 예전 동작의 결과가
             # 남지 않게 여기서 갱신한다 (실측 2026-12-17: 낡은 값을 결과 파일에 저장하고 '완료').
@@ -857,7 +894,7 @@ for (var i = 0; i < all.length; i++) {
       var below = cell.closest('table').rows[tr.rowIndex + 1];
       next = below ? below.cells[cell.cellIndex] : null;
     }
-    if (next) { out.push([label, next.innerText || '']); continue; }
+    if (next) { out.push([t, next.innerText || '', 'cell']); continue; }
   }
   var sib = el.nextElementSibling;
   out.push([t, sib ? (sib.innerText || sib.value || '') : '']);
@@ -866,41 +903,66 @@ return out;
 """
 
 
-def labeled_value(driver, label, number=False):
+def labeled_value(driver, label, number=False, timeout=3):
     """페이지에서 라벨 옆의 값을 읽는다 — 예: '주문 수량: 37개' → '37개' (number=True → 37).
 
     실측(2026-12-16): 모든 요소를 돌며 '수량' 이 든 첫 요소를 고르면 body 같은 바깥 상자가
     걸려 페이지 전체 글이 값이 되고, 숫자만 뽑자 '371250'(37 과 1,250 이 붙음)으로 계산됐다.
     라벨을 직접 품은 가장 안쪽 요소만 보고, 라벨 뒤 글자(없으면 다음 형제 요소)를 값으로 쓴다.
+    같은 말이 여러 곳에 있으면 '라벨: 값' 꼴로 딱 맞는 줄을 먼저 쓴다 — 실제 사이트에서 'Total' 이
+    머리글 'Price Total' 에 걸려 소계를, 'Price' 가 안내문 'Prices and …' 에 걸려 문장을 저장하고
+    '완료' 로 끝났다 (실측 2026-12-17). 화면이 바뀌는 중일 수 있어 timeout 초까지 다시 본다.
     못 찾으면 후보를 담아 예외.
     """
     import re as _re
+    import time as _t
 
-    rows = driver.execute_script(_OHDO_LABELED_JS, label) or []
-    seen = []
-    for text, sibling in rows:
-        for line in str(text).splitlines():
-            if label not in line:
-                continue
-            rest = line.split(label, 1)[1].strip().lstrip(":：=").strip()
-            if not rest:
-                rest = str(sibling).strip()
-            seen.append(line.strip())
-            if not rest:
-                continue
-            if not number:
-                return rest
-            m = _re.search(r"-?\d[\d,]*(?:\.\d+)?", rest)
-            if m:
-                num = m.group().replace(",", "")
-                return float(num) if "." in num else int(num)
-    raise RuntimeError(f"'{label}' 값을 페이지에서 찾지 못했습니다 / 라벨이 든 줄: {seen[:10]}")
+    word = _re.compile(r"[A-Za-z0-9]")
+    deadline = _t.time() + timeout
+    while True:
+        found, seen = [], []
+        for row in driver.execute_script(_OHDO_LABELED_JS, label) or []:
+            text, sibling, cell = row[0], str(row[1]).strip(), len(row) > 2
+            for line in str(text).splitlines():
+                line = line.strip()
+                if label not in line:
+                    continue
+                seen.append(line[:80])
+                before, after = line.split(label, 1)
+                # 영어 낱말의 일부(Price ⊂ Prices)는 그 라벨이 아니다
+                if (word.match(label[-1]) and word.match(after[:1] or " ")) or (
+                    word.match(label[0]) and word.match(before[-1:] or " ")
+                ):
+                    continue
+                marked = bool(_re.match(r"\s*[:：=]", after))
+                value = sibling if cell else after.strip().lstrip(":：=").strip() or sibling
+                if not value:
+                    continue
+                if number:
+                    m = _re.search(r"-?\d[\d,]*(?:\.\d+)?", value)
+                    if not m:
+                        continue
+                    num = m.group().replace(",", "")
+                    value = float(num) if "." in num else int(num)
+                prose = not cell and not marked and len(after.strip()) > 40  # 안내문 속의 낱말
+                found.append(((prose, bool(before.strip()), not (cell or marked)), value))
+        if found or _t.time() >= deadline:
+            break
+        _t.sleep(0.3)
+    if not found:
+        raise RuntimeError(f"'{label}' 값을 페이지에서 찾지 못했습니다 / 라벨이 든 줄: {seen[:10]}")
+    best = min(rank for rank, _ in found)
+    same = list(dict.fromkeys(v for rank, v in found if rank == best))
+    if len(same) > 1:
+        print(f"참고: '{label}' 이(가) 여러 곳에 있어 첫 번째 값을 썼습니다: {same[:5]}")
+    return same[0]
 
 
 def type_into(driver, locators, text, timeout=10):
     """웹 입력칸에 text 를 넣고 **실제로 들어갔는지 확인**한다. 넣은 요소를 돌려준다.
 
     locators: find_and_click 과 같은 [(전략, 값), ...] — 'id' / 'css' / 'xpath' / 'name'.
+    목록(select)이면 그 글자의 항목을 고른다 — 고르면 화면을 새로 그리는 사이트에서도 다시 찾아 확인한다.
     입력칸(input/textarea/편집 가능 영역)이 아닌 요소는 건너뛴다. 실측(2026-12-16): 검색창을
     id='search' 로 짐작 → 실제로는 검색 버튼이라 아무것도 입력되지 않은 채 0건이 저장됨.
     못 넣으면 페이지의 실제 입력칸 목록을 담아 예외 — 재생성 때 정확한 셀렉터를 쓸 수 있게.
@@ -911,6 +973,26 @@ def type_into(driver, locators, text, timeout=10):
 
     by_map = {"id": By.ID, "css": By.CSS_SELECTOR, "xpath": By.XPATH, "name": By.NAME}
     text = str(text)
+    options: list = []
+
+    def _pick(el, how, val):
+        pairs = [((o.text or "").strip(), o) for o in el.find_elements(By.TAG_NAME, "option")]
+        options[:] = [name for name, _ in pairs]
+        want = text.strip().lower()
+        hits = [p for p in pairs if p[0].lower() == want] or [p for p in pairs if want in p[0].lower()]
+        if not want or len({name for name, _ in hits}) != 1:
+            return None  # 없거나 여러 개면 짐작하지 않는다
+        name, option = hits[0]
+        option.click()
+        _t.sleep(0.5)
+        for again in driver.find_elements(how, val):
+            if (again.tag_name or "").lower() != "select":
+                continue
+            chosen = [o for o in again.find_elements(By.TAG_NAME, "option") if o.is_selected()]
+            if any((o.text or "").strip() == name for o in chosen):
+                return again
+        return None
+
     deadline = _t.time() + timeout
     while True:
         for strat, val in locators:
@@ -921,6 +1003,11 @@ def type_into(driver, locators, text, timeout=10):
             for el in elements:
                 try:
                     tag = (el.tag_name or "").lower()
+                    if tag == "select":
+                        picked = _pick(el, by_map.get(strat, By.XPATH), val)
+                        if picked is not None:
+                            return picked
+                        continue
                     kind = (el.get_attribute("type") or "text").lower()
                     editable = tag == "textarea" or (
                         tag == "input"
@@ -944,6 +1031,8 @@ def type_into(driver, locators, text, timeout=10):
         if _t.time() >= deadline:
             break
         _t.sleep(0.3)
+    if options:
+        raise RuntimeError(f"목록에서 '{text[:30]}' 을(를) 하나로 고르지 못했습니다. 목록의 항목: {options[:40]}")
     fields = []
     for el in driver.find_elements(By.CSS_SELECTOR, "input, textarea, [contenteditable='true']"):
         try:
@@ -957,10 +1046,10 @@ def type_into(driver, locators, text, timeout=10):
 
 _OHDO_ITEMS_JS = r"""
 var priced = arguments[0];
-var PRICE = /(?:₩|\$|€)\s*\d[\d,]*(?:\.\d+)?|\d[\d,]*\s*원/;
+var PRICE = /(?:[₩$€£¥￥₹]|KRW|USD|EUR|GBP|JPY)\s*\d|\d\s*(?:원|円|元|[€£]|달러|유로|엔(?![가-힣])|KRW|USD|EUR|GBP|JPY)/;
 // 할인 전 가격(취소선)·배송비·단위 가격을 뺀 글자만 모은다
 function texts(root) {
-  var out = [], w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), n;
+  var out = [], w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), n, last = null;
   while ((n = w.nextNode())) {
     var t = n.nodeValue.trim(); if (!t) continue;
     var skip = false;
@@ -970,7 +1059,13 @@ function texts(root) {
           || st.display === 'none' || st.visibility === 'hidden') { skip = true; break; }
       if (e === root) break;
     }
-    if (!skip) out.push(t);
+    if (skip) continue;
+    // 숫자를 한 자리씩 나눠 그리는 화면('179,' '1' '00') — 한 줄에 붙어 있는 조각은 한 숫자다
+    var r = document.createRange(); r.selectNodeContents(n); var box = r.getBoundingClientRect();
+    if (out.length && last && /[\d,.]$/.test(out[out.length - 1]) && /^[\d,.]+$/.test(t)
+        && Math.abs(box.left - last.right) < 2 && Math.abs(box.top - last.top) < 4) out[out.length - 1] += t;
+    else out.push(t);
+    last = box;
   }
   return out;
 }
@@ -983,7 +1078,12 @@ function title(el) {
   if (el.tagName === 'A' && !c.length) c = [el];
   for (var i = 0; i < c.length; i++) {
     var t = (c[i].innerText || '').trim().split('\n')[0].trim();
-    if (t.length > 1 && !PRICE.test(t) && t.length > best.length) best = t;
+    if (/(?:\.{3}|…)$/.test(t)) {  // 잘려 보이는 제목 — 전체 제목이 따로 적혀 있으면 그것을 쓴다
+      var src = c[i].title ? c[i] : c[i].querySelector('[title]') || c[i];
+      var full = (src.title || c[i].getAttribute('aria-label') || '').trim();
+      if (full.indexOf(t.replace(/(?:\.{3}|…)$/, '').trim()) === 0) t = full;
+    }
+    if (t.length > 1 && !PRICE.test(t) && !/^[\d,.%()\s조억만원+\-]+$/.test(t) && t.length > best.length) best = t;
   }
   return best;
 }
@@ -1008,7 +1108,7 @@ for (var i = 0; i < all.length; i++) {
 }
 return (best || []).map(function (e) {
   var ts = texts(e), a = e.tagName === 'A' ? e : e.querySelector('a[href]');
-  var plain = ts.filter(function (t) { return !/^[\d,.%\s원₩$€+\-]*$/.test(t); });
+  var plain = ts.filter(function (t) { return !/^[\d,.%\s원₩$€£¥￥₹+\-]*$/.test(t); });
   return { name: title(e) || plain[0] || '', clean: clean(ts), text: ts.join(' '), link: a ? a.href : '' };
 });
 """
@@ -1039,20 +1139,135 @@ def page_items(driver, limit=None, priced=True, timeout=10):
         _t.sleep(0.6)
     if not rows:
         kind = "가격이 있는 목록" if priced else "목록"
-        raise RuntimeError(f"페이지에서 {kind}을 찾지 못했습니다 (제목: {driver.title})")
+        raise RuntimeError(
+            f"페이지에서 {kind}을 찾지 못했습니다. 열 제목이 있는 표이면 page_table 로 읽으세요 (제목: {driver.title})"
+        )
     out = []
     for r in rows[:limit] if limit else rows:
         price = None
         if priced:
             m = _re.search(
-                r"(?:₩|\$|€)\s*(\d[\d,]*(?:\.\d+)?)|(\d[\d,]*)\s*원", r["clean"]
+                r"(?:[₩$€£¥￥₹]|KRW|USD|EUR|GBP|JPY)\s*(\d[\d,]*(?:\.\d+)?)"
+                r"|(\d[\d,]*(?:\.\d+)?)\s*(?:원|円|元|[€£]|달러|유로|엔(?![가-힣])|KRW|USD|EUR|GBP|JPY)",
+                r["clean"],
             )
-            num = (m.group(1) or m.group(2)).replace(",", "")
+            num = m.group(1) or m.group(2)
+            if _re.search(r"^\d+,\d{2}$", num):  # 12,99 € — 쉼표가 소수점인 나라
+                num = num.replace(",", ".")
+            num = num.replace(",", "")
             price = float(num) if "." in num else int(num)
         out.append({"name": r["name"], "price": price, "text": r["text"], "link": r["link"]})
     if limit and len(out) < limit:
         print(f"참고: {limit}개를 요청했지만 페이지에는 {len(out)}개뿐입니다")
     return out
+
+
+_OHDO_TABLE_JS = r"""
+function cells(row) {
+  var list = row.cells ? Array.from(row.cells)
+    : Array.from(row.querySelectorAll('[role=cell],[role=gridcell],[role=columnheader],[role=rowheader]'));
+  return list.map(function (c) {
+    var alt = Array.from(c.querySelectorAll('img[alt]')).map(function (i) { return i.alt; }).join(' ');
+    return [(c.innerText || '').trim(), alt, c.tagName === 'TH' || c.getAttribute('role') === 'columnheader'];
+  });
+}
+return Array.from(document.querySelectorAll('table,[role=table],[role=grid]')).filter(function (t) {
+  return t.getClientRects().length;
+}).map(function (t) {
+  return Array.from(t.rows || t.querySelectorAll('[role=row]')).filter(function (r) {
+    return r.getClientRects().length;
+  }).map(cells);
+});
+"""
+
+
+def _ohdo_table_value(text):
+    """표 칸의 글자 → 값. '1\\n삼성전자' 의 순위는 떼고, 숫자뿐이면 숫자로 ('007' 같은 번호는 그대로)."""
+    import re as _re
+
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    if len(lines) > 1 and _re.fullmatch(r"\d{1,3}", lines[0]) and not _re.match(r"[-+(\d]", lines[1]):
+        lines = lines[1:]
+    text = " ".join(lines)
+    if _re.fullmatch(r"-?(?:0|[1-9]\d{0,2}(?:,\d{3})+|[1-9]\d*)(?:\.\d+)?", text):
+        num = text.replace(",", "")
+        return float(num) if "." in num else int(num)
+    return text
+
+
+def page_table(driver, columns, rows=None, limit=None, timeout=10):
+    """웹 페이지의 표(제목 줄이 있는 것)를 열 제목으로 읽는다 → [{열: 값}, ...] (화면 순서).
+
+    columns: 읽을 열 제목들. rows: 특정 줄만 — 줄마다 첫 열 쪽 이름(다르게 적힐 수 있으면 [이름, 다른 이름]).
+    실측(2026-12-17, 네이버 증권): 줄 글자에서 숫자를 짐작해 뽑은 코드가 종목명에 금액을, 현재가에 순위를
+    저장하고 '완료' 로 끝났다. 열이나 줄을 찾지 못하면 예외 (짐작한 값을 돌려주지 않는다).
+    """
+    import re as _re
+    import time as _t
+
+    def _key(s):
+        return _re.sub(r"\s+", "", str(s)).lower()
+
+    def _col(heads, want):
+        w = _key(want)
+        same = [i for i, h in enumerate(heads) if h == w]
+        near = [i for i, h in enumerate(heads) if h and w and (w in h or h in w)]
+        return same[0] if same else near[0] if len(near) == 1 else None
+
+    columns = [columns] if isinstance(columns, str) else list(columns)
+    deadline, last, seen, best = _t.time() + timeout, -1, [], None
+    while True:
+        best, seen = None, []
+        for table in driver.execute_script(_OHDO_TABLE_JS) or []:
+            at = next((i for i, r in enumerate(table) if len(r) > 1 and sum(c[2] for c in r) > len(r) / 2), None)
+            if at is None:
+                continue
+            heads = [c[0] for c in table[at]]
+            seen.append([" ".join(h.split()) for h in heads if h.strip()])
+            idx = [_col([_key(h) for h in heads], c) for c in columns]
+            body = [r for r in table[at + 1:] if len(r) == len(heads) and any(c[0] for c in r)]
+            if None not in idx and body and (best is None or len(body) > len(best[1])):
+                best = (idx, body)
+        count = len(best[1]) if best else 0
+        if count and count == last:  # 늦게 그려지는 표 — 줄 수가 그대로일 때까지
+            break
+        if _t.time() >= deadline:
+            break
+        last = count
+        _t.sleep(0.5)
+    if not best:
+        raise RuntimeError(f"표에서 열 {columns} 을(를) 찾지 못했습니다. 표의 제목: {seen[:5]}")
+    idx, body = best
+    if rows is not None:
+        picked = []
+        for names in rows:
+            names = [names] if isinstance(names, str) else list(names)
+            found = None
+            for exact in (True, False):
+                for name in names:
+                    w = _key(name)
+                    hit = [
+                        r for r in body
+                        if any(
+                            (w == k if exact else w in k)
+                            for c in r[:3]
+                            for k in (_key(_ohdo_table_value(c[0])), _key(c[1]))
+                            if k
+                        )
+                    ]
+                    if len(hit) == 1 or (exact and hit):
+                        found = hit[0]
+                        break
+                if found:
+                    break
+            if found is None:
+                raise RuntimeError(f"표에서 {names} 줄을 하나로 찾지 못했습니다. 표의 제목: {seen[:5]}")
+            picked.append(found)
+        body = picked
+    out = [{c: _ohdo_table_value(r[i][0]) for c, i in zip(columns, idx)} for r in body]
+    if limit and len(out) < limit:
+        print(f"참고: {limit}줄을 요청했지만 표에는 {len(out)}줄뿐입니다")
+    return out[:limit] if limit else out
 
 
 def _ohdo_cell_text(value):
@@ -1271,6 +1486,12 @@ for (i = 0; i < fields.length; i++) {
   e = fields[i];
   if ([e.getAttribute('aria-label'), e.placeholder, e.name, e.id, e.title].some(function (v) { return norm(v) === want; })) return e;
 }
+// 'Zip/Postal Code'·'이메일(필수)' 처럼 나눠 적힌 이름의 한쪽과 같고, 그런 칸이 하나뿐일 때
+var part = fields.filter(function (f) {
+  var names = [f.getAttribute('aria-label'), f.placeholder, f.title].concat([].map.call(f.labels || [], function (l) { return l.innerText; }));
+  return names.some(function (v) { return (v || '').split(/[\/(),·|]/).some(function (x) { return norm(x) === want; }); });
+});
+if (part.length === 1) return part[0];
 // 3) 같은 글자를 직접 가진 요소에서 가장 가까운 상자의, 글자 뒤 첫 칸
 var all = document.body.querySelectorAll('*');
 for (i = 0; i < all.length; i++) {
@@ -1309,7 +1530,9 @@ def fill_form(driver, values, timeout=10):
         _t.sleep(0.4)
     if lost:
         names = driver.execute_script(
-            "return [].slice.call(document.querySelectorAll('label')).map(e => e.innerText.trim())"
+            "return [...new Set([...document.querySelectorAll('label')].map(e => e.innerText.trim()).concat("
+            "[...document.querySelectorAll('input:not([type=hidden]),textarea,select')].map("
+            "e => (e.placeholder || e.getAttribute('aria-label') || '').trim())))].filter(Boolean)"
         )
         raise RuntimeError(f"입력칸을 찾지 못했습니다: {lost} / 화면의 칸 이름: {names}")
     radios = [k for k, el in found.items() if (el.get_attribute("type") or "") == "radio"]

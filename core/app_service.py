@@ -1000,6 +1000,38 @@ class AppService:
             on_progress(f"AI 호출 중 (프롬프트 {len(prompt)}자)...")
         response = await self._ai.generate(user_text, None, system=system_text or None)
 
+        # 요청한 파일이 코드에 없다 = 앞 스텝의 경로 변수로 다른 파일을 덮어쓴다. 한 번 다시 만들고,
+        # 그래도 없으면 스텝으로 저장하지 않는다.
+        from .code_validator import unused_request_files
+
+        prev_codes = [
+            (s if isinstance(s, dict) else vars(s)).get("step_code") or ""
+            for s in prompt_session.steps
+        ]
+        for attempt in range(2):
+            lost = (
+                unused_request_files(user_request, response.code or "", prev_codes)
+                if response.success
+                else []
+            )
+            if not lost:
+                break
+            if attempt:
+                response.success = False
+                response.error = (
+                    f"만들어진 코드가 요청한 파일({', '.join(lost)})을 쓰지 않아 추가하지 않았습니다. "
+                    "다시 요청해 주세요."
+                )
+                break
+            if on_progress:
+                on_progress("요청한 파일이 코드에 없어 다시 만드는 중...")
+            response = await self._ai.generate(
+                f"{user_text}\n\n※ 방금 만든 코드에는 요청한 파일 {', '.join(lost)} 이 없었습니다. 앞 step 의 경로 변수를 "
+                "쓰지 말고, 이 파일의 전체 경로를 이 step 안에 글자 그대로 적어 다시 작성하세요.",
+                None,
+                system=system_text or None,
+            )
+
         # AI 대화 로그 저장 (성공/실패 모두) — 추후 디버깅·재현용.
         # 백업 [ohdo_20260505_backup/.../step0_prompt.txt + step0_generated_code.py] 처럼
         # 두 파일로 나누는 대신 하나의 파일에 prompt + 응답 합쳐 저장.

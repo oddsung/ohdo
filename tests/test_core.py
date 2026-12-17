@@ -15741,6 +15741,229 @@ if __name__ == "__main__":
             self.assert_true(package in reqs, f"requirements: {package}")
         self.assert_true("stdlib_module_names" in spec and "win32com.client" in spec, "표준 모듈·Office")
 
+    def test_295_page_changes_sees_reorder_repeat_and_removal(self):
+        """[실제 쇼핑몰 실측 2026-12-17] 정렬은 됐는데 새 글자가 없어 '변화 없음' 실패로 처리했다."""
+        import types
+
+        from core.automation_shim import AUTOMATION_HELPERS_SRC
+
+        ns: dict = {}
+        exec(AUTOMATION_HELPERS_SRC, ns)  # noqa: S102
+
+        def change(before, after):
+            drv = types.SimpleNamespace(find_element=lambda *_: types.SimpleNamespace(text=after))
+            return ns["page_changes"](drv, before, timeout=0)
+
+        self.assert_equal(change("정렬\n셔츠\n가방", "정렬\n가방\n셔츠"), ["가방"], "순서 변경")
+        self.assert_equal(change("빼기\n담기", "빼기\n빼기"), ["빼기"], "이미 있던 글자가 더 생김")
+        self.assert_equal(change("할일1\n할일2", "할일1"), ["사라짐: 할일2"], "삭제")
+        self.assert_equal(change("할일1\n할일2", "할일1\n할일2"), [], "변화 없음")
+
+    def test_296_labeled_value_prefers_exact_label(self):
+        """[실제 사이트 실측 2026-12-17] 소계를 합계로, 안내문을 가격으로 저장하고 '완료' 로 끝났다."""
+        import types
+
+        from core.automation_shim import AUTOMATION_HELPERS_SRC
+
+        ns: dict = {}
+        exec(AUTOMATION_HELPERS_SRC, ns)  # noqa: S102
+
+        def read(rows, label, number=False):
+            drv = types.SimpleNamespace(execute_script=lambda js, lb: rows)
+            return ns["labeled_value"](drv, label, number=number, timeout=0)
+
+        bill = [("Price Total", "Item total: $17.98"), ("Tax: $1.44", ""), ("Total: $19.42", "")]
+        self.assert_equal(read(bill, "Total", number=True), 19.42, "머리글 옆 소계가 아님")
+        book = [
+            ("Warning! Prices and ratings here have no real meaning.", ""),
+            ("Price (excl. tax)", "£45.17", "cell"),
+        ]
+        self.assert_equal(read(book, "Price"), "£45.17", "안내문 낱말이 아님")
+        self.assert_equal(read([("총 수량: 3개", "")], "수량"), "3개", "앞에 말이 붙은 라벨도 읽음")
+        self.assert_equal(read([("인구", "662,117명", "cell")], "인구", number=True), 662117, "표")
+        self.assert_true("찾지 못했습니다" in self._error_of(lambda: read(book[:1], "Price")), "짐작 안 함")
+
+    def test_297_type_into_selects_option_and_survives_redraw(self):
+        """[실제 쇼핑몰 실측 2026-12-17] 고르면 화면을 새로 그려 Select 확인이 stale 오류로 실패했다."""
+        from core.automation_shim import AUTOMATION_HELPERS_SRC
+
+        names = ["Name (A to Z)", "Price (low to high)", "Price (high to low)"]
+
+        class _Option:
+            def __init__(self, page, i):
+                self.page, self.i, self.text = page, i, names[i]
+
+            def click(self):
+                self.page.chosen, self.page.version = self.i, self.page.version + 1
+
+            def is_selected(self):
+                return self.page.chosen == self.i
+
+        class _Select:
+            tag_name = "select"
+
+            def __init__(self, page):
+                self.page, self.version = page, page.version
+
+            def find_elements(self, by, value):
+                if self.version != self.page.version:
+                    raise RuntimeError("stale element reference")
+                return [_Option(self.page, i) for i in range(len(names))]
+
+        class _Page:
+            chosen, version = 0, 0
+
+            def find_elements(self, by, value):
+                return [_Select(self)]
+
+        ns: dict = {}
+        exec(AUTOMATION_HELPERS_SRC, ns)  # noqa: S102
+        page = _Page()
+        ns["type_into"](page, [("id", "sort")], "low to high", timeout=0)
+        self.assert_equal(page.chosen, 1, "일부 글자로도 하나면 고름")
+        msg = self._error_of(lambda: ns["type_into"](page, [("id", "sort")], "Price", timeout=0))
+        self.assert_true("Price (high to low)" in msg, f"여러 개면 고르지 않고 항목을 알림: {msg}")
+        self.assert_equal(page.chosen, 1, "짐작해 바꾸지 않음")
+
+    def test_298_page_items_reads_other_currencies(self):
+        """[실제 서점 실측 2026-12-17] £ 를 가격으로 몰라 목록을 못 읽었다."""
+        import types
+
+        from core.automation_shim import AUTOMATION_HELPERS_SRC
+
+        ns: dict = {}
+        exec(AUTOMATION_HELPERS_SRC, ns)  # noqa: S102
+        for text, want in (
+            ("£47.82", 47.82), ("¥1,200", 1200), ("12,99 €", 12.99), ("39,000원", 39000),
+            ("USD 1,250.50", 1250.5), ("1,500엔", 1500),
+        ):
+            row = {"name": "a", "clean": text, "text": text, "link": ""}
+            drv = types.SimpleNamespace(execute_script=lambda *_, r=row: [r, r], title="t")
+            got = ns["page_items"](drv, timeout=0)[0]["price"]
+            self.assert_equal(got, want, text)
+
+    def test_299_page_table_reads_by_header(self):
+        """[네이버 증권 실측 2026-12-17] 종목명에 금액을, 현재가에 순위를 저장하고 '완료' 로 끝났다."""
+        import types
+
+        from core.automation_shim import AUTOMATION_HELPERS_SRC
+        from core.failure_masking import mask_failure
+
+        ns: dict = {}
+        exec(AUTOMATION_HELPERS_SRC, ns)  # noqa: S102
+
+        def row(*cells, head=False):
+            return [[c, "", head] if isinstance(c, str) else [*c, head] for c in cells]
+
+        stocks = [
+            row("", "종목명", "현재가", "시가총액", head=True),
+            row("", "1\n삼성전자", "179,100", "1,047조 684억"),
+            row("", "2\nSK하이닉스", "1,223,000", "863조"),
+        ]
+        rates = [
+            row("통화명", "매매기준율", head=True),
+            row(("미국", "USA 국기"), "1,345.70"),
+            row(("유럽", "EUR 국기"), "1,437.01"),
+            row(("미국 선물", ""), "9.9"),
+        ]
+        drv = types.SimpleNamespace(execute_script=lambda js: [stocks, rates])
+        table = ns["page_table"]
+        self.assert_equal(
+            table(drv, ["종목명", "현재가"], limit=1), [{"종목명": "삼성전자", "현재가": 179100}], "순위는 떼고 숫자로"
+        )
+        got = table(drv, ["통화", "매매기준율"], rows=[["미국 달러", "미국"], ["유로", "EUR"]])
+        self.assert_equal([r["매매기준율"] for r in got], [1345.7, 1437.01], "다른 이름·국기 설명으로도 찾음")
+        for bad in (
+            lambda: table(drv, ["없는 열"], timeout=0),
+            lambda: table(drv, ["통화명"], rows=["일본"], timeout=0),
+        ):
+            msg = self._error_of(bad)
+            self.assert_true("찾지 못했습니다" in msg and "매매기준율" in msg, f"짐작하지 않음: {msg}")
+        self.assert_equal(ns["_ohdo_table_value"]("007"), "007", "번호는 숫자로 바꾸지 않음")
+        self.assert_equal(ns["_ohdo_table_value"]("5,100\n(+2.93%)"), "5,100 (+2.93%)", "등락은 그대로")
+        trace = (
+            'Traceback (most recent call last):\n  File "<kernel_block>", line 1, in <module>\n'
+            '  File "<kernel_block>", line 9, in page_table\n'
+            "RuntimeError: 표에서 열 ['환율'] 을(를) 찾지 못했습니다. 표의 제목: [['통화명', '매매기준율']]"
+        )
+        self.assert_true("매매기준율" in mask_failure("", trace, "환율 저장", "")[1], "표의 제목은 재생성에 전달")
+
+    def test_300_click_prefers_shown_element(self):
+        """[네이버 증권 실측 2026-12-17] 같은 글자의 숨겨진 링크가 앞에 있어 다른 사이트로 이동했다."""
+        from core.automation_shim import AUTOMATION_HELPERS_SRC
+
+        class _Link:
+            def __init__(self, shown):
+                self.shown, self.clicked = shown, False
+                self.rect = {"x": 5, "y": 5, "width": 30 if shown else 0, "height": 20 if shown else 0}
+
+            def is_displayed(self):
+                return self.shown
+
+        hidden, shown = _Link(False), _Link(True)
+
+        class _Driver:
+            current_window_handle, window_handles = "w", ["w"]
+
+            def find_elements(self, by, value):
+                return [hidden, shown]
+
+            def execute_script(self, js, el):
+                if "click" in js:
+                    el.clicked = True
+                return {"x": -1, "y": 5}  # 화면 왼쪽 밖 → JS 클릭 경로 (ActionChains 없이 확인)
+
+        ns: dict = {}
+        exec(AUTOMATION_HELPERS_SRC, ns)  # noqa: S102
+        got = ns["find_and_click"](_Driver(), [("xpath", "//a")], timeout=1)
+        self.assert_true(got is shown and shown.clicked and not hidden.clicked, "보이는 링크를 누름")
+
+    def test_301_generated_code_must_use_requested_file(self):
+        """[실제 서점 실측 2026-12-17] 앞 스텝의 out_path 를 다시 써서 사용자의 다른 파일을 덮어썼다."""
+        import asyncio
+
+        from core.adapters.base_adapter import AIResponse
+        from core.app_service import AppService, PromptBuilder
+        from core.code_validator import unused_request_files
+        from core.session_manager import Step
+        from core.storage.local_json import LocalJsonRepository
+
+        req = r"책 제목을 C:\\t\\미스터리.xlsx 에 저장해줘".replace("\\\\", "\\")
+        prev = "out_path = r'C:\\t\\여행.xlsx'\nwb.save(out_path)"
+        stale, good = "wb_all.save(out_path)", "wb_all.save(r'C:\\t\\미스터리.xlsx')"
+        self.assert_equal(unused_request_files(req, stale, [prev]), ["미스터리.xlsx"], "요청한 파일 없음")
+        for code, before in ((good, [prev]), (stale, [good]), ("print(1)", [prev])):
+            self.assert_equal(unused_request_files(req, code, before), [], f"정상: {code}")
+        self.assert_equal(
+            unused_request_files("C:\\t\\수료증\\{이름}.docx 로 저장", "d.save(f'{n}.docx')", []), [], "이름이 바뀌는 파일"
+        )
+
+        class _FakeAI:
+            def __init__(self, codes):
+                self.codes, self.prompts = list(codes), []
+
+            async def generate(self, prompt, images=None, system=None):
+                self.prompts.append(prompt)
+                code = self.codes.pop(0)
+                return AIResponse(success=True, code=code, text=code)
+
+        def run(*codes):
+            with tempfile.TemporaryDirectory() as tmp:
+                repo, ai = LocalJsonRepository(data_dir=Path(tmp)), _FakeAI(codes)
+                svc = AppService(session_repo=repo, ai_manager=ai)
+                sess = svc.create_session(title="files")
+                repo.add_step(sess, Step(user_request="x", generated_code=prev, step_code=prev))
+                sess = svc.get_session(sess.session_id)
+                step, resp = asyncio.run(
+                    svc.generate_step(session=sess, user_request=req, prompt_builder=PromptBuilder({}))
+                )
+                return step, resp, ai.prompts, len(svc.get_session(sess.session_id).steps)
+
+        step, _, prompts, _ = run(f"{prev}\n{stale}", f"{prev}\n{good}")
+        self.assert_true("미스터리.xlsx" in step.step_code and len(prompts) == 2, "한 번 다시 만들어 고침")
+        step, resp, _, count = run(stale, stale)
+        self.assert_true(step is None and "미스터리.xlsx" in resp.error and count == 1, "그래도 틀리면 추가 안 함")
+
 
 if __name__ == "__main__":
     from tests.test_runner import TestRunner

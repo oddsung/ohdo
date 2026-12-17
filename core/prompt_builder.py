@@ -89,7 +89,7 @@ def _selenium_element_context(element_context: str) -> "str | None":
         "- 클릭: `find_and_click(driver, locators)` — 결과가 화면에 나타나는 동작이면 "
         "가이드 #26 처럼 앞뒤로 page_before / page_new_lines 를 남기세요.",
         "- 글자 입력: `type_into(driver, locators, text)`",
-        "- 목록에서 고르기(select): `selenium.webdriver.support.ui.Select` 의 `select_by_visible_text`",
+        "- 목록에서 고르기(select): `type_into(driver, locators, 항목 글자)` — 고른 것까지 확인합니다. `Select` 를 직접 쓰지 마세요.",
         "- 체크/해제: 현재 `is_selected()` 를 보고 원하는 상태가 아닐 때만 클릭",
         "- 값 읽기: 위 locators 를 그대로 써서 `find_element` 로 찾은 요소의 `.text` (입력칸이면 `get_attribute('value')`). 지금 보이는 값으로 "
         "찾지 마세요 — 실행할 때 값이 달라질 수 있습니다.",
@@ -141,6 +141,12 @@ def prompt_scopes(user_request: str, code: str, picked: str = "") -> set:
 
 
 _HELPER_HINTS = (
+    (
+        r"[A-Za-z]:[\\/]",
+        r"\.[A-Za-z0-9]{2,5}(?![A-Za-z0-9])",
+        "요청에 적힌 파일 경로는 이 step 안에서 글자 그대로 다시 적으세요. 앞 step 의 경로 변수(out_path 등)를 쓰면 "
+        "다른 파일을 덮어씁니다.",
+    ),
     # (요청에 이런 말이 있으면, 이 함수를 쓰라) — 요청 바로 옆에 둔다. 긴 규칙 속 안내는 자주 무시됐다(실측)
     (
         r"\.pptx?\b|파워포인트|슬라이드",
@@ -185,6 +191,18 @@ _HELPER_HINTS = (
         r"\d+\s*(?:개|건|위)|위에서|상위|전부|모두",
         "웹 화면의 목록을 읽는 것이면 `page_items(driver, limit=N)` 로 읽으세요 "
         "(가격이 없는 목록은 priced=False). 링크를 모두 모으면 메뉴가 섞입니다.",
+    ),
+    (
+        r"순위|\d+\s*위|환율|시세|현재가|표에|표의|시가총액",
+        r"저장|읽|적어|가져|알려|정리|뽑",
+        "웹 화면의 표를 읽는 것이면 `page_table(driver, columns=[열 제목, ...], rows=…, limit=…)` 로 읽으세요. "
+        "줄 글자에서 숫자를 골라내면 순위·거래량이 섞입니다. 라벨 하나의 값이면 `labeled_value` 를 쓰세요.",
+    ),
+    (
+        r"순으로|순서로|정렬",
+        r"보여|바꿔|바꾸|해\s*줘|골라",
+        "웹 화면의 순서를 바꾸라는 것이면 화면에 있는 정렬 버튼·탭·목록을 `find_and_click` 또는 `type_into` 로 조작하세요. "
+        "읽어서 따로 정렬하면 화면은 그대로라 다음 스텝이 다른 순서를 봅니다.",
     ),
     (
         r"그\s*밖|그\s*외|나머지|기타",
@@ -888,6 +906,12 @@ class PromptBuilder:
             "page_items(driver, limit=10) 로 읽으세요 → [{'name','price'(숫자),'text','link'}, ...]. "
             "할인 전 가격·배송비는 알아서 뺍니다. 가격이 없는 목록(기사 제목 등)은 "
             "page_items(driver, limit=10, priced=False). 페이지 구조를 짐작해 직접 긁지 마세요."
+        )
+        parts.append(
+            "     ⑥-2b 웹 표 읽기 표준 함수: 열 제목이 있는 표(순위·시세·환율 등)는 ohdo 가 자동 주입한 "
+            "page_table(driver, columns=['종목명', '현재가'], limit=10) 로 읽으세요 → [{'종목명': …, '현재가': 숫자}, ...]. "
+            "특정 줄만 필요하면 rows=[['미국 달러', '미국', 'USD'], ['유로', '유럽', 'EUR']] 처럼 줄마다 화면에 적힐 만한 이름을 여러 개 주세요. "
+            "화면 글자에서 숫자를 정규식으로 골라내지 마세요."
         )
         parts.append(
             "     ⑥-3 웹 폼 채우기 표준 함수: 칸 이름(라벨)과 값을 알면 ohdo 가 자동 주입한 "

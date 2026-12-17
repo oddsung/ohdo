@@ -41,7 +41,11 @@ _EXC = re.compile(r"^([\w.]*(?:Error|Exception|Warning|Interrupt|Exit)\w*)(?=:|$
 # 이 오류들이 따옴표로 알리는 것은 코드 이름(변수·모듈·속성)이다
 _CODE_NAME_ERRORS = ("AttributeError", "NameError", "ImportError", "ModuleNotFoundError", "TypeError")
 # 화면 구조(칸 이름)를 알리는 주입 함수의 문구 — 그 함수가 낸 오류일 때만 남긴다
-_STRUCTURE = {"fill_form": "화면의 칸 이름: ", "type_into": "페이지의 입력칸: "}
+_STRUCTURE = {
+    "fill_form": "화면의 칸 이름: ",
+    "type_into": "페이지의 입력칸: ",
+    "page_table": "표의 제목: ",
+}
 _VOCAB = frozenset(
     """NoneType Message Unable Could Cannot Invalid No Permission File Errno WinError Excel Word
     PowerPoint Element Other Expected Unknown Timed Stacktrace Session http https www com kr
