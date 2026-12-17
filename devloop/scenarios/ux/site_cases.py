@@ -175,20 +175,27 @@ def check_naver():
     bad = []
     market = _page_text("https://stock.naver.com/market/marketindex")
 
-    def price(label: str) -> float:
+    def price(label: str) -> "float | None":
         m = re.search(re.escape(label) + r"\n(?:[^\n]*(?:지연|실시간|USD/\w+)[^\n]*\n)?([\d,]+\.\d+)", market)
-        return float(m.group(1).replace(",", ""))
+        return float(m.group(1).replace(",", "")) if m else None  # 저녁에는 로그인해야 보이는 시세가 있다
 
     rows = _cells("환율.xlsx")
     for code, label in (("USD", "미국 USD"), ("EUR", "유럽 EUR"), ("JPY", "일본 JPY"), ("CNY", "중국 CNY")):
         want = price(label)
+        if want is None:
+            bad.append(f"기준 {label} 을 읽지 못함")
+            continue
         names = {"USD": ("미국", "달러"), "EUR": ("유럽", "유로"), "JPY": ("일본", "엔"), "CNY": ("중국", "위안")}[code]
         hit = [r for r in rows if code in " ".join(r).upper() or any(n in " ".join(r) for n in names)]
         if not any(abs(n - want) <= want * 0.02 for r in hit for n in _nums(r)):
             bad.append(f"환율 {label}: 기대 약 {want}, 실제 {hit[:1]}")
     oil = S._read("유가.txt") or ""
-    if not any(abs(n - price("WTI")) <= price("WTI") * 0.03 for n in _nums([oil])):
-        bad.append(f"유가: 기대 약 {price('WTI')}, 실제 {oil[:120]!r}")
+    wti = price("WTI")
+    if wti is None:  # 사이트가 값을 가렸으면 앱도 값을 지어내지 않아야 한다
+        if oil.strip():
+            bad.append(f"유가: 사이트에 값이 없는데 {oil[:120]!r} 를 저장함")
+    elif not any(abs(n - wti) <= wti * 0.03 for n in _nums([oil])):
+        bad.append(f"유가: 기대 약 {wti}, 실제 {oil[:120]!r}")
 
     rank = _page_text("https://stock.naver.com/market/stock/kr/stocklist/capitalization")
     top = re.findall(r"\n(\d{1,2})\n([^\n]+)\n([\d,]+)\n[\d,]+\n\([+-]?[\d.]+%\)", rank)[:10]
