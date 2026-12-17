@@ -289,6 +289,7 @@ class PromptBuilder:
         is_browser_element: bool = False,
         previous_warnings: Optional[list[dict]] = None,
         file_outline: str = "",
+        capture_names: Optional[list[str]] = None,
     ) -> str:
         """
         단계별 대화 프롬프트를 생성합니다.
@@ -313,6 +314,7 @@ class PromptBuilder:
             is_browser_element=is_browser_element,
             previous_warnings=previous_warnings,
             file_outline=file_outline,
+            capture_names=capture_names,
         )
         return (system_text + "\n\n" + user_text) if system_text else user_text
 
@@ -329,6 +331,7 @@ class PromptBuilder:
         is_browser_element: bool = False,
         previous_warnings: Optional[list[dict]] = None,
         file_outline: str = "",
+        capture_names: Optional[list[str]] = None,
     ) -> tuple[str, str]:
         """P1b: build_step_prompt 의 split 버전 — (system_text, user_text) 반환.
 
@@ -351,6 +354,7 @@ class PromptBuilder:
             is_browser_element=is_browser_element,
             previous_warnings=previous_warnings,
             file_outline=file_outline,
+            capture_names=capture_names,
         )
 
     def _build_step_prompt_parts(
@@ -366,6 +370,7 @@ class PromptBuilder:
         is_browser_element: bool = False,
         previous_warnings: Optional[list[dict]] = None,
         file_outline: str = "",
+        capture_names: Optional[list[str]] = None,
     ) -> tuple[str, str]:
         """내부 빌더 — (system_text, user_text) 반환. system 은 self.system_context,
         user 는 사용자 요청 + 컨텍스트 + 규칙. 두 호출자 (build_step_prompt /
@@ -407,6 +412,17 @@ class PromptBuilder:
         )
         parts.extend(f"※ {hint}" for hint in helper_hints(user_request, scopes, picked))
         parts.append("")
+        if capture_names:
+            parts.append(
+                "## 사용자가 화면에서 캡처해 첨부한 그림 (파일 이름만. 내용은 볼 수 없습니다)\n"
+                + "\n".join(f"- {name}" for name in capture_names)
+                + "\n'이 그림', '이 버튼', '여기' 는 이 그림을 뜻합니다. 화면에서 찾아 쓰는 함수가 자동 주입되어 있습니다: "
+                "클릭 `click_image('파일 이름')` (더블클릭 double=True, 오른쪽 button='right'), "
+                "그 자리에 입력 `type_at_image('파일 이름', '글')`, 나타날 때까지 기다리기 `wait_image('파일 이름', timeout=30)`, "
+                "위치만 얻기 `x, y, w, h = find_image('파일 이름')`. 파일 이름은 그대로 쓰고 경로를 붙이지 마세요. "
+                "pyautogui.locateOnScreen 은 쓰지 마세요."
+            )
+            parts.append("")
         if file_outline:
             parts.append(file_outline)
             parts.append("")

@@ -2,7 +2,7 @@
 // 실행 오케스트레이션 훅 — WS 실행 시작/중단 + 로그 스토어 + 완료 시 세션 invalidate.
 import { useCallback, useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import type { SessionDetail } from "@/api/client";
+import { fetchSettings, type SessionDetail } from "@/api/client";
 import { runExecution, type ExecHandle, type RunMode } from "@/api/ws";
 import { useExecStore } from "@/store/execStore";
 import { toast } from "@/store/toastStore";
@@ -37,14 +37,16 @@ export function useExecution(sessionId: string) {
             label: i18n.t("runfx.hud", { done: fxDone, total: fxTotal || "?" }),
           })
           .catch(() => {});
-      void window.ohdo.runFxStart().catch(() => {});
-      fxProgress();
+      const settings = await qc.fetchQuery({ queryKey: ["settings"], queryFn: fetchSettings }).catch(() => null);
+      const fx = (settings?.settings.visual_feedback as { enabled?: boolean } | undefined)?.enabled !== false;
+      if (fx) void window.ohdo.runFxStart().catch(() => {});
+      if (fx) fxProgress();
       try {
         handleRef.current = await runExecution(sessionId, mode, stepId, {
           onLog: (m) => appendLog("log", m),
           onStepDone: (sid, r) => {
             fxDone += 1;
-            fxProgress();
+            if (fx) fxProgress();
             if (r.success) {
               appendLog("step_done", i18n.t("console.stepResult", { id: sid }));
             } else {

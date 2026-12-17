@@ -2,8 +2,9 @@
 // 좌측 세션 사이드바 — 목록 + 새 세션 생성 + 브리지 상태 + 테마/언어 토글.
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
-import { Copy, Download, Pencil, Plus, Trash2, Upload } from "lucide-react";
+import { Copy, FolderInput, FolderOutput, Pencil, Plus, Search, Trash2 } from "lucide-react";
 import {
   deleteSession,
   duplicateSession,
@@ -12,6 +13,8 @@ import {
   fetchSessions,
   importSession,
   renameSession,
+  restoreSession,
+  fetchSettings,
   type SessionSummary,
 } from "@/api/client";
 import { SettingsDialog } from "@/components/SettingsDialog";
@@ -37,6 +40,18 @@ function HealthDot() {
   );
 }
 
+/** "방금", "5분 전", "어제"… 오래되면 날짜. */
+function timeAgo(iso: string, t: TFunction, lang: string): string {
+  const at = new Date(iso);
+  if (Number.isNaN(at.getTime())) return "";
+  const min = Math.floor((Date.now() - at.getTime()) / 60_000);
+  if (min < 1) return t("session.justNow");
+  if (min < 60) return t("session.minutesAgo", { count: min });
+  if (min < 24 * 60) return t("session.hoursAgo", { count: Math.floor(min / 60) });
+  if (min < 7 * 24 * 60) return t("session.daysAgo", { count: Math.floor(min / 1440) });
+  return at.toLocaleDateString(lang);
+}
+
 function SessionRow({
   s,
   busy,
@@ -52,7 +67,7 @@ function SessionRow({
   onExport: () => void;
   onDelete: () => void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const selectedId = useUiStore((st) => st.selectedSessionId);
   const select = useUiStore((st) => st.selectSession);
   const active = selectedId === s.session_id;
@@ -79,7 +94,7 @@ function SessionRow({
         if (!editing && (e.key === "Enter" || e.key === " ")) select(s.session_id);
       }}
       className={`group w-full cursor-pointer rounded px-2 py-2 text-left transition-colors ${
-        active ? "bg-discord-card text-white" : "text-discord-muted hover:bg-discord-card/60"
+        active ? "bg-discord-card text-discord-text" : "text-discord-muted hover:bg-discord-card/60"
       }`}
     >
       <div className="flex items-center gap-1">
@@ -96,18 +111,18 @@ function SessionRow({
               if (e.key === "Escape") setEditing(false);
             }}
             onBlur={() => setEditing(false)}
-            className="w-0 flex-1 rounded border border-discord-accent bg-discord-card px-1.5 py-0.5 text-sm text-white outline-none"
+            className="w-0 flex-1 rounded border border-discord-accent bg-discord-card px-1.5 py-0.5 text-sm text-discord-text outline-none"
           />
         ) : (
           <span className="flex-1 truncate text-sm font-medium">
             {s.title || t("chat.untitled")}
           </span>
         )}
-        <span className="flex items-center opacity-0 transition-opacity group-hover:opacity-100">
+        <span className="flex items-center opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
           <Button
             size="icon"
             variant="ghost"
-            className="h-5 w-5 text-discord-muted hover:text-white"
+            className="h-5 w-5 text-discord-muted hover:text-discord-text"
             title={t("session.rename")}
             disabled={busy}
             onClick={(e) => {
@@ -120,7 +135,7 @@ function SessionRow({
           <Button
             size="icon"
             variant="ghost"
-            className="h-5 w-5 text-discord-muted hover:text-white"
+            className="h-5 w-5 text-discord-muted hover:text-discord-text"
             title={t("session.duplicate")}
             disabled={busy}
             onClick={(e) => {
@@ -133,7 +148,7 @@ function SessionRow({
           <Button
             size="icon"
             variant="ghost"
-            className="h-5 w-5 text-discord-muted hover:text-white"
+            className="h-5 w-5 text-discord-muted hover:text-discord-text"
             title={t("session.export")}
             disabled={busy}
             onClick={(e) => {
@@ -141,7 +156,7 @@ function SessionRow({
               onExport();
             }}
           >
-            <Download className="h-3 w-3" />
+            <FolderOutput className="h-3 w-3" />
           </Button>
           <Button
             size="icon"
@@ -159,11 +174,7 @@ function SessionRow({
         </span>
       </div>
       <div className="mt-0.5 text-xs text-discord-muted">
-        {t("chat.stepsInfo", {
-          project: s.project_type,
-          done: s.completed_steps,
-          total: s.total_steps,
-        })}
+        {t("chat.stepsInfo", { total: s.total_steps })} · {timeAgo(s.updated_at, t, i18n.language)}
       </div>
     </div>
   );
@@ -182,6 +193,7 @@ export function SessionSidebar() {
   const setSecretsOpen = useUiStore((st) => st.setSecretsOpen);
   // 새 세션은 이름 입력 다이얼로그(§89, NewSessionDialog)를 연다 — 생성 로직은 그쪽.
   const setNewSessionOpen = useUiStore((st) => st.setNewSessionOpen);
+  const [query, setQuery] = useState("");
   const { data, isLoading, isError, error } = useQuery({
     queryKey: ["sessions"],
     queryFn: fetchSessions,
@@ -202,7 +214,14 @@ export function SessionSidebar() {
     onSuccess: (_d, id) => {
       qc.invalidateQueries({ queryKey: ["sessions"] });
       closeTab(id); // 탭에서 제거 + 활성 탭이었으면 인접 탭으로 전환
-      toast.success(t("session.deleted"));
+      toast.action(t("session.deleted"), t("session.undo"), () => {
+        restoreSession(id)
+          .then(() => {
+            qc.invalidateQueries({ queryKey: ["sessions"] });
+            select(id);
+          })
+          .catch((e: Error) => toast.error(t("session.restoreFailed", { message: e.message })));
+      });
     },
     onError: (e: Error) => toast.error(t("session.deleteFailed", { message: e.message })),
   });
@@ -238,7 +257,10 @@ export function SessionSidebar() {
     onError: (e: Error) => toast.error(t("session.importFailed", { message: e.message })),
   });
   const onExportSession = async (s: SessionSummary) => {
-    const dir = await window.ohdo.pickDirectory();
+    // 설정에 기본 폴더가 있으면 묻지 않고 그곳으로
+    const settings = await qc.fetchQuery({ queryKey: ["settings"], queryFn: fetchSettings }).catch(() => null);
+    const saved = (settings?.settings.output_project as { default_output_dir?: string } | undefined)?.default_output_dir;
+    const dir = saved || (await window.ohdo.pickDirectory());
     if (dir) exportMut.mutate({ id: s.session_id, dir });
   };
   const onImport = async () => {
@@ -246,9 +268,10 @@ export function SessionSidebar() {
     if (dir) importMut.mutate(dir);
   };
   const onDeleteSession = (s: SessionSummary) => {
-    if (!window.confirm(t("session.confirmDelete", { title: s.title || t("chat.untitled") }))) return;
     deleteMut.mutate(s.session_id);
   };
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const shown = (data ?? []).filter((s) => words.every((w) => (s.title || "").toLowerCase().includes(w)));
   const busyId = renameMut.isPending
     ? renameMut.variables?.id
     : deleteMut.isPending
@@ -267,17 +290,17 @@ export function SessionSidebar() {
           <Button
             size="icon"
             variant="ghost"
-            className="h-7 w-7 text-discord-muted hover:text-white"
+            className="h-7 w-7 text-discord-muted hover:text-discord-text"
             title={t("session.import")}
             disabled={importMut.isPending}
             onClick={onImport}
           >
-            <Upload className="h-4 w-4" />
+            <FolderInput className="h-4 w-4" />
           </Button>
           <Button
             size="icon"
             variant="ghost"
-            className="h-7 w-7 text-discord-muted hover:text-white"
+            className="h-7 w-7 text-discord-muted hover:text-discord-text"
             title={t("sidebar.newSession")}
             onClick={() => setNewSessionOpen(true)}
           >
@@ -285,6 +308,20 @@ export function SessionSidebar() {
           </Button>
         </div>
       </header>
+      {(data?.length ?? 0) > 5 && (
+        <div className="relative px-2 pt-2">
+          <Search className="pointer-events-none absolute left-4 top-[1.1rem] h-3.5 w-3.5 text-discord-muted" />
+          <input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => e.key === "Escape" && setQuery("")}
+            placeholder={t("session.search")}
+            aria-label={t("session.search")}
+            data-testid="session-search"
+            className="w-full rounded border border-black/10 bg-discord-bg py-1 pl-7 pr-2 text-sm text-discord-text placeholder:text-discord-muted outline-none focus:border-primary/60"
+          />
+        </div>
+      )}
       <ScrollArea className="flex-1">
         <div className="space-y-1 p-2">
           {isLoading && (
@@ -298,7 +335,10 @@ export function SessionSidebar() {
           {data && data.length === 0 && (
             <p className="px-2 py-4 text-sm text-discord-muted">{t("sidebar.empty")}</p>
           )}
-          {data?.map((s) => (
+          {shown.length === 0 && query && (
+            <p className="px-2 py-4 text-sm text-discord-muted">{t("session.noMatch")}</p>
+          )}
+          {shown.map((s) => (
             <SessionRow
               key={s.session_id}
               s={s}

@@ -79,3 +79,45 @@ def save_settings(
             return {"success": True, "settings": settings, "ai_reload_error": str(exc)}
 
     return {"success": True, "settings": settings}
+
+
+@router.post("/settings/test-ai")
+async def test_ai(
+    body: SaveSettingsRequest, request: Request, _: None = Depends(require_token)
+) -> dict:
+    """저장하기 전에, 화면에 적은 설정으로 AI 에 짧은 질문을 보내 본다 (설정은 저장하지 않는다)."""
+    import time
+
+    from core.ai_engine import AIEngineManager
+
+    began = time.time()
+    try:
+        answer = await AIEngineManager(body.settings).generate(
+            "print('ok') 만 실행하는 파이썬 코드블록 하나로 답하세요.", None
+        )
+        ok, error = bool(answer.success), answer.error or ""
+    except Exception as exc:  # noqa: BLE001 — 이유를 화면에 보여 준다
+        ok, error = False, str(exc)
+    return {
+        "success": ok,
+        "error": error[:400],
+        "kind": "" if ok else _error_kind(error),
+        "seconds": round(time.time() - began, 1),
+    }
+
+
+def _error_kind(error: str) -> str:
+    """연결 실패의 흔한 이유 — 화면이 쉬운 말로 알려 준다. 모르면 빈 글자(원문을 보여 준다)."""
+    import re
+
+    for kind, pattern in (
+        ("key", r"\b401\b|\b403\b|api[_ ]?key|unauthorized|authentication|API 키"),
+        ("quota", r"\b402\b|\b429\b|quota|insufficient|balance|한도|잔액"),
+        ("address", r"getaddrinfo|NewConnection|ConnectionError|Max retries|10061|refused|Invalid URL|No scheme"),
+        ("model", r"model.*(?:not|does not|exist|found)|\b404\b"),
+        ("timeout", r"timed? ?out|시간 초과"),
+        ("command", r"WinError 2\b|not recognized|찾을 수 없|설치되어 있지|No such file"),
+    ):
+        if re.search(pattern, error, re.I):
+            return kind
+    return ""

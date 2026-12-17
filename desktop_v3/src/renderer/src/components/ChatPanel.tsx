@@ -12,12 +12,14 @@ import {
   ChevronsDown,
   Circle,
   Cog,
+  Copy,
   Camera,
   Flag,
-  ImageIcon,
+  GripVertical,
   Library,
   Loader2,
   MousePointerClick,
+  Pencil,
   Play,
   Plus,
   RefreshCw,
@@ -38,19 +40,24 @@ import {
   scanSecrets,
   attachStepCapture,
   addActionStep,
-  fetchCaptureObjectUrl,
+  addImageStep,
+  copyStep,
+  moveStepTo,
   type GenerateResult,
   type Step,
   type PendingElement,
   type PickAction,
+  type ImageAction,
 } from "@/api/client";
 import { generateStream } from "@/api/ws";
 import { useUiStore } from "@/store/uiStore";
 import { usePickStore } from "@/store/pickStore";
 import { PickActions } from "@/components/PickActions";
+import { ImageActions } from "@/components/ImageActions";
+import { CaptureThumb } from "@/components/CaptureThumb";
 import { SavedCheck } from "@/components/SavedCheck";
 import { failureReason } from "@/lib/failure";
-import { useCaptureStore } from "@/store/captureStore";
+import { useCaptureStore, type PendingImage } from "@/store/captureStore";
 import { useRecordStore } from "@/store/recordStore";
 import { toast } from "@/store/toastStore";
 import { useExecution } from "@/hooks/useExecution";
@@ -72,47 +79,11 @@ interface StepCardProps {
   onRegenerate: (stepId: number, wrongResult?: string) => void;
   onConfirmSaved: (stepId: number) => void;
   onMove: (stepId: number, dir: "up" | "down") => void;
+  onMoveTo: (stepId: number, to: number) => void;
+  onCopy: (stepId: number) => void;
+  onEditRequest: (stepId: number, request: string) => void;
   onInsert: (stepId: number) => void;
   onDelete: (stepId: number) => void;
-}
-
-/** step 캡처 이미지 썸네일 (handoff §66) — 인증 fetch→object URL 로 로드.
- * 고정 높이(h-20) 컨테이너 + object-contain → 이미지 크기와 무관하게 표시 영역 일정
- * (step 카드 높이 변형 방지). */
-function CaptureThumb({ sessionId, path }: { sessionId: string; path: string }) {
-  const [url, setUrl] = useState<string | null>(null);
-  useEffect(() => {
-    let active = true;
-    let obj: string | null = null;
-    const filename = path.split(/[\\/]/).pop() ?? "";
-    if (!filename) return;
-    fetchCaptureObjectUrl(sessionId, filename)
-      .then((u) => {
-        if (active) {
-          obj = u;
-          setUrl(u);
-        } else {
-          URL.revokeObjectURL(u);
-        }
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-      if (obj) URL.revokeObjectURL(obj);
-    };
-  }, [sessionId, path]);
-  return (
-    // 고정 크기 박스(h-20 × w-28) — 이미지 크기와 무관하게 표시 영역 일정(step 카드 높이 안정).
-    // img 는 박스를 채우되 object-contain 으로 비율 유지(작은 "+"도 업스케일되어 보임). §68 fix:
-    // 이전엔 width 미고정 + img 자연크기라 작은 요소가 좁은 검은 세로줄로 보였다.
-    <div className="flex h-20 w-28 shrink-0 items-center justify-center overflow-hidden rounded border border-black/20 bg-black/30">
-      {url ? (
-        <img src={url} alt="" className="h-full w-full object-contain p-1" />
-      ) : (
-        <ImageIcon className="h-5 w-5 text-discord-muted/40" />
-      )}
-    </div>
-  );
 }
 
 /** step 카드 액션 아이콘 (div onClick 안에 중첩, stopPropagation). */
@@ -181,6 +152,9 @@ function StepCard({
   onRegenerate,
   onConfirmSaved,
   onMove,
+  onMoveTo,
+  onCopy,
+  onEditRequest,
   onInsert,
   onDelete,
 }: StepCardProps) {
@@ -193,6 +167,14 @@ function StepCard({
   const blocked = running || busy || regenerating;
   const saved = step.status === "completed" ? (step.execution_result?.saved ?? []) : [];
   const needsCheck = saved.length > 0 && step.execution_result?.check === "needed";
+  const [request, setRequest] = useState<string | null>(null); // 요청 고치는 중이면 그 글
+  const [over, setOver] = useState(false); // 다른 단계를 끌어와 이 자리에 놓으려는 중
+  const submitRequest = () => {
+    const text = (request ?? "").trim();
+    if (!text || blocked) return;
+    setRequest(null);
+    onEditRequest(step.step_id, text);
+  };
   const statusColor = needsCheck
     ? "rounded bg-amber-500/30 px-1.5 py-0.5 font-medium text-discord-text"
     : step.status === "completed"
@@ -203,20 +185,49 @@ function StepCard({
   return (
     <div
       onClick={() => selectStep(step.step_id)}
+      data-testid={`step-card-${step.step_id}`}
+      onDragOver={(e) => {
+        if (blocked || !e.dataTransfer.types.includes("application/x-ohdo-step")) return;
+        e.preventDefault();
+        setOver(true);
+      }}
+      onDragLeave={() => setOver(false)}
+      onDrop={(e) => {
+        setOver(false);
+        const from = Number(e.dataTransfer.getData("application/x-ohdo-step"));
+        if (from && from !== step.step_id && !blocked) onMoveTo(from, step.step_id);
+      }}
       className={`group w-full cursor-pointer rounded-md border p-3 text-left transition-colors ${
-        active
-          ? "border-primary/60 bg-discord-card"
-          : "border-transparent bg-discord-card/50 hover:bg-discord-card"
+        over
+          ? "border-primary bg-primary/10"
+          : active
+            ? "border-primary/60 bg-discord-card"
+            : "border-transparent bg-discord-card/50 hover:bg-discord-card"
       }`}
     >
       <div className="mb-1 flex items-center justify-between gap-1">
-        <span className="text-xs font-semibold text-discord-muted">STEP {step.step_id}</span>
+        <span className="flex items-center gap-1 text-xs font-semibold text-discord-muted">
+          <span
+            draggable={!blocked}
+            onDragStart={(e) => {
+              e.dataTransfer.setData("application/x-ohdo-step", String(step.step_id));
+              e.dataTransfer.effectAllowed = "move";
+            }}
+            onClick={(e) => e.stopPropagation()}
+            title={t("chat.dragStep")}
+            data-testid={`step-grip-${step.step_id}`}
+            className="-ml-1.5 cursor-grab opacity-40 transition-opacity active:cursor-grabbing group-hover:opacity-100"
+          >
+            <GripVertical className="h-3.5 w-3.5" />
+          </span>
+          <span>STEP {step.step_id}</span>
+        </span>
         <div className="flex items-center gap-1">
           <span className={`mr-1 text-xs ${statusColor}`}>{needsCheck ? t("saved.badge") : t(`chat.status.${step.status}`, step.status)}</span>
           {(busy || regenerating) && (
             <Loader2 className="h-3 w-3 animate-spin text-discord-muted" />
           )}
-          <div className="flex items-center opacity-0 transition-opacity group-hover:opacity-100">
+          <div className="flex items-center opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
             <CardAction title={t("chat.runThisStep")} onClick={() => onRun(step.step_id)} disabled={blocked}>
               <Play className="h-3.5 w-3.5" />
             </CardAction>
@@ -225,6 +236,12 @@ function StepCard({
             </CardAction>
             <CardAction title={t("chat.regenerate")} onClick={() => onRegenerate(step.step_id)} disabled={blocked}>
               <RefreshCw className="h-3.5 w-3.5" />
+            </CardAction>
+            <CardAction title={t("chat.editRequest")} onClick={() => setRequest(step.user_request || "")} disabled={blocked}>
+              <Pencil className="h-3.5 w-3.5" />
+            </CardAction>
+            <CardAction title={t("chat.copyStep")} onClick={() => onCopy(step.step_id)} disabled={blocked}>
+              <Copy className="h-3.5 w-3.5" />
             </CardAction>
             <CardAction title={t("chat.moveUp")} onClick={() => onMove(step.step_id, "up")} disabled={blocked || isFirst}>
               <ArrowUp className="h-3.5 w-3.5" />
@@ -249,7 +266,36 @@ function StepCard({
           ))}
         </div>
       )}
-      {step.user_request && (
+      {request !== null && (
+        <div className="space-y-1.5" onClick={(e) => e.stopPropagation()}>
+          <textarea
+            autoFocus
+            rows={3}
+            value={request}
+            onChange={(e) => setRequest(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return;
+              if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                submitRequest();
+              }
+              if (e.key === "Escape") setRequest(null);
+            }}
+            aria-label={t("chat.editRequest")}
+            data-testid={`step-request-${step.step_id}`}
+            className="w-full resize-y rounded border border-primary/50 bg-discord-bg px-2 py-1.5 text-sm text-discord-text outline-none"
+          />
+          <div className="flex gap-1.5">
+            <Button size="sm" className="h-7" disabled={blocked || !request.trim()} onClick={submitRequest} data-testid={`step-request-ok-${step.step_id}`}>
+              {t("saved.redo")}
+            </Button>
+            <Button size="sm" variant="ghost" className="h-7" onClick={() => setRequest(null)}>
+              {t("saved.cancel")}
+            </Button>
+          </div>
+        </div>
+      )}
+      {request === null && step.user_request && (
         <p className="flex items-start gap-1.5 text-sm text-discord-text">
           <User className="mt-0.5 h-3.5 w-3.5 shrink-0 text-discord-muted" />
           <span>{step.user_request}</span>
@@ -357,7 +403,6 @@ export function ChatPanel({ sessionId }: { sessionId: string }) {
     images: pendingImages,
     startCapture,
     removeImage,
-    clear: clearImages,
   } = useCaptureStore();
   const {
     recording,
@@ -369,6 +414,7 @@ export function ChatPanel({ sessionId }: { sessionId: string }) {
     cancel: cancelRec,
   } = useRecordStore();
 
+  const abortRef = useRef<AbortController | null>(null);
   const genMut = useMutation({
     // 진행상황 스트리밍 (handoff §44, /ws/generate). generateStream 을 Promise 로 감싸
     // onProgress 는 setProgress 로 라이브 표시, onDone/onError 로 resolve/reject.
@@ -376,11 +422,13 @@ export function ChatPanel({ sessionId }: { sessionId: string }) {
     // 호출 시점에 뜬 스냅샷**을 인자로 받는다. React Query 는 mutationFn 을 다음 microtask
     // 에 실행하는데, send() 가 mutate 직후 동기로 clearPending/clearImages 하므로 여기서
     // getState() 로 읽으면 이미 null/빈 값이었다(→ element_context 누락 + 이미지 미첨부).
-    mutationFn: (args: { req: string; pendingEl: PendingElement | null; images: string[] }) =>
+    mutationFn: (args: { req: string; pendingEl: PendingElement | null; images: PendingImage[] }) =>
       new Promise<GenerateResult>((resolve, reject) => {
-        const { req, pendingEl, images } = args;
+        const { req, pendingEl } = args;
+        const images = args.images.map((im) => im.path);
         const elementImage = pendingEl?.imagePath; // pick 시 캡처된 요소 스크린샷(§66)
         setProgress("");
+        abortRef.current = new AbortController();
         generateStream(
           sessionId,
           req,
@@ -401,6 +449,7 @@ export function ChatPanel({ sessionId }: { sessionId: string }) {
             onError: (msg) => reject(new Error(msg)),
           },
           images,
+          abortRef.current.signal,
         ).catch(reject);
       }),
     onSettled: () => setProgress(""),
@@ -417,7 +466,15 @@ export function ChatPanel({ sessionId }: { sessionId: string }) {
       qc.invalidateQueries({ queryKey: ["sessions"] });
       if (result.step) selectStep(result.step.step_id);
     },
-    onError: (e) => {
+    onError: (e, args) => {
+      // 첨부는 보낼 때 치웠다 — 실패하거나 멈췄으면 되돌려 다시 고르지 않아도 되게
+      if (args.pendingEl && !usePickStore.getState().pending) usePickStore.setState({ pending: args.pendingEl });
+      if (args.images.length && !useCaptureStore.getState().images.length)
+        useCaptureStore.setState({ images: args.images });
+      if ((e as Error).message === t("chat.stopped")) {
+        toast.info(t("chat.stopped"));
+        return;
+      }
       setErrorMsg((e as Error).message);
       toast.error((e as Error).message);
     },
@@ -434,6 +491,7 @@ export function ChatPanel({ sessionId }: { sessionId: string }) {
     try {
       await fn();
       await qc.invalidateQueries({ queryKey: ["session", sessionId] });
+      qc.invalidateQueries({ queryKey: ["sessions"] });
       toast.success(okMsg);
     } catch (e) {
       toast.error(t("chat.actionFailed", { message: (e as Error).message }));
@@ -447,6 +505,17 @@ export function ChatPanel({ sessionId }: { sessionId: string }) {
   };
   const onMoveStep = (stepId: number, dir: "up" | "down") =>
     void runStepAction(stepId, () => moveStep(sessionId, stepId, dir), t("chat.stepMoved"));
+  const onMoveTo = (stepId: number, to: number) =>
+    void runStepAction(stepId, () => moveStepTo(sessionId, stepId, to), t("chat.stepMoved"));
+  const onCopyStep = (stepId: number) =>
+    void runStepAction(
+      stepId,
+      async () => {
+        const r = await copyStep(sessionId, stepId);
+        selectStep(r.new_step_id);
+      },
+      t("chat.stepCopied", { id: stepId }),
+    );
   const onInsertStep = (stepId: number) =>
     void runStepAction(
       stepId,
@@ -458,11 +527,11 @@ export function ChatPanel({ sessionId }: { sessionId: string }) {
     );
   const onConfirmSaved = (stepId: number) =>
     void runStepAction(stepId, () => confirmSaved(sessionId, stepId), t("saved.confirmed", { id: stepId }));
-  const onRegenerateStep = async (stepId: number, wrongResult?: string) => {
+  const onRegenerateStep = async (stepId: number, wrongResult?: string, request?: string) => {
     if (running || busyStepId !== null || regenStepId !== null) return;
     setRegenStepId(stepId);
     try {
-      const res = await regenerateStep(sessionId, stepId, wrongResult);
+      const res = await regenerateStep(sessionId, stepId, wrongResult, request);
       if (!res.success) {
         toast.error(res.error || t("chat.regenFailed"));
         return;
@@ -484,6 +553,24 @@ export function ChatPanel({ sessionId }: { sessionId: string }) {
 
   // 동작 버튼 — 고른 요소로 단계를 바로 만든다 (AI 호출 없음).
   const [acting, setActing] = useState(false);
+  const onImageAction = async (image: PendingImage, action: ImageAction, text?: string) => {
+    if (acting) return;
+    setActing(true);
+    try {
+      const result = await addImageStep(sessionId, action, image.path, text);
+      useCaptureStore.setState((st) => ({ images: st.images.filter((x) => x.path !== image.path) }));
+      setErrorMsg(null);
+      await qc.invalidateQueries({ queryKey: ["session", sessionId] });
+      qc.invalidateQueries({ queryKey: ["sessions"] });
+      if (result.step) selectStep(result.step.step_id);
+      toast.success(t("chat.stepCreated", { id: result.step?.step_id }));
+    } catch (e) {
+      toast.error((e as Error).message);
+    } finally {
+      setActing(false);
+    }
+  };
+
   const onPickAction = async (action: PickAction, text?: string) => {
     const from = usePickStore.getState().pending;
     if (!from || acting) return;
@@ -517,10 +604,10 @@ export function ChatPanel({ sessionId }: { sessionId: string }) {
     // images 스냅샷을 먼저 떠 mutate 인자로 동기 전달한 뒤 store 를 정리한다. (이전엔 mutate
     // 직후 clearPending 하고 mutationFn 이 나중에 getState 로 읽어 null 을 받는 race 가 있었다.)
     const pendingEl = usePickStore.getState().pending;
-    const images = useCaptureStore.getState().images.map((im) => im.path);
+    const images = useCaptureStore.getState().images.filter((im) => im.sessionId === sessionId);
     genMut.mutate({ req, pendingEl, images });
     if (pendingEl) clearPending(); // 한 요청에 한 번만 첨부
-    if (images.length) clearImages(); // 첨부 이미지도 한 요청에 한 번만
+    if (images.length) useCaptureStore.setState((st) => ({ images: st.images.filter((im) => im.sessionId !== sessionId) })); // 첨부 이미지도 한 요청에 한 번만
   };
   // 전송 — 평문 시크릿 감지(#21b) 후 발견되면 마스킹 권고 confirm. 이미 placeholder
   // ({{secret:...}})로 바꾼 부분은 detect 가 잡지 않으므로 자동완성 사용 시 경고 없음.
@@ -629,7 +716,20 @@ export function ChatPanel({ sessionId }: { sessionId: string }) {
         <div ref={scrollRef} className="space-y-2 p-3">
           {isLoading && <p className="text-sm text-discord-muted">{t("chat.loadingSession")}</p>}
           {session && session.steps.length === 0 && (
-            <p className="px-1 py-6 text-center text-sm text-discord-muted">{t("chat.emptyHint")}</p>
+            <div className="px-1 py-6 text-center text-sm text-discord-muted" data-testid="chat-empty">
+              <p>{t("chat.emptyHint")}</p>
+              <div className="mx-auto mt-3 flex max-w-md flex-col gap-1.5">
+                {(["example1", "example2", "example3"] as const).map((k) => (
+                  <button
+                    key={k}
+                    onClick={() => setInput(t(`chat.${k}`))}
+                    className="rounded-md border border-black/10 bg-discord-card/60 px-3 py-1.5 text-left text-discord-text hover:bg-discord-card"
+                  >
+                    {t(`chat.${k}`)}
+                  </button>
+                ))}
+              </div>
+            </div>
           )}
           {session && session.steps.length > 0 && blocks?.library_code?.trim() && (
             <BlockCard
@@ -658,8 +758,11 @@ export function ChatPanel({ sessionId }: { sessionId: string }) {
               onRun={(id) => run("single", id)}
               onRunFrom={(id) => run("from", id)}
               onRegenerate={onRegenerateStep}
-                  onConfirmSaved={onConfirmSaved}
+              onConfirmSaved={onConfirmSaved}
               onMove={onMoveStep}
+              onMoveTo={onMoveTo}
+              onCopy={onCopyStep}
+              onEditRequest={(id, request) => void onRegenerateStep(id, undefined, request)}
               onInsert={onInsertStep}
               onDelete={onDeleteStep}
             />
@@ -667,7 +770,12 @@ export function ChatPanel({ sessionId }: { sessionId: string }) {
           {busy && (
             <div className="flex items-center gap-2 rounded-md bg-discord-card/50 p-3 text-sm text-discord-muted">
               <Loader2 className="h-4 w-4 animate-spin" />
-              {progress || t("chat.generatingDefault")}
+              <span className="flex-1">{progress || t("chat.generatingDefault")}</span>
+              {genMut.isPending && (
+                <Button size="sm" variant="ghost" className="h-7" onClick={() => abortRef.current?.abort()} data-testid="stop-generate">
+                  <Square className="mr-1 h-3 w-3" /> {t("chat.stopGenerate")}
+                </Button>
+              )}
             </div>
           )}
         </div>
@@ -680,8 +788,15 @@ export function ChatPanel({ sessionId }: { sessionId: string }) {
       )}
 
       {pickError && (
-        <div className="border-t border-amber-900/40 bg-amber-950/20 px-4 py-1.5 text-xs text-amber-300">
-          {t("chat.pickPrefix", { message: pickError })}
+        <div className="flex items-center gap-2 border-t border-amber-900/40 bg-amber-950/20 px-4 py-1.5 text-xs text-discord-text">
+          <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+          <span className="flex-1">{t("chat.pickPrefix", { message: pickError })}</span>
+          <Button size="sm" variant="ghost" className="h-7" disabled={busy || capturing} onClick={() => {
+            usePickStore.setState({ error: null });
+            void startCapture(sessionId);
+          }} data-testid="pick-by-image">
+            <Camera className="mr-1 h-3.5 w-3.5" /> {t("chat.pickByImage")}
+          </Button>
         </div>
       )}
 
@@ -705,27 +820,17 @@ export function ChatPanel({ sessionId }: { sessionId: string }) {
 
       {pending?.canAct && <PickActions key={pending.label} busy={busy || picking} onAction={onPickAction} />}
 
-      {pendingImages.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1.5 border-t border-black/20 px-3 pt-2">
-          {pendingImages.map((im) => (
-            <span
-              key={im.path}
-              className="flex items-center gap-1 rounded-full bg-blue-500/20 px-2 py-1 text-xs text-discord-text"
-              title={im.path}
-            >
-              <ImageIcon className="h-3 w-3 shrink-0 text-blue-400" />
-              <span className="truncate">{im.width}×{im.height}</span>
-              <button
-                onClick={() => removeImage(im.path)}
-                className="ml-1 shrink-0 hover:text-white"
-                title={t("chat.removeAttach")}
-              >
-                <X className="h-3 w-3" />
-              </button>
-            </span>
-          ))}
-        </div>
-      )}
+      {pendingImages
+        .filter((im) => im.sessionId === sessionId)
+        .map((im) => (
+          <ImageActions
+            key={im.path}
+            image={im}
+            busy={busy}
+            onAction={(a, text) => void onImageAction(im, a, text)}
+            onRemove={() => removeImage(im.path)}
+          />
+        ))}
 
       <div className="border-t border-black/20 p-3">
         <div className="flex items-end gap-2">

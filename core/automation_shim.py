@@ -28,6 +28,11 @@ PUBLIC_HELPERS = (
     "labeled_value",
     "page_items",
     "page_table",
+    "find_image",
+    "click_image",
+    "type_at_image",
+    "wait_image",
+    "get_secret",
     "fill_form",
     "fill_placeholders",
     "fill_slides",
@@ -1080,6 +1085,10 @@ function title(el) {
     // 순위 숫자가 윗줄에 따로 있으면('1' / 제목) 그 다음 줄이 제목이다
     var t = (c[i].innerText || '').split('\n').map(function (x) { return x.trim(); })
       .filter(function (x) { return x && !/^\d{1,3}$/.test(x); })[0] || '';
+    // 링크 하나가 제목·요약·날짜를 모두 감싸면 그 안에서 제목으로 표시된 부분만 (실측 2026-12-17, 정책브리핑)
+    var head = c[i].querySelector('h1,h2,h3,h4,h5,h6,strong,b,[class*=title],[class*=subject],[class*=tit]');
+    var ht = head && head.getClientRects().length ? (head.innerText || '').split('\n')[0].trim() : '';
+    if (ht.length > 1 && !/^\d{1,3}$/.test(ht) && (c[i].innerText || '').trim().length > ht.length * 1.5) t = ht;
     if (/(?:\.{3}|…)$/.test(t)) {  // 잘려 보이는 제목 — 전체 제목이 따로 적혀 있으면 그것을 쓴다
       var src = c[i].title ? c[i] : c[i].querySelector('[title]') || c[i];
       var full = (src.title || c[i].getAttribute('aria-label') || '').trim();
@@ -1867,6 +1876,172 @@ def picked_value(element):
         except Exception:
             continue
     return element.window_text()
+
+
+def _ohdo_image_file(image):
+    """캡처 그림의 실제 파일 — 이름만 주면 세션의 captures 폴더(내보낸 프로그램은 main.py 옆 captures)."""
+    import os as _os
+
+    if _os.path.isabs(str(image)) and _os.path.isfile(image):
+        return str(image)
+    here = globals().get("__file__")
+    folders = [globals().get("_ohdo_captures_dir"), _os.environ.get("OHDO_CAPTURES_DIR")]
+    folders += [_os.path.join(_os.path.dirname(_os.path.abspath(here)), "captures")] if here else []
+    folders += [_os.path.join(_os.getcwd(), "captures")]
+    for folder in folders:
+        path = _os.path.join(folder, _os.path.basename(str(image))) if folder else ""
+        if path and _os.path.isfile(path):
+            return path
+    raise RuntimeError(f"캡처 그림 파일이 없습니다: {_os.path.basename(str(image))} (찾은 폴더: {[f for f in folders if f]})")
+
+
+def _ohdo_read_image(path):
+    import cv2
+    import numpy as np
+
+    img = cv2.imdecode(np.fromfile(path, dtype=np.uint8), cv2.IMREAD_COLOR)  # 한글 경로도 읽는다
+    if img is None:
+        raise RuntimeError(f"그림 파일을 읽을 수 없습니다: {path}")
+    return img
+
+
+def _ohdo_match_image(screen, want, confidence):
+    """화면에서 그림이 있는 곳들 → [(점수, x, y, w, h)] (점수순, 겹치는 것은 하나로).
+
+    원래 크기로 먼저 찾고, 없으면 화면 배율이 달라졌을 때를 위해 크기를 바꿔 본다.
+    """
+    import cv2
+    import numpy as np
+
+    if float(want.std(axis=(0, 1)).max()) < 3:  # 색마다 따로 — 옅은 색 배경도 한 가지 색이다
+        raise RuntimeError("캡처한 그림이 한 가지 색뿐이라 화면에서 구별할 수 없습니다. 글자나 무늬가 보이게 다시 캡처하세요.")
+    for scale in (1.0, 1.25, 0.8, 1.5, 0.67, 1.1, 0.9, 1.75, 0.57, 2.0, 0.5):
+        pic = want if scale == 1.0 else cv2.resize(
+            want, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA if scale < 1 else cv2.INTER_CUBIC
+        )
+        h, w = pic.shape[:2]
+        if h < 6 or w < 6 or h > screen.shape[0] or w > screen.shape[1]:
+            continue
+        score = np.nan_to_num(cv2.matchTemplate(screen, pic, cv2.TM_CCOEFF_NORMED), posinf=0, neginf=0)
+        hits, look = [], pic.astype(np.float32)
+        for _ in range(200):
+            _, top, _, (x, y) = cv2.minMaxLoc(score)
+            if top < confidence or len(hits) >= 20:
+                break
+            # 단색에 가까운 자리는 점수가 엉터리로 높게 나온다 — 무늬와 색을 직접 비교해 거른다
+            # (실측 2026-12-17: 아직 나타나지 않은 버튼을 빈 배경 7곳에서 찾았다고 함)
+            there = screen[y : y + h, x : x + w].astype(np.float32)
+            if there.std(axis=(0, 1)).max() > look.std(axis=(0, 1)).max() * 0.5 and np.abs(there - look).mean() < 30:
+                hits.append((float(top), x, y, w, h))
+            score[max(0, y - h // 2) : y + h // 2 + 1, max(0, x - w // 2) : x + w // 2 + 1] = 0
+        if hits:
+            return hits
+    return []
+
+
+def _ohdo_grab_screen():
+    """모든 모니터를 합친 화면 → (그림, 왼쪽, 위)."""
+    import mss
+    import numpy as np
+
+    with getattr(mss, "MSS", mss.mss)() as sct:
+        area = sct.monitors[0]
+        return np.array(sct.grab(area))[:, :, :3].copy(), area["left"], area["top"]
+
+
+def _ohdo_is_own_window(hwnd):
+    return _ohdo_title(hwnd) == "ohdo" and _ohdo_exe_name(_ohdo_pid(hwnd)) in ("ohdo.exe", "electron.exe")
+
+
+def find_image(image, confidence=None, timeout=10):
+    """캡처해 둔 그림을 화면에서 찾아 (x, y, 너비, 높이) 를 돌려준다. x, y 는 그림의 가운데.
+
+    timeout 초까지 나타나기를 기다린다. 없거나, 똑같은 그림이 여러 곳에 있으면 예외 (짐작하지 않는다).
+    ohdo 창에 보이는 캡처 미리보기는 제외한다.
+    """
+    import time as _t
+
+    _ohdo_dpi_aware()
+    want = _ohdo_read_image(_ohdo_image_file(image))
+    confidence = float(confidence or globals().get("_ohdo_image_confidence") or 0.9)
+    deadline, moved = _t.time() + timeout, False
+    while True:
+        screen, left, top = _ohdo_grab_screen()
+        hits = []
+        for score, x, y, w, h in _ohdo_match_image(screen, want, confidence):
+            cx, cy = left + x + w // 2, top + y + h // 2
+            root = _ohdo_root_at(cx, cy)
+            if not (root and _ohdo_is_own_window(root)):
+                hits.append((score, cx, cy, w, h))
+        if hits:
+            near = [m for m in hits if m[0] >= hits[0][0] - 0.02]
+            if len(near) > 1:
+                raise RuntimeError(
+                    f"똑같은 그림이 화면 {len(near)}곳에 있어 어느 것인지 알 수 없습니다. 옆의 글자까지 넓게 다시 캡처하세요."
+                )
+            return hits[0][1:]
+        if not moved:  # ohdo 창이 대상을 가리고 있을 수 있다 — 한 번 내려놓고 다시 찾는다
+            moved = True
+            own = [h for h in _ohdo_windows() if _ohdo_is_own_window(h)]
+            for h in own:
+                _ohdo_u32().ShowWindow(h, 7)  # SW_SHOWMINNOACTIVE
+            if own:
+                _t.sleep(0.6)
+                continue
+        if _t.time() >= deadline:
+            if _ohdo_screen_locked():
+                raise RuntimeError(_OHDO_LOCKED_MSG)
+            raise RuntimeError(
+                "캡처한 그림을 화면에서 찾지 못했습니다. 대상이 화면에 보이는지, 모양이나 색이 바뀌지 않았는지 확인하세요."
+            )
+        _t.sleep(0.4)
+
+
+def wait_image(image, timeout=30, confidence=None):
+    """캡처해 둔 그림이 화면에 나타날 때까지 기다린다. timeout 초 안에 안 나타나면 예외."""
+    x, y, _, _ = find_image(image, confidence=confidence, timeout=timeout)
+    print(f"그림이 나타났습니다: ({x}, {y})")
+    return x, y
+
+
+def click_image(image, button="left", double=False, confidence=None, timeout=10):
+    """캡처해 둔 그림을 화면에서 찾아 가운데를 실제 마우스로 누른다."""
+    import time as _t
+
+    import pyautogui as _p
+
+    last = None
+    for _ in range(6):  # 움직이는 중이면 빗나간다 — 같은 자리에서 두 번 보일 때까지
+        x, y, _, _ = find_image(image, confidence=confidence, timeout=timeout)
+        if last and abs(last[0] - x) < 3 and abs(last[1] - y) < 3:
+            break
+        last = (x, y)
+        _t.sleep(0.15)
+    _p.click(x, y, button=button, clicks=2 if double else 1, interval=0.1)
+    print(f"그림을 찾아 눌렀습니다: ({x}, {y})")
+    return x, y
+
+
+def type_at_image(image, text, confidence=None, timeout=10):
+    """캡처해 둔 그림의 자리를 눌러 커서를 놓고 text 를 입력한다."""
+    import time as _t
+
+    click_image(image, confidence=confidence, timeout=timeout)
+    _t.sleep(0.4)
+    input_text(None, text)
+
+
+if "get_secret" not in globals():  # 앱 안에서는 실행기가 넣어 준다. 내보낸 프로그램은 여기서 읽는다
+
+    def get_secret(label):
+        """비밀값 — 환경 변수 OHDO_SECRET_<이름>, 없으면 실행할 때 물어본다 (파일에 저장하지 않는다)."""
+        import getpass as _g
+        import os as _os
+
+        key = f"OHDO_SECRET_{label}"
+        if not _os.environ.get(key):
+            _os.environ[key] = _g.getpass(f"'{label}' 값을 입력하세요 (화면에 보이지 않습니다): ")
+        return _os.environ[key]
 
 
 def _ohdo_guard_excel():

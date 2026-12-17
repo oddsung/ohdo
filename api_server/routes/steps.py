@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -18,6 +19,7 @@ from api_server.deps import (
     drop_kernel,
     get_app_service,
     require_token,
+    session_captures_dir,
     to_dict,
 )
 
@@ -170,8 +172,12 @@ def delete_step(
         raise HTTPException(status_code=404, detail=f"session not found: {session_id}")
     if not _has_step(session, step_id):
         raise HTTPException(status_code=404, detail=f"step not found: {step_id}")
+    captures = list(_step_field(_find_step(session, step_id), "captures") or [])
     ok = service.delete_step(session_id, step_id)
     drop_kernel(app, session_id)
+    manager = getattr(getattr(service, "_repo", None), "manager", None)
+    if ok and captures and hasattr(manager, "remove_unused_captures"):
+        manager.remove_unused_captures(service.get_session(session_id), captures)
     return {"success": bool(ok), "session": to_dict(service.get_session(session_id))}
 
 
@@ -187,7 +193,7 @@ def move_step(
     app = request.app
     service = get_app_service(app)
     direction = (body.direction or "").lower()
-    if direction not in ("up", "down"):
+    if body.to is None and direction not in ("up", "down"):
         raise HTTPException(status_code=400, detail="direction 은 'up' 또는 'down' 이어야 합니다.")
     try:
         session = service.get_session(session_id)
@@ -195,9 +201,32 @@ def move_step(
         raise HTTPException(status_code=404, detail=f"session not found: {session_id}")
     if not _has_step(session, step_id):
         raise HTTPException(status_code=404, detail=f"step not found: {step_id}")
-    ok = service.move_step(session_id, step_id, direction)
+    if body.to is not None:
+        if not _has_step(session, body.to):
+            raise HTTPException(status_code=404, detail=f"step not found: {body.to}")
+        ok = service.reorder_step(session_id, step_id, body.to)
+    else:
+        ok = service.move_step(session_id, step_id, direction)
     drop_kernel(app, session_id)
     return {"success": bool(ok), "session": to_dict(service.get_session(session_id))}
+
+
+@router.post("/sessions/{session_id}/steps/{step_id}/copy")
+def copy_step(
+    session_id: str, step_id: int, request: Request, _: None = Depends(require_token)
+) -> dict:
+    """단계를 바로 아래에 복사."""
+    service = get_app_service(request.app)
+    manager = getattr(getattr(service, "_repo", None), "manager", None)
+    if manager is None or not hasattr(manager, "copy_step"):
+        raise HTTPException(status_code=501, detail="복사를 지원하지 않는 저장소입니다.")
+    try:
+        new_id = manager.copy_step(service.get_session(session_id), step_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    _rebuild_generated_code_chain(service, session_id)
+    drop_kernel(request.app, session_id)
+    return {"success": True, "new_step_id": new_id, "session": to_dict(service.get_session(session_id))}
 
 
 @router.post("/sessions/{session_id}/steps/{step_id}/insert")
@@ -370,6 +399,52 @@ def confirm_saved(
         raise HTTPException(status_code=409, detail="확인할 저장값이 없습니다.")
     service.update_step(session_id, step_id, {"execution_result": step["execution_result"]})
     return {"success": True}
+
+
+class ImageActionRequest(BaseModel):
+    """캡처한 그림 + 동작 → 스텝 (AI 호출 없음). image 는 세션 captures 안의 파일."""
+
+    action: Literal["click", "double_click", "right_click", "type", "wait"]
+    image: str
+    text: str = ""
+
+
+@router.post("/sessions/{session_id}/steps/image-action")
+def add_image_step(
+    session_id: str,
+    body: ImageActionRequest,
+    request: Request,
+    _: None = Depends(require_token),
+) -> dict:
+    """그림을 화면에서 찾아 누르는 스텝 추가. 코드에는 파일 이름만 적어 복제·내보내기 뒤에도 동작한다."""
+    from core.picked_codegen import image_code, image_request
+    from core.session_manager import Step
+
+    service = get_app_service(request.app)
+    try:
+        service.get_session(session_id)
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail=f"session not found: {session_id}")
+    folder = session_captures_dir(service, session_id)
+    name = re.split(r"[\\/]", body.image)[-1]
+    if folder is None or not name or not (folder / name).is_file():
+        raise HTTPException(status_code=404, detail="캡처한 그림을 찾을 수 없습니다. 다시 캡처해 주세요.")
+    if body.action == "type" and not body.text:
+        raise HTTPException(status_code=422, detail="입력할 내용을 적어 주세요.")
+    code = image_code(body.action, name, body.text)
+    service.add_step(
+        session_id,
+        Step(
+            status="pending",
+            user_request=image_request(body.action, body.text),
+            generated_code=code,
+            step_code=code,
+            captures=[str(folder / name)],
+        ),
+    )
+    _rebuild_generated_code_chain(service, session_id)
+    session = service.get_session(session_id)
+    return {"success": True, "step": to_dict(session.steps[-1]), "session": to_dict(session)}
 
 
 class PickActionRequest(BaseModel):

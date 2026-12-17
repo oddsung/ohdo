@@ -64,6 +64,37 @@ def load_json(path: Path) -> dict:
         return {}
 
 
+def effective_settings(app) -> dict:
+    """기본값 위에 사용자 설정을 겹친 실제 설정."""
+
+    def merge(base: dict, over: dict) -> dict:
+        out = dict(base)
+        for k, v in (over or {}).items():
+            out[k] = merge(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) else v
+        return out
+
+    return merge(load_json(CONFIG_DIR / "default_settings.json"), load_json(settings_path(app)))
+
+
+def prepare_run(app, service, kernel, session_id: str) -> None:
+    """실행 직전에 설정(단계 사이 대기·그림 일치도)과 캡처 폴더를 실행기에 알린다."""
+    settings = effective_settings(app)
+
+    def number(section: str, key: str, low: float, high: float, default: float) -> float:
+        try:
+            return min(high, max(low, float((settings.get(section) or {}).get(key))))
+        except (TypeError, ValueError):
+            return default
+
+    service.set_step_delay(int(number("execution", "step_delay_ms", 0, 60_000, 500)))
+    folder = session_captures_dir(service, session_id)
+    confidence = number("execution", "image_confidence", 0.6, 0.99, 0.9)
+    kernel.execute_block(
+        f"_ohdo_captures_dir = {str(folder or '')!r}\n_ohdo_image_confidence = {confidence!r}",
+        step_id=-1, timeout=15, silent=True,
+    )
+
+
 def to_dict(obj):
     """dataclass(또는 이미 dict) 를 JSON 직렬화 가능한 dict 로 변환."""
     if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
@@ -139,7 +170,8 @@ class DuplicateSessionRequest(BaseModel):
 class MoveStepRequest(BaseModel):
     """step 이동 (handoff §47 백로그 #5 — move_step 위임)."""
 
-    direction: str  # "up" | "down"
+    direction: str = ""  # "up" | "down"
+    to: Optional[int] = None  # 이 단계 번호의 자리로 (끌어다 놓기)
 
 
 class InsertStepRequest(BaseModel):

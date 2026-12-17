@@ -4,12 +4,14 @@
 // /capture/region 으로 grab·저장 → 저장 경로를 pending images 에 추가. 다음 AI 생성 요청에
 // images 로 전달돼 core generate_step(images=[...]) 이 step.captures + 멀티모달 프롬프트로 사용.
 import { create } from "zustand";
-import { captureRegion } from "@/api/client";
+import { captureRegion, deleteCapture } from "@/api/client";
 import { toast } from "@/store/toastStore";
 import i18n from "@/i18n";
 
 export interface PendingImage {
+  sessionId: string;
   path: string; // 저장된 PNG 절대경로 (generate images 로 전달)
+  warning?: string | null; // 화면에서 하나로 찾을 수 없는 그림이면 그 이유
   width: number;
   height: number;
 }
@@ -34,15 +36,23 @@ export const useCaptureStore = create<CaptureState>((set, get) => ({
       if (!rect) return; // 사용자 취소 — 조용히 종료
       const result = await captureRegion(sessionId, rect);
       set((st) => ({
-        images: [...st.images, { path: result.path, width: result.width, height: result.height }],
+        images: [
+          ...st.images,
+          { sessionId, path: result.path, width: result.width, height: result.height, warning: result.warning },
+        ],
       }));
-      toast.success(i18n.t("capture.saved", { w: result.width, h: result.height }));
+      if (!result.warning) toast.success(i18n.t("capture.saved"));
     } catch (e) {
       toast.error(i18n.t("capture.failed", { message: (e as Error).message }));
     } finally {
       set({ capturing: false });
     }
   },
-  removeImage: (path) => set((st) => ({ images: st.images.filter((im) => im.path !== path) })),
+  // 첨부를 취소하면 파일도 지운다 — 화면이 찍힌 그림이 쌓이지 않게
+  removeImage: (path) => {
+    const im = get().images.find((x) => x.path === path);
+    set((st) => ({ images: st.images.filter((x) => x.path !== path) }));
+    if (im) void deleteCapture(im.sessionId, path).catch(() => {});
+  },
   clear: () => set({ images: [] }),
 }));

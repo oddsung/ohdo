@@ -2707,10 +2707,12 @@ if __name__ == "__main__":
 
             self.step("세션 + 스텝 + capture 파일 준비")
             session = manager.create_session(title="export 테스트", project_type="desktop")
-            manager.add_step(session, Step(generated_code="print('step 1')"))
             cap_dir = data_dir / "sessions" / session.session_id / "captures"
             cap_dir.mkdir(parents=True, exist_ok=True)
             (cap_dir / "screen_001.png").write_bytes(b"fake-png")
+            manager.add_step(
+                session, Step(generated_code="print('step 1')", captures=[str(cap_dir / "screen_001.png")])
+            )
 
             self.step("export_workflow 호출")
             out_dir = Path(tmpdir) / "exported"
@@ -14551,6 +14553,13 @@ if __name__ == "__main__":
         selenium_parts: list = []
         PromptBuilder(config)._append_selenium_guide(selenium_parts)
         selenium_guide = "\n".join(selenium_parts)
+        # 그림 함수는 그림을 첨부한 요청에서만 안내한다 (프롬프트를 늘리지 않으려고)
+        attached = PromptBuilder(config).build_step_prompt(
+            __import__("types").SimpleNamespace(steps=[], title="", project_type="desktop"), "이 그림 클릭", capture_names=["a.png"]
+        )
+        for name in ("find_image", "click_image", "type_at_image", "wait_image"):
+            self.assert_true(f"{name}(" in attached, f"그림 안내: {name}")
+        selenium_guide += attached
         for name in PUBLIC_HELPERS:
             self.assert_true(
                 f"{name}(" in ctx or f"{name}(" in selenium_guide, f"가이드에 {name} 안내"
@@ -16097,6 +16106,13 @@ if __name__ == "__main__":
             driver.get("data:text/html;charset=utf-8," + urllib.parse.quote(page))
             got = [x["name"] for x in ns["page_items"](driver, priced=False, timeout=2)]
             self.assert_equal(got, titles, "짧은 제목도 순서대로, 메뉴는 제외")
+            card = "".join(
+                f"<li><a href='#{i}'><span><strong>{n}번째 보도자료 제목</strong> <span>요약 글이 길게 이어집니다</span>"
+                "<span>2026.12.17</span> <span>외교부</span></span></a></li>" for i, n in enumerate("가나다")
+            )
+            driver.get("data:text/html;charset=utf-8," + urllib.parse.quote(f"<meta charset=utf-8><ul>{card}</ul>"))
+            got = [x["name"] for x in ns["page_items"](driver, priced=False, timeout=2)]
+            self.assert_equal(got, [f"{n}번째 보도자료 제목" for n in "가나다"], "링크가 요약까지 감싸도 제목만")
         finally:
             driver.quit()
 
@@ -16175,6 +16191,140 @@ if __name__ == "__main__":
         self.assert_true("부처 칸이 이상해요" in text and "guess(line)" in text, "적은 글과 이전 코드")
         self.assert_true("명실상부" not in text and "김하나" not in text, "저장된 값·출력은 보내지 않음")
         self.assert_true("사용자가 말한" not in wrong_result_context(step, ""), "안 적어도 됨")
+
+    def test_309_find_image_on_screen(self):
+        """[이미지로 클릭] 원래 크기·배율 변화에서 찾고, 여러 곳이거나 구별할 수 없으면 짐작하지 않는다."""
+        import cv2
+        import numpy as np
+
+        from core.automation_shim import AUTOMATION_HELPERS_SRC
+
+        ns: dict = {"_ohdo_captures_dir": ""}
+        exec(AUTOMATION_HELPERS_SRC, ns)  # noqa: S102
+        rng = np.random.default_rng(7)
+        button = np.full((40, 90, 3), 230, np.uint8)
+        cv2.putText(button, "Save 7", (8, 27), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (20, 60, 180), 2)
+        screen = cv2.GaussianBlur(rng.integers(90, 170, (500, 800, 3), dtype=np.uint8), (0, 0), 3)
+
+        def put(pic, *spots):
+            s = screen.copy()
+            for x, y in spots:
+                s[y : y + pic.shape[0], x : x + pic.shape[1]] = pic
+            return s
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "한글 폴더"
+            folder.mkdir()
+            (folder / "b.png").write_bytes(cv2.imencode(".png", button)[1].tobytes())
+            ns["_ohdo_captures_dir"] = str(folder)
+            ns["_ohdo_dpi_aware"] = ns["_ohdo_u32"] = lambda *a: None
+            ns["_ohdo_windows"] = lambda: []
+            ns["_ohdo_root_at"] = lambda x, y: 0
+            ns["_ohdo_screen_locked"] = lambda *a: False
+
+            def find(shot, **kw):
+                ns["_ohdo_grab_screen"] = lambda: (shot, -100, 20)  # 왼쪽에 다른 모니터가 있는 화면
+                return ns["find_image"]("b.png", timeout=0, **kw)
+
+            self.assert_equal(find(put(button, (300, 200)))[:2], (-100 + 345, 20 + 220), "가운데 좌표(한글 경로·여러 모니터)")
+            big = cv2.resize(button, None, fx=1.25, fy=1.25, interpolation=cv2.INTER_CUBIC)
+            x, y, _, _ = find(put(big, (300, 200)))
+            self.assert_true(abs(x - 256) <= 2 and abs(y - 245) <= 2, f"배율 125%: {x, y}")
+            plain = np.full_like(screen, 228)
+            plain[:, ::97] = 229  # 거의 단색인 배경
+            for shot, want in ((screen, "찾지 못했습니다"), (plain, "찾지 못했습니다"), (put(button, (50, 50), (400, 300)), "2곳")):
+                msg = self._error_of(lambda s=shot: find(s))
+                self.assert_true(want in msg, f"{want}: {msg}")
+            ns["_ohdo_root_at"] = lambda x, y: 1 if x < 0 else 0
+            ns["_ohdo_is_own_window"] = lambda h: h == 1
+            got = find(put(button, (20, 50), (400, 300)))
+            self.assert_equal(got[:2], (345, 340), "ohdo 창에 보이는 미리보기는 제외")
+            (folder / "b.png").write_bytes(cv2.imencode(".png", np.full((30, 30, 3), 200, np.uint8))[1].tobytes())
+            self.assert_true("한 가지 색" in self._error_of(lambda: find(screen)), "무늬 없는 그림")
+            self.assert_true("파일이 없습니다" in self._error_of(lambda: ns["find_image"]("x.png")), "없는 파일")
+
+    def test_310_export_is_runnable_elsewhere(self):
+        """[내보내기] 쓰는 그림만 들어가고, 설명·비밀값·패키지가 맞고, 가져오면 그림이 이어진다."""
+        from core.session_manager import SessionManager, Step
+
+        with tempfile.TemporaryDirectory() as tmp:
+            m = SessionManager(Path(tmp) / "data")
+            s = m.create_session("출근 체크 100% & 보고 🚀")
+            caps = m.get_captures_dir(s.session_id)
+            for n in ("a.png", "b.png", "안쓰는.png"):
+                (caps / n).write_bytes(b"x")
+            m.add_step(s, Step(user_request="그림 클릭", step_code="click_image('a.png')", captures=[str(caps / "a.png")]))
+            m.add_step(s, Step(user_request="비밀번호 입력", step_code="type_at_image('b.png', get_secret('사내 비번'))"))
+            out = m.export_as_project(s, Path(tmp) / "내보낸 것")
+            self.assert_equal(sorted(p.name for p in (out / "captures").iterdir()), ["a.png", "b.png"], "쓰는 그림만")
+            main = (out / "main.py").read_text(encoding="utf-8")
+            compile(main, "main.py", "exec")
+            self.assert_true("def click_image(" in main and "def get_secret(" in main, "필요한 함수가 들어 있음")
+            self.assert_true("Step 1: 그림 클릭" in main, "단계 이름")
+            readme = (out / "README.md").read_text(encoding="utf-8")
+            for want in ("1. 그림 클릭", "2. 비밀번호 입력", "사내 비번", "captures"):
+                self.assert_true(want in readme, f"설명 파일: {want}")
+            req = (out / "requirements.txt").read_text(encoding="utf-8").split()
+            self.assert_true({"opencv-python", "mss", "numpy", "pyautogui", "uiautomation"} <= set(req), f"패키지: {req}")
+            bat = (out / "run.bat").read_bytes()
+            self.assert_true(bat.startswith(b"@echo off\r\nchcp 65001"), "코드 페이지를 먼저 바꿈")
+            self.assert_true("[완료]".encode() in bat and b"%" not in bat.split(b"title ")[1].split(b"\r")[0], "글자·제목")
+            back = m.import_session_folder(out)
+            got = Path(back.steps[0]["captures"][0])
+            self.assert_true(got.is_file() and back.session_id in str(got), f"가져온 그림 경로: {got}")
+
+    def test_311_copy_trash_and_captures(self):
+        """[세션·단계 관리] 복사는 결과를 빼고, 지운 세션은 되살리고, 쓰는 그림은 지우지 않는다."""
+        from core.session_manager import SessionManager, Step
+
+        with tempfile.TemporaryDirectory() as tmp:
+            m = SessionManager(Path(tmp) / "data")
+            s = m.create_session("t")
+            cap = m.get_captures_dir(s.session_id) / "a.png"
+            cap.write_bytes(b"x")
+            m.add_step(s, Step(user_request="가", step_code="click_image('a.png')", captures=[str(cap)], status="completed",
+                               execution_result={"success": True}))
+            m.add_step(s, Step(user_request="나", step_code="y = 2"))
+            self.assert_equal(m.copy_step(s, 1), 2, "바로 아래")
+            s = m.load_session(s.session_id)
+            self.assert_equal([x["user_request"] for x in s.steps], ["가", "가", "나"], "순서")
+            self.assert_equal([x["step_id"] for x in s.steps], [1, 2, 3], "번호")
+            self.assert_true(s.steps[1]["status"] == "pending" and s.steps[1]["execution_result"] is None, "결과 제외")
+            m.delete_step(s, 1)
+            self.assert_equal(m.remove_unused_captures(m.load_session(s.session_id), [str(cap)]), [], "복사본이 쓰는 그림")
+            m.delete_step(s, 1)
+            self.assert_equal(m.remove_unused_captures(m.load_session(s.session_id), [str(cap)]), ["a.png"], "아무도 안 씀")
+            m.trash_session(s.session_id)
+            self.assert_equal(m.list_sessions(), [], "목록에서 사라짐")
+            self.assert_equal(m.purge_trash(), 0, "30일 전에는 남김")
+            self.assert_equal(m.restore_session(s.session_id).title, "t", "되살림")
+            m.trash_session(s.session_id)
+            os.utime(m.trash_dir / s.session_id, (1, 1))
+            self.assert_equal(m.purge_trash(), 1, "오래되면 지움")
+
+    def test_312_settings_reach_execution(self):
+        """[설정] 단계 사이 대기·그림 일치도·내보내기 옵션이 실제로 적용된다 (전에는 화면에만 있었다)."""
+        import types
+
+        from api_server.deps import prepare_run
+        from core.app_service import AppService
+        from core.storage.local_json import LocalJsonRepository
+
+        with tempfile.TemporaryDirectory() as tmp:
+            app = types.SimpleNamespace(state=types.SimpleNamespace(config_dir=Path(tmp)))
+            service = AppService(session_repo=LocalJsonRepository(data_dir=Path(tmp) / "d"), ai_manager=None)
+            sess = service.create_session(title="t")
+            ran: list = []
+            kernel = types.SimpleNamespace(execute_block=lambda code, **k: ran.append(code))
+            (Path(tmp) / "settings.json").write_text(
+                json.dumps({"execution": {"step_delay_ms": 1200, "image_confidence": 5}}), encoding="utf-8"
+            )
+            prepare_run(app, service, kernel, sess.session_id)
+            self.assert_equal(service._get_or_create_engine().step_delay_ms, 1200, "단계 사이 대기")
+            ns: dict = {}
+            exec(ran[0], ns)  # noqa: S102
+            self.assert_equal(ns["_ohdo_image_confidence"], 0.99, "범위를 벗어난 값은 맞춤")
+            self.assert_true(ns["_ohdo_captures_dir"].endswith("captures"), "캡처 폴더")
 
 
 if __name__ == "__main__":

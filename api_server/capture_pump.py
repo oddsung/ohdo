@@ -62,3 +62,20 @@ def capture_region(
         }
     except Exception as exc:  # noqa: BLE001 — grab/save 실패는 사용자에게 전달
         return {"success": False, "error": f"영역 캡처 실패: {exc}"}
+
+
+def check_capture(path: str) -> "str | None":
+    """방금 캡처한 그림을 화면에서 하나로 찾을 수 있는지 — 나중에 실행할 때가 아니라 지금 알린다."""
+    from core.automation_shim import AUTOMATION_HELPERS_SRC
+
+    ns: dict = {"get_secret": None}
+    try:
+        exec(AUTOMATION_HELPERS_SRC, ns)  # noqa: S102 — 실행할 때와 같은 방법으로 찾는다
+        ns["find_image"](path, timeout=0)
+    except RuntimeError as exc:
+        text = str(exc)
+        if "한 가지 색" in text or "똑같은 그림" in text:
+            return text
+    except Exception:
+        pass  # 확인은 보조 기능 — 실패해도 캡처는 쓴다
+    return None

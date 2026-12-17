@@ -236,6 +236,7 @@ export interface CaptureResult {
   path: string;
   width: number;
   height: number;
+  warning?: string | null; // 화면에서 하나로 찾을 수 없는 그림이면 그 이유
 }
 
 /** 드래그한 영역(물리 픽셀)을 grab → 세션 captures 에 PNG 저장. 저장 경로 반환. */
@@ -380,11 +381,57 @@ export function regenerateStep(
   sessionId: string,
   stepId: number,
   wrongResult?: string,
+  userRequest?: string, // 고친 요청 문장 (없으면 원래 요청 그대로)
 ): Promise<GenerateResult> {
   return apiFetch<GenerateResult>(`/sessions/${sessionId}/steps/${stepId}/regenerate`, {
     method: "POST",
-    body: JSON.stringify(wrongResult === undefined ? {} : { wrong_result: wrongResult }),
+    body: JSON.stringify({
+      ...(wrongResult === undefined ? {} : { wrong_result: wrongResult }),
+      ...(userRequest === undefined ? {} : { user_request: userRequest }),
+    }),
   });
+}
+
+/** 단계를 to 번 자리로 옮기기 (끌어다 놓기). */
+export function moveStepTo(sessionId: string, stepId: number, to: number): Promise<unknown> {
+  return apiFetch(`/sessions/${sessionId}/steps/${stepId}/move`, {
+    method: "POST",
+    body: JSON.stringify({ to }),
+  });
+}
+
+export function copyStep(sessionId: string, stepId: number): Promise<{ new_step_id: number }> {
+  return apiFetch(`/sessions/${sessionId}/steps/${stepId}/copy`, { method: "POST" });
+}
+
+export function restoreSession(sessionId: string): Promise<{ session: SessionDetail }> {
+  return apiFetch(`/sessions/${sessionId}/restore`, { method: "POST" });
+}
+
+export type ImageAction = "click" | "double_click" | "right_click" | "type" | "wait";
+
+/** 캡처한 그림을 화면에서 찾아 하는 동작 → 단계 추가 (AI 호출 없음). */
+export function addImageStep(
+  sessionId: string,
+  action: ImageAction,
+  image: string,
+  text = "",
+): Promise<GenerateResult> {
+  return apiFetch<GenerateResult>(`/sessions/${sessionId}/steps/image-action`, {
+    method: "POST",
+    body: JSON.stringify({ action, image, text }),
+  });
+}
+
+/** 첨부를 취소한 캡처 파일 지우기 (단계가 쓰는 그림은 서버가 남긴다). */
+export function deleteCapture(sessionId: string, path: string): Promise<unknown> {
+  const name = path.split(/[\\/]/).pop() ?? "";
+  return apiFetch(`/sessions/${sessionId}/captures/${encodeURIComponent(name)}`, { method: "DELETE" });
+}
+
+/** 저장하기 전의 설정으로 AI 연결 확인. */
+export function testAi(settings: AppSettings): Promise<{ success: boolean; error: string; kind: string; seconds: number }> {
+  return apiFetch("/settings/test-ai", { method: "POST", body: JSON.stringify({ settings }) });
 }
 
 export function confirmSaved(sessionId: string, stepId: number): Promise<{ success: boolean }> {

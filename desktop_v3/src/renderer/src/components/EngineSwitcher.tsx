@@ -18,7 +18,7 @@ export function EngineSwitcher() {
       qc.invalidateQueries({ queryKey: ["aiEngines"] });
       qc.invalidateQueries({ queryKey: ["settings"] }); // 설정 다이얼로그와 일관
       const e = data?.engines.find((x) => x.name === name);
-      toast.success(t("engine.switched", { name: e?.display_name ?? name }));
+      toast.success(t("engine.switched", { name: t(`settings.engine.${name}`, e?.display_name ?? name) }));
     },
     onError: (e: Error) => toast.error(t("engine.switchFailed", { message: e.message })),
   });
@@ -38,7 +38,7 @@ export function EngineSwitcher() {
       >
         {engines.map((e) => (
           <option key={e.name} value={e.name}>
-            {e.display_name}
+            {t(`settings.engine.${e.name}`, e.display_name)}
             {e.available ? "" : ` (${t("engine.unavailable")})`}
           </option>
         ))}

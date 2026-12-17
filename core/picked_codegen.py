@@ -11,6 +11,7 @@ import re
 from typing import Optional
 
 BROWSER_EXES = frozenset({"chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "whale.exe"})
+IMAGE_ACTIONS = ("click", "double_click", "right_click", "type", "wait")
 ACTIONS = ("click", "double_click", "right_click", "type", "drag")
 _SECRET_RE = re.compile(r"\{\{\s*secret:\s*([^}]+?)\s*\}\}")
 
@@ -140,6 +141,27 @@ def action_code(
         "type": f"type_picked(win, element, {_text_expr(text)})",
     }.get(action)
     return f"{find}\n{do}" if do else None
+
+
+def image_code(action: str, name: str, text: str = "") -> str:
+    """캡처한 그림(파일 이름)에 동작 하나를 하는 스텝 코드."""
+    return {
+        "click": f"click_image({name!r})",
+        "double_click": f"click_image({name!r}, double=True)",
+        "right_click": f"click_image({name!r}, button='right')",
+        "type": f"type_at_image({name!r}, {_text_expr(text)})",
+        "wait": f"wait_image({name!r}, timeout=30)",
+    }[action]
+
+
+def image_request(action: str, text: str = "") -> str:
+    return {
+        "click": "캡처한 그림을 찾아 클릭",
+        "double_click": "캡처한 그림을 찾아 더블클릭",
+        "right_click": "캡처한 그림을 찾아 오른쪽 클릭",
+        "type": f"캡처한 그림의 자리에 '{text}' 입력",
+        "wait": "캡처한 그림이 나타날 때까지 기다리기",
+    }[action]
 
 
 def action_request(action: str, meta: dict, target: Optional[dict] = None, text: str = "") -> str:

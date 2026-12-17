@@ -100,6 +100,7 @@ export async function generateStream(
   pending: PendingElement | null,
   handlers: GenerateStreamHandlers,
   images?: string[] | null, // 첨부 이미지 경로 (handoff §60 #13)
+  signal?: AbortSignal, // '그만' — 서버의 AI 호출도 멈춘다
 ): Promise<void> {
   const info = await window.ohdo.getApiInfo();
   if (!info) throw new Error(i18n.t("bridge.disconnected"));
@@ -108,6 +109,13 @@ export async function generateStream(
   const params = new URLSearchParams({ token: info.token, session_id: sessionId });
   const ws = new WebSocket(`${wsBase}/ws/generate?${params.toString()}`);
   let settled = false;
+  signal?.addEventListener("abort", () => {
+    if (settled) return;
+    settled = true;
+    if (ws.readyState === WebSocket.OPEN) ws.send("cancel");
+    ws.close();
+    handlers.onError(i18n.t("chat.stopped"));
+  });
 
   ws.onopen = () => {
     ws.send(

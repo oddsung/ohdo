@@ -174,6 +174,22 @@ async def ws_generate(ws: WebSocket) -> None:
 
     run_task = asyncio.create_task(_run())
 
+    # 사용자가 '그만' 을 누르거나 창을 닫으면 멈춘다 — 늦게 온 답으로 단계가 추가되지 않는다
+    async def _listen_cancel() -> None:
+        try:
+            while "cancel" not in await ws.receive_text():
+                pass
+        except (WebSocketDisconnect, RuntimeError):
+            pass
+        if not run_task.done():
+            run_task.cancel()
+            try:
+                await asyncio.to_thread(service.ai_manager.cancel)
+            except Exception:
+                logger.debug("AI 취소 실패(무시)", exc_info=True)
+
+    cancel_task = asyncio.create_task(_listen_cancel())
+
     try:
         while True:
             msg = await queue.get()
@@ -183,6 +199,7 @@ async def ws_generate(ws: WebSocket) -> None:
     except WebSocketDisconnect:
         pass
     finally:
+        cancel_task.cancel()
         run_task.cancel()
         try:
             await ws.close()

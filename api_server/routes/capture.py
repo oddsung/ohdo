@@ -65,4 +65,6 @@ def capture_region_route(
     result = capture_region(captures_dir, body.left, body.top, body.width, body.height)
     if not result.get("success"):
         raise HTTPException(status_code=500, detail=result.get("error", "캡처 실패"))
-    return result
+    from api_server.capture_pump import check_capture
+
+    return {**result, "warning": check_capture(result["path"])}

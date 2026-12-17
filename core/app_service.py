@@ -833,6 +833,10 @@ class AppService:
             )
         return report
 
+    def set_step_delay(self, ms: int) -> None:
+        """설정의 '단계 사이 대기' 를 실행에 적용한다."""
+        self._get_or_create_engine().step_delay_ms = ms
+
     def stop_blocks(self) -> None:
         """진행 중인 ``run_blocks`` 실행을 중지 (should_stop 플래그)."""
         if self._engine is not None:
@@ -975,6 +979,10 @@ class AppService:
         from .file_outline import file_outline
 
         extra = {}
+        if images:  # 그림은 보내지 않고 파일 이름만 알린다 — AI 가 click_image 로 쓸 수 있게
+            import re as _re
+
+            extra["capture_names"] = [_re.split(r"[\\/]", str(p))[-1] for p in images]
         try:  # 느린 드라이브 때문에 생성이 멈추지 않게 한다
             outline = await asyncio.wait_for(asyncio.to_thread(file_outline, user_request), 5)
             if outline:

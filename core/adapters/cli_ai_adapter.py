@@ -63,7 +63,7 @@ CLI_AI_PRESETS: dict[str, dict] = {
         #   agy 의 stdin 은 cmd pipe (non-TTY) → 정상 prompt 읽음, stdout 은
         #   cmd 의 TTY (PTY) → 우리가 PTY 로 캡처.
         # - 모델 지정 flag 없음 (CLI default).
-        "display_name": "Agy CLI (구 Gemini / Antigravity)",
+        "display_name": "Agy CLI (Antigravity)",
         "command": "agy",
         "model_arg": None,
         "model": "",

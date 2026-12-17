@@ -121,6 +121,7 @@ export function SecretAutocomplete({ value, onChange, onSubmit, disabled, placeh
           if (!["ArrowUp", "ArrowDown", "Enter", "Escape"].includes(e.key)) reevaluate();
         }}
         onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing) return; // 한글 조합 중의 Enter 는 글자 확정이다
           if (open && labels.length > 0) {
             if (e.key === "ArrowDown") {
               e.preventDefault();

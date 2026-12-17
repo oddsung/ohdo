@@ -1,283 +1,221 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// 설정 다이얼로그 (handoff §47 #20) — AI 엔진/모델/키 등 config/settings.json 편집.
-// 브리지 GET/PUT /settings 사용. core 무관 (v2 와 동일 파일 공유 → 설정이 양쪽에 반영).
-import { useEffect, useState } from "react";
+// 설정 — 실제로 동작에 영향을 주는 항목만 보여 준다 (옛 화면의 쓰이지 않는 항목은 파일에 그대로 남는다).
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { ChevronDown, Loader2, X } from "lucide-react";
-import { fetchSettings, saveSettings, type AppSettings } from "@/api/client";
+import { CheckCircle2, ChevronDown, Eye, EyeOff, Loader2, X, XCircle } from "lucide-react";
+import { fetchSettings, saveSettings, testAi, type AppSettings } from "@/api/client";
+import { setLang } from "@/i18n";
 import { toast } from "@/store/toastStore";
+import { useThemeStore } from "@/store/themeStore";
 import { Button } from "@/components/ui/button";
 
 type Dict = Record<string, unknown>;
 
-/** api_key 류는 password 로 마스킹. */
-function isSecretKey(key: string): boolean {
-  return /key|secret|token|password/i.test(key);
-}
+const INPUT =
+  "w-full rounded border border-black/20 bg-discord-bg px-2 py-1.5 text-sm text-discord-text placeholder:text-discord-muted outline-none focus:border-primary";
 
-/** 단일 설정 값 입력 — 타입(bool/number/string)에 따라 컨트롤 분기.
- * `label` 은 사람이 읽는 라벨(i18n), `k` 는 원본 config 키(id/마스킹 판정/tooltip 용). */
-function Field({
-  k,
-  label,
-  value,
-  onChange,
-}: {
-  k: string;
-  label?: string;
-  value: unknown;
-  onChange: (v: unknown) => void;
-}) {
-  const id = `set-${k}`;
-  const text = label ?? k;
-  if (typeof value === "boolean") {
-    return (
-      <label htmlFor={id} className="flex items-center gap-2 py-1 text-sm text-zinc-300">
-        <input
-          id={id}
-          type="checkbox"
-          checked={value}
-          onChange={(e) => onChange(e.target.checked)}
-          className="accent-indigo-500"
-        />
-        <span className="text-xs" title={k}>
-          {text}
-        </span>
-      </label>
-    );
-  }
-  const isNum = typeof value === "number";
+/** 주소를 외울 필요가 없게 — 고르면 주소를 채운다. */
+const SERVICES = [
+  { id: "openai", name: "OpenAI", url: "https://api.openai.com/v1" },
+  { id: "deepseek", name: "DeepSeek", url: "https://api.deepseek.com/v1" },
+  { id: "gemini", name: "Google Gemini", url: "https://generativelanguage.googleapis.com/v1beta/openai" },
+  { id: "openrouter", name: "OpenRouter", url: "https://openrouter.ai/api/v1" },
+  { id: "ollama", name: "Ollama", url: "http://localhost:11434/v1" },
+];
+
+function Row({ label, hint, children, id }: { label: string; hint?: string; id?: string; children: React.ReactNode }) {
   return (
-    <div className="py-1">
-      <label htmlFor={id} className="block text-xs text-zinc-400 mb-0.5" title={k}>
-        {text}
+    <div className="py-1.5">
+      <label htmlFor={id} className="mb-1 block text-sm text-discord-text">
+        {label}
       </label>
-      <input
-        id={id}
-        type={isSecretKey(k) ? "password" : isNum ? "number" : "text"}
-        value={value == null ? "" : String(value)}
-        onChange={(e) =>
-          onChange(isNum && e.target.value !== "" ? Number(e.target.value) : e.target.value)
-        }
-        className="w-full rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-sm text-zinc-100 focus:border-indigo-500 focus:outline-none"
-      />
+      {children}
+      {hint && <p className="mt-1 text-xs text-discord-muted">{hint}</p>}
     </div>
   );
 }
 
-/** 문자열 배열 필드 — 쉼표로 편집 (예: recognition.preferred_methods). 비-문자열 배열은 읽기전용. */
-function ArrayField({
-  k,
-  label,
-  value,
-  onChange,
-}: {
-  k: string;
-  label?: string;
-  value: unknown[];
-  onChange: (v: unknown) => void;
-}) {
-  const id = `set-${k}`;
-  const text = label ?? k;
-  const allStrings = value.every((x) => typeof x === "string");
-  if (!allStrings) {
-    return (
-      <div className="py-1">
-        <label className="mb-0.5 block text-xs text-zinc-400" title={k}>
-          {text}
-        </label>
-        <div className="font-mono text-[11px] text-zinc-500">{JSON.stringify(value)}</div>
-      </div>
-    );
-  }
+interface ToggleProps {
+  id: string;
+  label: string;
+  hint?: string;
+  checked: boolean;
+  onChange: (v: boolean) => void;
+}
+
+function Toggle({ label, hint, checked, onChange, id }: ToggleProps) {
   return (
-    <div className="py-1">
-      <label htmlFor={id} className="mb-0.5 block text-xs text-zinc-400" title={k}>
-        {text}
-      </label>
+    <label htmlFor={id} className="flex cursor-pointer items-start gap-2 py-1.5">
       <input
         id={id}
-        type="text"
-        value={(value as string[]).join(", ")}
-        onChange={(e) =>
-          onChange(
-            e.target.value
-              .split(",")
-              .map((s) => s.trim())
-              .filter(Boolean),
-          )
-        }
-        className="w-full rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-sm text-zinc-100 focus:border-indigo-500 focus:outline-none"
+        type="checkbox"
+        checked={checked}
+        onChange={(e) => onChange(e.target.checked)}
+        className="mt-0.5 h-4 w-4 accent-indigo-500"
       />
-    </div>
+      <span>
+        <span className="block text-sm text-discord-text">{label}</span>
+        {hint && <span className="block text-xs text-discord-muted">{hint}</span>}
+      </span>
+    </label>
   );
 }
 
-/** 섹션(dict) 내부 필드들을 타입별로 렌더 — path 기반 onChange 로 중첩 갱신. */
-function GenericFields({
-  obj,
-  path,
-  labelFor,
-  onChange,
-}: {
-  obj: Dict;
-  path: string[];
-  labelFor: (k: string) => string;
-  onChange: (p: string[], v: unknown) => void;
-}) {
+interface NumberProps {
+  id: string;
+  value: number;
+  min: number;
+  max: number;
+  step?: number;
+  onChange: (v: number) => void;
+}
+
+/** 숫자 칸 — 지우는 중에도 값이 튀지 않고, 벗어날 때 범위에 맞춘다. */
+function NumberInput({ id, value, min, max, step = 1, onChange }: NumberProps) {
+  const [text, setText] = useState(String(value));
+  useEffect(() => setText(String(value)), [value]);
   return (
-    <>
-      {Object.entries(obj).map(([k, v]) => {
-        const p = [...path, k];
-        if (Array.isArray(v)) {
-          return (
-            <ArrayField key={k} k={k} label={labelFor(k)} value={v} onChange={(nv) => onChange(p, nv)} />
-          );
-        }
-        if (v && typeof v === "object") {
-          return (
-            <div key={k} className="mt-1">
-              <div className="text-[11px] uppercase tracking-wide text-zinc-500" title={k}>
-                {labelFor(k)}
-              </div>
-              <div className="border-l border-zinc-800 pl-2">
-                <GenericFields obj={v as Dict} path={p} labelFor={labelFor} onChange={onChange} />
-              </div>
-            </div>
-          );
-        }
-        return (
-          <Field key={k} k={k} label={labelFor(k)} value={v} onChange={(nv) => onChange(p, nv)} />
-        );
-      })}
-    </>
+    <input
+      id={id}
+      type="number"
+      min={min}
+      max={max}
+      step={step}
+      value={text}
+      onChange={(e) => {
+        setText(e.target.value);
+        const n = Number(e.target.value);
+        if (e.target.value !== "" && n >= min && n <= max) onChange(n);
+      }}
+      onBlur={() => {
+        const n = text === "" || Number.isNaN(Number(text)) ? value : Math.min(max, Math.max(min, Number(text)));
+        setText(String(n));
+        onChange(n);
+      }}
+      className={`${INPUT} w-32`}
+    />
   );
 }
 
-/** 접이식 설정 섹션 (기본 접힘). title=라벨(i18n), rawKey=원본 섹션 키(tooltip). */
-function ConfigSection({
-  title,
-  rawKey,
-  children,
-}: {
-  title: string;
-  rawKey?: string;
-  children: React.ReactNode;
-}) {
-  const [open, setOpen] = useState(false);
+function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <section>
-      <button
-        type="button"
-        onClick={() => setOpen((o) => !o)}
-        title={rawKey}
-        className="flex w-full items-center justify-between py-1 text-left"
-      >
-        <h3 className="text-xs font-semibold uppercase tracking-wide text-zinc-500">{title}</h3>
-        <ChevronDown
-          className={`h-3.5 w-3.5 text-zinc-500 transition-transform ${open ? "rotate-180" : ""}`}
-        />
-      </button>
-      {open && (
-        <div className="rounded-lg border border-zinc-800 bg-zinc-900/40 px-3 py-2">{children}</div>
-      )}
+      <h3 className="mb-1 text-sm font-semibold text-discord-text">{title}</h3>
+      <div className="rounded-lg border border-black/10 bg-discord-card/50 px-3 py-1.5">{children}</div>
     </section>
   );
 }
 
 export function SettingsDialog({ onClose }: { onClose: () => void }) {
-  const { t } = useTranslation();
-  // config 키 → 사람이 읽는 라벨 (settingsKeys.*). 미등록 키는 원본 키로 폴백.
-  const labelFor = (k: string) => t(`settingsKeys.${k}`, { defaultValue: k });
+  const { t, i18n } = useTranslation();
   const qc = useQueryClient();
-  const { data, isLoading, isError, error } = useQuery({
-    queryKey: ["settings"],
-    queryFn: fetchSettings,
-  });
+  const { theme, toggle: toggleTheme } = useThemeStore();
+  const { data, isLoading, isError, error } = useQuery({ queryKey: ["settings"], queryFn: fetchSettings });
   const [draft, setDraft] = useState<AppSettings | null>(null);
+  const [showKey, setShowKey] = useState(false);
+  const [more, setMore] = useState(false);
+  const origin = useRef("");
 
   useEffect(() => {
-    if (data?.settings) setDraft(structuredClone(data.settings));
+    if (!data?.settings) return;
+    origin.current = JSON.stringify(data.settings);
+    setDraft(structuredClone(data.settings));
   }, [data]);
+
+  const dirty = !!draft && JSON.stringify(draft) !== origin.current;
+  const close = () => {
+    if (dirty && !window.confirm(t("settings.discard"))) return;
+    onClose();
+  };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") close();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
 
   const saveMut = useMutation({
     mutationFn: (s: AppSettings) => saveSettings(s),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["settings"] });
+      qc.invalidateQueries({ queryKey: ["aiEngines"] });
       toast.success(t("settings.saved"));
       onClose();
     },
     onError: (e: Error) => toast.error(t("settings.saveFailed", { message: e.message })),
   });
+  const testMut = useMutation({ mutationFn: (s: AppSettings) => testAi(s) });
 
-  const ai = (draft?.ai as Dict | undefined) ?? undefined;
-  const engines = (ai?.available_engines as Record<string, Dict> | undefined) ?? {};
-  const engineKeys = Object.keys(engines);
-  const selected = (ai?.selected as string | undefined) ?? engineKeys[0] ?? "";
-  const engineCfg = engines[selected] ?? {};
-
-  const setSelected = (name: string) =>
-    setDraft((d) => {
-      if (!d) return d;
-      const next = structuredClone(d) as Dict;
-      (next.ai as Dict) = { ...(next.ai as Dict), selected: name };
-      return next as AppSettings;
-    });
-
-  const setEngineField = (key: string, v: unknown) =>
-    setDraft((d) => {
-      if (!d) return d;
-      const next = structuredClone(d) as Dict;
-      const nai = next.ai as Dict;
-      const nengines = nai.available_engines as Record<string, Dict>;
-      nengines[selected] = { ...nengines[selected], [key]: v };
-      return next as AppSettings;
-    });
-
-  // 일반 섹션(ai 외)의 path 기반 갱신 — 중첩 dict 도 안전하게 set.
-  const setByPath = (path: string[], v: unknown) =>
+  const get = (path: string[]): unknown =>
+    path.reduce<unknown>((cur, k) => (cur && typeof cur === "object" ? (cur as Dict)[k] : undefined), draft);
+  const set = (path: string[], v: unknown) => {
+    if (path[0] === "ai") testMut.reset(); // 바꾼 설정에는 전의 확인 결과가 맞지 않는다
     setDraft((d) => {
       if (!d) return d;
       const next = structuredClone(d) as Dict;
       let cur = next;
-      for (let i = 0; i < path.length - 1; i++) cur = cur[path[i]] as Dict;
+      for (const k of path.slice(0, -1)) cur = (cur[k] ??= {}) as Dict;
       cur[path[path.length - 1]] = v;
       return next as AppSettings;
     });
+  };
+  const str = (path: string[]) => String(get(path) ?? "");
+  const num = (path: string[], fallback: number) => {
+    const v = get(path);
+    const n = Number(v);
+    return v != null && v !== "" && Number.isFinite(n) ? n : fallback;
+  };
 
-  // ai 를 제외한 모든 top-level dict 섹션 (image/recognition/execution/ui/...).
-  const otherSections = draft
-    ? Object.entries(draft).filter(
-        ([k, v]) => k !== "ai" && v != null && typeof v === "object" && !Array.isArray(v),
-      )
-    : [];
+  const engines = (get(["ai", "available_engines"]) as Record<string, Dict> | undefined) ?? {};
+  const selected = str(["ai", "selected"]) || Object.keys(engines)[0] || "";
+  const eng = (k: string) => ["ai", "available_engines", selected, k];
+  const url = str(eng("base_url"));
+  const service = SERVICES.find((s) => url.replace(/\/+$/, "") === s.url)?.id ?? "custom";
+  const percent = Math.round(num(["execution", "image_confidence"], 0.9) * 100);
+  const exportDir = str(["output_project", "default_output_dir"]);
+
+  const reset = () => {
+    const d = data?.defaults as Dict | undefined;
+    if (!d || !window.confirm(t("settings.resetConfirm"))) return;
+    const keys: Record<string, string[]> = {
+      execution: ["step_delay_ms", "image_confidence"],
+      visual_feedback: ["enabled"],
+      output_project: ["default_output_dir", "auto_readme", "include_run_script"],
+    };
+    for (const [section, names] of Object.entries(keys))
+      for (const k of names) set([section, k], (d[section] as Dict)?.[k]);
+  };
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 animate-in fade-in duration-150"
-      onClick={onClose}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 duration-150 animate-in fade-in"
+      onClick={close}
     >
       <div
-        className="w-[min(560px,92vw)] max-h-[85vh] overflow-hidden rounded-xl border border-zinc-700 bg-zinc-950 shadow-2xl flex flex-col"
+        role="dialog"
+        aria-modal="true"
+        aria-label={t("settings.title")}
+        className="flex max-h-[85vh] w-[min(600px,92vw)] flex-col overflow-hidden rounded-xl border border-black/20 bg-discord-bg shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between border-b border-zinc-800 px-4 py-3">
-          <h2 className="text-sm font-semibold text-zinc-100">{t("settings.title")}</h2>
+        <div className="flex items-center justify-between border-b border-black/10 px-4 py-3">
+          <h2 className="font-semibold text-discord-text">{t("settings.title")}</h2>
           <button
             type="button"
-            onClick={onClose}
+            onClick={close}
             title={t("common.close")}
-            className="p-1 rounded hover:bg-zinc-800 text-zinc-400"
+            className="rounded p-1 text-discord-muted hover:bg-discord-card"
           >
-            <X className="w-4 h-4" />
+            <X className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto px-4 py-3 space-y-4">
+        <div className="flex-1 space-y-4 overflow-y-auto px-4 py-3">
           {isLoading && (
-            <div className="flex items-center gap-2 text-sm text-zinc-400">
-              <Loader2 className="w-4 h-4 animate-spin" /> {t("settings.loading")}
+            <div className="flex items-center gap-2 text-sm text-discord-muted">
+              <Loader2 className="h-4 w-4 animate-spin" /> {t("settings.loading")}
             </div>
           )}
           {isError && (
@@ -287,77 +225,319 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           )}
           {draft && (
             <>
-              <section>
-                <h3 className="text-xs font-semibold uppercase tracking-wide text-zinc-500 mb-1.5">
-                  {t("settings.aiEngine")}
-                </h3>
-                {engineKeys.length > 0 ? (
-                  <select
-                    value={selected}
-                    onChange={(e) => setSelected(e.target.value)}
-                    className="w-full rounded border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-sm text-zinc-100 focus:border-indigo-500 focus:outline-none"
-                  >
-                    {engineKeys.map((k) => (
-                      <option key={k} value={k}>
-                        {labelFor(k)}
-                      </option>
-                    ))}
-                  </select>
-                ) : (
-                  <p className="text-xs text-zinc-500">{t("settings.noEngines")}</p>
-                )}
-              </section>
-
-              {Object.keys(engineCfg).length > 0 && (
-                <section>
-                  <h3 className="text-xs font-semibold uppercase tracking-wide text-zinc-500 mb-1">
-                    {t("settings.engineConfig", { engine: labelFor(selected) })}
-                  </h3>
-                  <div className="rounded-lg border border-zinc-800 bg-zinc-900/40 px-3 py-2">
-                    {Object.entries(engineCfg).map(([k, v]) => (
-                      <Field
-                        key={k}
-                        k={k}
-                        label={labelFor(k)}
-                        value={v}
-                        onChange={(nv) => setEngineField(k, nv)}
-                      />
-                    ))}
-                  </div>
-                  <p className="mt-1 text-[11px] text-zinc-500">{t("settings.secretHint")}</p>
-                </section>
-              )}
-
-              {otherSections.length > 0 && (
-                <div className="space-y-1">
-                  <h3 className="text-xs font-semibold uppercase tracking-wide text-zinc-500">
-                    {t("settings.advanced")}
-                  </h3>
-                  {otherSections.map(([k, v]) => (
-                    <ConfigSection key={k} title={labelFor(k)} rawKey={k}>
-                      <GenericFields
-                        obj={v as Dict}
-                        path={[k]}
-                        labelFor={labelFor}
-                        onChange={setByPath}
-                      />
-                    </ConfigSection>
+              <Section title={t("settings.ai")}>
+                <div className="grid gap-2 py-1.5 sm:grid-cols-2" role="radiogroup" aria-label={t("settings.ai")}>
+                  {Object.keys(engines).map((k) => (
+                    <button
+                      key={k}
+                      type="button"
+                      role="radio"
+                      aria-checked={k === selected}
+                      data-testid={`engine-${k}`}
+                      onClick={() => set(["ai", "selected"], k)}
+                      className={`rounded-lg border px-3 py-2 text-left ${
+                        k === selected ? "border-primary bg-primary/10" : "border-black/10 hover:bg-discord-card"
+                      }`}
+                    >
+                      <span className="block text-sm font-medium text-discord-text">
+                        {t(`settings.engine.${k}`, k)}
+                      </span>
+                      <span className="block text-xs text-discord-muted">{t(`settings.engineHint.${k}`, "")}</span>
+                    </button>
                   ))}
                 </div>
-              )}
+
+                {selected === "openai_compat" && (
+                  <>
+                    <Row label={t("settings.service")} id="set-service">
+                      <select
+                        id="set-service"
+                        value={service}
+                        onChange={(e) => {
+                          const s = SERVICES.find((x) => x.id === e.target.value);
+                          set(eng("base_url"), s?.url ?? "");
+                        }}
+                        className={INPUT}
+                      >
+                        {SERVICES.map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.name}
+                          </option>
+                        ))}
+                        <option value="custom">{t("settings.serviceCustom")}</option>
+                      </select>
+                    </Row>
+                    {service === "custom" && (
+                      <Row label={t("settings.baseUrl")} id="set-base_url">
+                        <input
+                          id="set-base_url"
+                          value={url}
+                          onChange={(e) => set(eng("base_url"), e.target.value.trim())}
+                          placeholder="https://…/v1"
+                          className={INPUT}
+                        />
+                      </Row>
+                    )}
+                    <Row label={t("settings.apiKey")} hint={t("settings.apiKeyHint")} id="set-api_key">
+                      <div className="flex gap-1.5">
+                        <input
+                          id="set-api_key"
+                          type={showKey ? "text" : "password"}
+                          autoComplete="off"
+                          spellCheck={false}
+                          value={str(eng("api_key"))}
+                          onChange={(e) => set(eng("api_key"), e.target.value.trim())}
+                          className={INPUT}
+                        />
+                        <Button
+                          size="icon"
+                          variant="ghost"
+                          className="h-8 w-8 shrink-0"
+                          title={t(showKey ? "settings.hideKey" : "settings.showKey")}
+                          onClick={() => setShowKey(!showKey)}
+                        >
+                          {showKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                        </Button>
+                      </div>
+                    </Row>
+                  </>
+                )}
+                {selected === "cli_ai" && (
+                  <Row label={t("settings.command")} hint={t("settings.commandHint")} id="set-command">
+                    <input
+                      id="set-command"
+                      value={str(eng("command"))}
+                      onChange={(e) => set(eng("command"), e.target.value.trim())}
+                      className={INPUT}
+                    />
+                  </Row>
+                )}
+                <Row
+                  label={t("settings.model")}
+                  hint={selected === "cli_ai" ? t("settings.modelHint") : undefined}
+                  id="set-model"
+                >
+                  <input
+                    id="set-model"
+                    value={str(eng("model"))}
+                    onChange={(e) => set(eng("model"), e.target.value.trim())}
+                    className={INPUT}
+                  />
+                </Row>
+
+                <button
+                  type="button"
+                  onClick={() => setMore(!more)}
+                  aria-expanded={more}
+                  className="flex items-center gap-1 py-1.5 text-xs text-discord-muted hover:text-discord-text"
+                >
+                  <ChevronDown className={`h-3.5 w-3.5 transition-transform ${more ? "rotate-180" : ""}`} />{" "}
+                  {t("settings.more")}
+                </button>
+                {more && (
+                  <div className="grid grid-cols-2 gap-x-4">
+                    <Row label={t("settings.timeout")} id="set-timeout_seconds">
+                      <NumberInput
+                        id="set-timeout_seconds"
+                        value={num(eng("timeout_seconds"), 180)}
+                        min={10}
+                        max={1800}
+                        onChange={(v) => set(eng("timeout_seconds"), v)}
+                      />
+                    </Row>
+                    <Row label={t("settings.retries")} id="set-max_retries">
+                      <NumberInput
+                        id="set-max_retries"
+                        value={num(eng("max_retries"), 3)}
+                        min={0}
+                        max={10}
+                        onChange={(v) => set(eng("max_retries"), v)}
+                      />
+                    </Row>
+                    {selected === "openai_compat" && (
+                      <>
+                        <Row label={t("settings.maxTokens")} id="set-max_tokens">
+                          <NumberInput
+                            id="set-max_tokens"
+                            value={num(eng("max_tokens"), 4096)}
+                            min={256}
+                            max={200000}
+                            step={256}
+                            onChange={(v) => set(eng("max_tokens"), v)}
+                          />
+                        </Row>
+                        <Row label={t("settings.temperature")} id="set-temperature">
+                          <NumberInput
+                            id="set-temperature"
+                            value={num(eng("temperature"), 0.3)}
+                            min={0}
+                            max={2}
+                            step={0.1}
+                            onChange={(v) => set(eng("temperature"), v)}
+                          />
+                        </Row>
+                      </>
+                    )}
+                  </div>
+                )}
+
+                <div className="flex items-start gap-2 py-1.5">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    className="h-8 shrink-0"
+                    disabled={testMut.isPending}
+                    onClick={() => testMut.mutate(draft)}
+                    data-testid="test-ai"
+                  >
+                    {testMut.isPending && <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />}
+                    {t("settings.test")}
+                  </Button>
+                  {(testMut.data || testMut.error) && (
+                    <p
+                      className="flex min-w-0 items-start gap-1 pt-1.5 text-xs text-discord-text"
+                      data-testid="test-ai-result"
+                    >
+                      {testMut.data?.success ? (
+                        <>
+                          <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-discord-green" />
+                          {t("settings.testOk", { seconds: testMut.data.seconds })}
+                        </>
+                      ) : (
+                        <>
+                          <XCircle className="h-3.5 w-3.5 shrink-0 text-red-400" />
+                          <span className="min-w-0 break-words" title={testMut.data?.error}>
+                            {t("settings.testFailed", {
+                              message: testMut.data?.kind
+                                ? t(`settings.testKind.${testMut.data.kind}`)
+                                : testMut.data?.error || (testMut.error as Error | null)?.message || "",
+                            })}
+                          </span>
+                        </>
+                      )}
+                    </p>
+                  )}
+                </div>
+              </Section>
+
+              <Section title={t("settings.run")}>
+                <Row label={t("settings.delay")} hint={t("settings.delayHint")} id="set-delay">
+                  <NumberInput
+                    id="set-delay"
+                    value={num(["execution", "step_delay_ms"], 500) / 1000}
+                    min={0}
+                    max={60}
+                    step={0.5}
+                    onChange={(v) => set(["execution", "step_delay_ms"], Math.round(v * 1000))}
+                  />
+                </Row>
+                <Row label={t("settings.image", { percent })} hint={t("settings.imageHint")} id="set-image">
+                  <input
+                    id="set-image"
+                    type="range"
+                    min={60}
+                    max={99}
+                    value={percent}
+                    onChange={(e) => set(["execution", "image_confidence"], Number(e.target.value) / 100)}
+                    className="w-full accent-indigo-500"
+                  />
+                </Row>
+                <Toggle
+                  id="set-fx"
+                  label={t("settings.fx")}
+                  hint={t("settings.fxHint")}
+                  checked={get(["visual_feedback", "enabled"]) !== false}
+                  onChange={(v) => set(["visual_feedback", "enabled"], v)}
+                />
+              </Section>
+
+              <Section title={t("settings.export")}>
+                <Row label={t("settings.exportDir")} hint={t("settings.exportDirHint")} id="set-dir">
+                  <div className="flex gap-1.5">
+                    <input id="set-dir" readOnly value={exportDir} placeholder={t("settings.exportAsk")} className={INPUT} />
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      className="h-8 shrink-0"
+                      onClick={async () => {
+                        const dir = await window.ohdo.pickDirectory();
+                        if (dir) set(["output_project", "default_output_dir"], dir);
+                      }}
+                    >
+                      {t("settings.choose")}
+                    </Button>
+                    {exportDir && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="h-8 shrink-0"
+                        onClick={() => set(["output_project", "default_output_dir"], "")}
+                      >
+                        {t("settings.clear")}
+                      </Button>
+                    )}
+                  </div>
+                </Row>
+                <Toggle
+                  id="set-readme"
+                  label={t("settings.readme")}
+                  checked={get(["output_project", "auto_readme"]) !== false}
+                  onChange={(v) => set(["output_project", "auto_readme"], v)}
+                />
+                <Toggle
+                  id="set-bat"
+                  label={t("settings.bat")}
+                  hint={t("settings.batHint")}
+                  checked={get(["output_project", "include_run_script"]) !== false}
+                  onChange={(v) => set(["output_project", "include_run_script"], v)}
+                />
+              </Section>
+
+              <Section title={t("settings.screen")}>
+                <div className="grid grid-cols-2 gap-x-4">
+                  <Row label={t("settings.language")} id="set-lang">
+                    <select
+                      id="set-lang"
+                      value={i18n.language.startsWith("ko") ? "ko" : "en"}
+                      onChange={(e) => setLang(e.target.value as "ko" | "en")}
+                      className={INPUT}
+                    >
+                      <option value="ko">한국어</option>
+                      <option value="en">English</option>
+                    </select>
+                  </Row>
+                  <Row label={t("settings.theme")} id="set-theme">
+                    <select
+                      id="set-theme"
+                      value={theme}
+                      onChange={(e) => e.target.value !== theme && toggleTheme()}
+                      className={INPUT}
+                    >
+                      <option value="dark">{t("settings.dark")}</option>
+                      <option value="light">{t("settings.light")}</option>
+                    </select>
+                  </Row>
+                </div>
+                <p className="pb-1.5 text-xs text-discord-muted">{t("settings.screenHint")}</p>
+              </Section>
             </>
           )}
         </div>
 
-        <div className="flex items-center justify-end gap-2 border-t border-zinc-800 px-4 py-3">
-          <Button variant="ghost" onClick={onClose}>
+        <div className="flex items-center gap-2 border-t border-black/10 px-4 py-3">
+          <Button variant="ghost" size="sm" onClick={reset} disabled={!draft}>
+            {t("settings.reset")}
+          </Button>
+          <span className="flex-1" />
+          <Button variant="ghost" onClick={close}>
             {t("common.cancel")}
           </Button>
           <Button
             onClick={() => draft && saveMut.mutate(draft)}
-            disabled={!draft || saveMut.isPending}
+            disabled={!dirty || saveMut.isPending}
+            data-testid="settings-save"
           >
-            {saveMut.isPending && <Loader2 className="w-3.5 h-3.5 animate-spin mr-1" />}
+            {saveMut.isPending && <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />}
             {t("common.save")}
           </Button>
         </div>
