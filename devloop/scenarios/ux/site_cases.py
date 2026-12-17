@@ -283,7 +283,7 @@ def check_python():
     return _result(bad, "소식 5·검색 5·표 2개·설명 일치")
 
 
-PY, DOCS = "Welcome to Python.org", "Python documentation|Python 문서|Documentation"
+PY, DOCS = "Welcome to Python.org", r"^Python [\d.]+ documentation"
 SCENARIOS = {
     "site_python": {
         "steps": [
