@@ -48,6 +48,7 @@
     "vite": "^6.0.0"
   },
   "build": {
+    "beforePack": "build/check-bridge.cjs",
     "appId": "ai.ohdo.desktop",
     "productName": "ohdo",
     "directories": {

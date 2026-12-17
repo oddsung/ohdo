@@ -84,7 +84,6 @@ datas += collect_data_files("uiautomation")
 datas += [
     (os.path.join(PROJECT_ROOT, "config", "default_settings.json"), "config"),
     (os.path.join(PROJECT_ROOT, "config", "prompts.json"), "config"),
-    (os.path.join(PROJECT_ROOT, "core", "locale"), "core/locale"),
 ]
 
 a = Analysis(
