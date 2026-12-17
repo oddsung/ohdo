@@ -16060,6 +16060,18 @@ if __name__ == "__main__":
         finally:
             openpyxl.Workbook.save = original
 
+    def test_305_kernel_uses_standard_secrets_module(self):
+        """[실측 2026-12-17] core/secrets.py 가 표준 secrets 를 가려 생성 코드가 pandas 를 못 불러왔다."""
+        from core.execution_kernel import ExecutionKernel
+
+        kernel = ExecutionKernel()
+        kernel.start()
+        try:
+            r = kernel.execute_block("import secrets; print(hasattr(secrets, 'randbits'))", timeout=30)
+            self.assert_true(r.success and "True" in r.output, f"표준 모듈: {r.output} {r.error}")
+        finally:
+            kernel.stop()
+
 
 if __name__ == "__main__":
     from tests.test_runner import TestRunner
