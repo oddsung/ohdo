@@ -10,6 +10,33 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 
+def _is_import_only(code: str) -> bool:
+    """import 문만 있는 코드인가 (빈 코드/문법 오류는 False)."""
+    import ast
+
+    try:
+        body = ast.parse(code).body
+    except SyntaxError:
+        return False
+    return bool(body) and all(isinstance(n, (ast.Import, ast.ImportFrom)) for n in body)
+
+
+def _merge_trailing_import_block(blocks: list[str]) -> str:
+    """여러 코드 블록 중 실행할 코드를 고른다 — 기본은 마지막 블록.
+
+    AI 가 본 코드 뒤에 "import 를 추가하세요" 라며 import 만 든 블록을 덧붙이면, 마지막 블록만
+    쓰는 규칙이 본 코드를 통째로 버렸다(실측 2026-12-16). 그 import 를 본 코드 앞에 합친다.
+    """
+    if not _is_import_only(blocks[-1]):
+        return blocks[-1]
+    main = next((b for b in reversed(blocks[:-1]) if b and not _is_import_only(b)), None)
+    if main is None:
+        return blocks[-1]
+    have = {line.strip() for line in main.splitlines()}
+    extra = [line for line in blocks[-1].splitlines() if line.strip() and line.strip() not in have]
+    return "\n".join([*extra, main])
+
+
 @dataclass
 class AIResponse:
     """AI 엔진의 응답 데이터 구조"""
@@ -20,6 +47,7 @@ class AIResponse:
     packages: list[str] = field(default_factory=list)  # 필요 패키지 목록
     raw_response: str = ""  # 원본 응답
     tokens_used: int = 0  # 사용 토큰 수
+    cached_tokens: int = 0  # 그중 캐시 할인을 받은 입력 토큰 (서비스가 알려줄 때만)
     response_time_ms: int = 0  # 응답 시간 (밀리초)
     success: bool = False  # 성공 여부
     error: Optional[str] = None  # 에러 메시지
@@ -136,7 +164,7 @@ class BaseAIAdapter(ABC):
         # 1차: ```python 또는 ```py 블록 (정상 닫힘)
         code_blocks = re.findall(r"```(?:python|py)\s*\n?(.*?)\s*```", response_text, re.DOTALL)
         if code_blocks:
-            return code_blocks[-1].strip()
+            return _merge_trailing_import_block([b.strip() for b in code_blocks])
 
         # 1.5차: 응답이 잘려서 닫는 ``` 가 없는 partial response 처리.
         # ```python\n... 시작 후 끝까지 — partial 코드라도 추출해 사용자가 식별 가능.
@@ -300,8 +328,8 @@ class BaseAIAdapter(ABC):
         def _fix_at_spaces(m: re.Match) -> str:
             quote = m.group(1)  # ' or "
             content = m.group(2)
-            # \w 공백 @ → \w@
-            content = re.sub(r"(\w) (@\w)", r"\1\2", content)
+            # \w 공백 @ → \w@  (XPath 의 'or @title' / 'and @id' 는 공백이 문법이라 제외)
+            content = re.sub(r"(\w)(?<!\bor)(?<!\band) (@\w)", r"\1\2", content)
             # \w@ 공백 \w → \w@\w
             content = re.sub(r"(\w@) (\w)", r"\1\2", content)
             return quote + content + quote

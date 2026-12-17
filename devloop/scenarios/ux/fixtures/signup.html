@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><title>회원 가입 테스트</title></head>
+<body style="font-family: sans-serif; padding: 24px">
+  <h1>회원 가입</h1>
+  <form id="f" onsubmit="return done(event)">
+    <p><label for="name">이름</label> <input id="name" name="name"></p>
+    <p><label for="email">이메일</label> <input id="email" name="email" type="email"></p>
+    <p><label for="dept">부서</label>
+      <select id="dept" name="dept">
+        <option value="">선택하세요</option><option>개발팀</option><option>영업팀</option><option>인사팀</option>
+      </select></p>
+    <p><label><input id="agree" type="checkbox"> 약관에 동의합니다</label></p>
+    <p><button id="submit" type="submit">가입</button></p>
+  </form>
+  <p id="result" style="font-size: 20px"></p>
+  <script>
+    function done(e) {
+      e.preventDefault();
+      var n = document.getElementById("name").value.trim();
+      var m = document.getElementById("email").value.trim();
+      var d = document.getElementById("dept").value;
+      var r = document.getElementById("result");
+      if (!document.getElementById("agree").checked) { r.textContent = "약관에 동의해야 합니다"; return false; }
+      if (!n || !m || !d) { r.textContent = "모든 항목을 입력하세요"; return false; }
+      r.textContent = "가입 완료: " + n + " / " + m + " / " + d;
+      return false;
+    }
+  </script>
+</body></html>

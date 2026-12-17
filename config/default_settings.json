@@ -45,7 +45,8 @@
     "screenshot_on_error": true,
     "sandbox_mode": true,
     "auto_regenerate_on_warning": false,
-    "auto_run_on_step_create": false
+    "auto_run_on_step_create": false,
+    "image_confidence": 0.9
   },
   "visual_feedback": {
     "enabled": true

@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><title>지점 검색 테스트</title></head>
+<body style="font-family: sans-serif; padding: 24px">
+  <h1>지점 검색</h1>
+  <input id="q" placeholder="지역 이름"> <button id="search">검색</button>
+  <p id="count"></p>
+  <ul id="results"></ul>
+  <script>
+    var all = ["서울 강남점", "서울 종로점", "부산 해운대점", "서울 마포점", "대구 동성로점", "부산 서면점"];
+    document.getElementById("search").addEventListener("click", function () {
+      var q = document.getElementById("q").value.trim();
+      var hit = all.filter(function (x) { return q && x.indexOf(q) >= 0; });
+      var ul = document.getElementById("results"); ul.innerHTML = "";
+      hit.forEach(function (x) { var li = document.createElement("li"); li.textContent = x; ul.appendChild(li); });
+      document.getElementById("count").textContent = "검색 결과: " + hit.length + "건";
+    });
+  </script>
+</body></html>

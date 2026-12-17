@@ -452,3 +452,23 @@ def validate_step_code(
         )
 
     return result
+
+
+_REQUEST_FILE = re.compile(r"[A-Za-z]:[\\/][^\n\"<>|*?]*?([^\\/\n\"<>|*?{}]+)\.([A-Za-z0-9]{2,5})(?![A-Za-z0-9])")
+_WRITES = re.compile(
+    r"\.save\(|\.to_(?:excel|csv|json)\(|\.write(?:_text|_bytes|lines|row|rows)?\(|append_rows\(|save_as_to_path\("
+)
+
+
+def unused_request_files(user_request: str, code: str, prev_codes: list[str]) -> list[str]:
+    """요청에 전체 경로로 적힌 파일 중, 파일을 쓰는 코드인데도 어디에도 나오지 않는 이름.
+
+    실측(2026-12-17, 실제 서점 사이트): AI 가 앞 스텝의 out_path 를 그대로 써서 새 목록을 앞 스텝의 파일에
+    덮어쓰고 '완료' 로 끝났다. 앞 스텝에 이미 나온 파일이면 변수로 받을 수 있으므로 문제 삼지 않는다.
+    """
+    if not _WRITES.search(code):
+        return []
+    seen = "\n".join([code, *prev_codes])
+    return [
+        f"{stem}.{ext}" for stem, ext in _REQUEST_FILE.findall(user_request) if stem.strip() not in seen
+    ]

@@ -36,7 +36,7 @@ export function UpdateNotice() {
       <div className="mt-2 flex justify-end gap-2">
         <button
           onClick={() => setDismissed(true)}
-          className="rounded px-2 py-1 text-xs text-discord-muted hover:text-white"
+          className="rounded px-2 py-1 text-xs text-discord-muted hover:text-discord-text"
         >
           {t("updater.later")}
         </button>

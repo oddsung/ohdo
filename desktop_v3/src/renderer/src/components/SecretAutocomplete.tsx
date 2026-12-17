@@ -84,7 +84,7 @@ export function SecretAutocomplete({ value, onChange, onSubmit, disabled, placeh
       {open && labels.length > 0 && (
         <ul
           id={listId}
-          className="absolute bottom-full left-0 z-20 mb-1 max-h-44 w-full overflow-y-auto rounded-md border border-zinc-700 bg-zinc-950 py-1 shadow-xl"
+          className="absolute bottom-full left-0 z-20 mb-1 max-h-44 w-full overflow-y-auto rounded-md border border-black/10 bg-discord-bg py-1 shadow-xl"
         >
           {labels.map((l, i) => (
             <li key={l}>
@@ -96,12 +96,12 @@ export function SecretAutocomplete({ value, onChange, onSubmit, disabled, placeh
                 }}
                 onMouseEnter={() => setActive(i)}
                 className={`flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm ${
-                  i === active ? "bg-indigo-600/30 text-zinc-100" : "text-zinc-300 hover:bg-zinc-800/60"
+                  i === active ? "bg-indigo-600/30 text-discord-text" : "text-discord-text hover:bg-discord-card"
                 }`}
               >
-                <KeyRound className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
+                <KeyRound className="h-3.5 w-3.5 shrink-0 text-discord-muted" />
                 <span className="flex-1 truncate">{l}</span>
-                <code className="text-[11px] text-zinc-600">{`{{secret:${l}}}`}</code>
+                <code className="text-[11px] text-discord-muted">{`{{secret:${l}}}`}</code>
               </button>
             </li>
           ))}
@@ -121,6 +121,7 @@ export function SecretAutocomplete({ value, onChange, onSubmit, disabled, placeh
           if (!["ArrowUp", "ArrowDown", "Enter", "Escape"].includes(e.key)) reevaluate();
         }}
         onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing) return; // 한글 조합 중의 Enter 는 글자 확정이다
           if (open && labels.length > 0) {
             if (e.key === "ArrowDown") {
               e.preventDefault();

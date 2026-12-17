@@ -8,12 +8,17 @@
 
 import json
 import logging
+import os
+import re
 import shutil
+import time
 import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
+
+from .package_names import PIP_NAMES
 
 logger = logging.getLogger(__name__)
 
@@ -164,6 +169,18 @@ class SessionSummary:
 # ──────────────────────────────────────────────
 
 
+def _retry_locked(fn, timeout: float = 3.0):
+    """Windows 에서 다른 스레드가 파일을 열고 있는 짧은 순간(PermissionError)만 다시 시도한다."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            return fn()
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.01)
+
+
 class SessionManager:
     """
     세션 JSON 파일 CRUD 관리자.
@@ -220,6 +237,9 @@ class SessionManager:
 
     def save_session(self, session: Session):
         """세션을 JSON 파일로 저장합니다."""
+        # 실행 결과(status)만 바꾸고 저장하는 경로가 있어, 목록의 '완료/전체' 가 0/N 으로
+        # 남았다(실측 2026-12-16) — 저장 시점에 항상 다시 센다.
+        self._update_step_metadata(session)
         session.updated_at = datetime.now().isoformat()
 
         session_dir = self.sessions_dir / session.session_id
@@ -228,8 +248,15 @@ class SessionManager:
         session_file = session_dir / "session.json"
         data = asdict(session)
 
-        with open(session_file, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
+        # 다 쓴 뒤 한 번에 바꾼다 — 쓰는 도중에 다른 요청이 읽으면 잘린 JSON 을 읽어 오류가 났다
+        # (실측 2026-12-17: 저장과 겹친 읽기 63회 중 38회 실패). 저장 중 종료돼도 원본이 남는다.
+        tmp = session_dir / f"session.{uuid.uuid4().hex}.tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, indent=2)
+            _retry_locked(lambda: os.replace(tmp, session_file))
+        finally:
+            tmp.unlink(missing_ok=True)
 
         logger.debug(f"세션 저장: {session.session_id}")
 
@@ -240,8 +267,7 @@ class SessionManager:
         if not session_file.exists():
             raise FileNotFoundError(f"세션을 찾을 수 없습니다: {session_id}")
 
-        with open(session_file, "r", encoding="utf-8") as f:
-            data = json.load(f)
+        data = json.loads(_retry_locked(lambda: session_file.read_text(encoding="utf-8")))
 
         session = Session(**{k: v for k, v in data.items() if k in Session.__dataclass_fields__})
 
@@ -314,6 +340,83 @@ class SessionManager:
             shutil.rmtree(session_dir, ignore_errors=True)
         except Exception:
             pass
+
+    # ── 휴지통 — 지운 세션은 30일 동안 되살릴 수 있다 ──
+
+    @property
+    def trash_dir(self) -> Path:
+        return self.sessions_dir.parent / "trash"
+
+    def trash_session(self, session_id: str) -> None:
+        """세션 폴더를 휴지통으로 옮긴다 (되돌리기용)."""
+        src = self.sessions_dir / session_id
+        if not src.exists():
+            raise FileNotFoundError(f"세션을 찾을 수 없습니다: {session_id}")
+        self.trash_dir.mkdir(parents=True, exist_ok=True)
+        dst = self.trash_dir / session_id
+        if dst.exists():
+            shutil.rmtree(dst, ignore_errors=True)
+        _retry_locked(lambda: os.replace(src, dst))
+        os.utime(dst)  # 지운 시각 — purge_trash 가 본다
+
+    def restore_session(self, session_id: str) -> Session:
+        src, dst = self.trash_dir / session_id, self.sessions_dir / session_id
+        if not src.exists():
+            raise FileNotFoundError(f"휴지통에 없습니다: {session_id}")
+        if dst.exists():
+            raise ValueError("같은 세션이 이미 있습니다.")
+        _retry_locked(lambda: os.replace(src, dst))
+        return self.load_session(session_id)
+
+    def purge_trash(self, days: int = 30) -> int:
+        """휴지통에서 days 일이 지난 세션을 완전히 지운다."""
+        if not self.trash_dir.exists():
+            return 0
+        limit, removed = datetime.now().timestamp() - days * 86400, 0
+        for folder in self.trash_dir.iterdir():
+            if folder.is_dir() and folder.stat().st_mtime < limit:
+                shutil.rmtree(folder, ignore_errors=True)
+                removed += 1
+        return removed
+
+    # ── 캡처 그림 ──
+
+    @staticmethod
+    def used_captures(session: Session) -> set[str]:
+        """단계의 첨부나 코드에서 쓰는 캡처 파일 이름."""
+        used: set[str] = set()
+        for step in session.steps:
+            s = step if isinstance(step, dict) else asdict(step)
+            used |= {re.split(r"[\\/]", str(c))[-1] for c in s.get("captures") or []}
+            used |= set(re.findall(r"[\w.\-]+\.(?:png|jpe?g|bmp)", s.get("step_code") or "", re.I))
+        return used
+
+    def remove_unused_captures(self, session: Session, names) -> list[str]:
+        """names 중 어느 단계도 쓰지 않는 캡처 파일을 지운다."""
+        used, removed = self.used_captures(session), []
+        for name in names:
+            name = re.split(r"[\\/]", str(name))[-1]
+            path = self.sessions_dir / session.session_id / "captures" / name
+            if name and name not in used and path.is_file():
+                try:
+                    path.unlink()
+                    removed.append(name)
+                except OSError:
+                    pass
+        return removed
+
+    def copy_step(self, session: Session, step_id: int) -> int:
+        """단계를 바로 아래에 복사한다. 실행 결과는 빼고, 캡처 그림은 같은 파일을 함께 쓴다."""
+        for i, s in enumerate(session.steps):
+            data = s if isinstance(s, dict) else asdict(s)
+            if data.get("step_id") == step_id:
+                new = json.loads(json.dumps(data, ensure_ascii=False))
+                new.update(status="pending", execution_result=None, created_at=datetime.now().isoformat())
+                session.steps.insert(i + 1, new)
+                self._renumber_steps(session)
+                self.save_session(session)
+                return i + 2
+        raise FileNotFoundError(f"단계를 찾을 수 없습니다: {step_id}")
 
     def add_step(self, session: Session, step: Step):
         """세션에 새로운 스텝을 추가하고 저장합니다."""
@@ -508,6 +611,16 @@ class SessionManager:
         scripts_dir.mkdir(parents=True, exist_ok=True)
         return scripts_dir
 
+    @staticmethod
+    def _step_title(step: dict) -> str:
+        """단계의 요청 문장 (옛 세션은 conversation 에 있다)."""
+        if step.get("user_request"):
+            return " ".join(step["user_request"].split())
+        for msg in step.get("conversation") or []:
+            if isinstance(msg, dict) and msg.get("role") == "user":
+                return " ".join((msg.get("content") or "").split())
+        return ""
+
     def export_workflow(self, session: Session) -> str:
         """
         세션의 모든 스텝 코드를 하나의 독립 실행 가능한 Python 파일로 결합합니다.
@@ -516,6 +629,7 @@ class SessionManager:
             결합된 Python 코드 문자열
         """
         from core.import_manager import assemble_script, extract_imports, merge_imports
+        from core.workflow_engine import with_runtime_helpers
 
         header = (
             "#!/usr/bin/env python3\n"
@@ -547,21 +661,14 @@ class SessionManager:
                 else:
                     continue
 
-            # conversation에서 사용자 요청(task_name) 추출
-            task_name = ""
-            for msg in step.get("conversation", []):
-                if isinstance(msg, dict) and msg.get("role") == "user":
-                    task_name = msg.get("content", "")
-                    break
-            if not task_name:
-                task_name = f"작업 {step.get('step_id', '?')}"
+            task_name = self._step_title(step) or f"작업 {step.get('step_id', '?')}"
 
             step_entries.append((step.get("step_id", 0), task_name, body))
 
         merged_imports = merge_imports(all_imports)
         script_body = assemble_script(merged_imports, step_entries)
 
-        return header + "\n" + script_body
+        return header + "\n" + with_runtime_helpers(script_body)
 
     def export_as_project(
         self,
@@ -623,7 +730,7 @@ class SessionManager:
         # ── 4. run.bat 실행 스크립트 생성 ──
         if settings.get("include_run_script", True):
             bat_content = self._generate_run_script(session.title)
-            (output_dir / "run.bat").write_text(bat_content, encoding="cp949")
+            (output_dir / "run.bat").write_bytes(bat_content.replace("\n", "\r\n").encode("utf-8"))
             logger.info("run.bat 생성 완료")
 
         # ── 5. session.json + captures/ + scripts/ — import_session_folder 재가져오기용 ──
@@ -632,14 +739,27 @@ class SessionManager:
         src_dir = self.sessions_dir / session.session_id
         src_session_json = src_dir / "session.json"
         if src_session_json.exists():
-            shutil.copy2(src_session_json, output_dir / "session.json")
+            # 저장값 미리보기는 이 PC 의 사용자에게 보여 주려는 것 — 남에게 줄 폴더에는 넣지 않는다
+            from .saved_preview import without_preview
+
+            data = json.loads(src_session_json.read_text(encoding="utf-8"))
+            (output_dir / "session.json").write_text(
+                json.dumps(without_preview(data), ensure_ascii=False, indent=2), encoding="utf-8"
+            )
             for sub in ("captures", "scripts"):
                 src_sub = src_dir / sub
                 if src_sub.exists() and src_sub.is_dir():
                     dst_sub = output_dir / sub
                     if dst_sub.exists():
                         shutil.rmtree(dst_sub, ignore_errors=True)
-                    shutil.copytree(src_sub, dst_sub)
+                    if sub == "captures":  # 쓰지 않는 캡처(다른 화면이 찍혔을 수 있다)는 내보내지 않는다
+                        names = [n for n in self.used_captures(session) if (src_sub / n).is_file()]
+                        if names:
+                            dst_sub.mkdir(parents=True)
+                        for n in names:
+                            shutil.copy2(src_sub / n, dst_sub / n)
+                    else:
+                        shutil.copytree(src_sub, dst_sub)
             logger.info("session.json + captures/scripts 포함 (import 재가져오기 가능)")
 
         logger.info(f"프로젝트 내보내기 완료: {output_dir}")
@@ -709,8 +829,15 @@ class SessionManager:
                     shutil.rmtree(dst_sub, ignore_errors=True)
                 shutil.copytree(src_sub, dst_sub)
 
+        # 다른 PC 에서 내보낸 폴더면 그림 경로의 앞부분도 다르다 — 이 PC 의 경로로 맞춘다
+        session = self.load_session(new_id)
+        for s in session.steps:
+            if isinstance(s, dict) and s.get("captures"):
+                names = [re.split(r"[\\/]", str(c))[-1] for c in s["captures"]]
+                s["captures"] = [str(new_dir / "captures" / n) for n in names]
+        self.save_session(session)
         logger.info(f"세션 임포트: {old_id} → {new_id}")
-        return self.load_session(new_id)
+        return session
 
     def _collect_all_packages(self, session: Session) -> list[str]:
         """세션의 모든 스텝에서 사용된 외부 패키지를 수집합니다."""
@@ -737,29 +864,22 @@ class SessionManager:
                 if pkg:
                     all_imports.append(f"import {pkg}")
 
+        # 주입 헬퍼(open_app_window 등)를 쓰는 코드는 헬퍼가 요구하는 패키지도 필요하다.
+        if "def open_app_window(" in self.export_workflow(session):
+            all_imports += ["import pyautogui", "import pyperclip", "import pywinauto", "import uiautomation"]
+        code = "\n".join((s if isinstance(s, dict) else asdict(s)).get("step_code") or "" for s in session.steps)
+        if re.search(r"\b(?:find|click|wait|type_at)_image\(", code):
+            all_imports += ["import cv2", "import mss", "import numpy"]
+        if "to_excel" in code or "read_excel" in code:
+            all_imports.append("import openpyxl")
+
         return extract_package_names(all_imports)
 
     def _generate_requirements(self, packages: list[str]) -> str:
         """requirements.txt 내용을 생성합니다."""
-        # 패키지 이름 → pip 설치 이름 매핑
-        pip_name_map = {
-            "cv2": "opencv-python",
-            "PIL": "Pillow",
-            "pil": "Pillow",
-            "bs4": "beautifulsoup4",
-            "yaml": "PyYAML",
-            "sklearn": "scikit-learn",
-            "dotenv": "python-dotenv",
-            "win32com": "pywin32",
-            "win32api": "pywin32",
-            "win32gui": "pywin32",
-            "pythoncom": "pywin32",
-            "uiautomation": "uiautomation",
-        }
-
         lines = [
             "# ===========================================",
-            "# Auto-generated by AI RPA Solution",
+            "# ohdo 가 만든 패키지 목록",
             f"# 생성일: {datetime.now().strftime('%Y-%m-%d %H:%M')}",
             "# ===========================================",
             "",
@@ -767,7 +887,7 @@ class SessionManager:
 
         seen = set()
         for pkg in packages:
-            pip_name = pip_name_map.get(pkg, pkg)
+            pip_name = PIP_NAMES.get(pkg, pkg)
             if pip_name not in seen:
                 lines.append(pip_name)
                 seen.add(pip_name)
@@ -775,121 +895,88 @@ class SessionManager:
         return "\n".join(lines) + "\n"
 
     def _generate_default_readme(self, session: Session, packages: list[str]) -> str:
-        """기본 README.md를 생성합니다."""
-        title = session.title or "RPA 워크플로우"
-        desc = session.description or "AI RPA Solution으로 생성된 자동화 프로젝트"
-        ptype = "데스크톱" if session.project_type == "desktop" else "웹 브라우저"
-        step_count = len(session.steps)
-        created = session.created_at[:10] if session.created_at else ""
+        """기본 README.md — 받은 사람이 이것만 보고 실행할 수 있게."""
+        steps = [s if isinstance(s, dict) else asdict(s) for s in session.steps]
+        code = "\n".join(s.get("step_code") or s.get("generated_code") or "" for s in steps)
+        title = session.title or "자동화 프로그램"
+        listing = "\n".join(
+            f"{n}. {self._step_title(s)[:120] or '(설명 없음)'}" for n, s in enumerate(steps, 1)
+        )
+        notes = ["- 실행하는 동안 마우스와 키보드를 만지지 마세요."]
+        if self.used_captures(session):
+            notes.append(
+                "- `captures` 폴더의 그림을 화면에서 찾아 동작합니다. 폴더를 지우거나 그림 이름을 바꾸지 마세요. "
+                "화면 배율·테마가 다른 PC 에서는 그림을 다시 캡처해야 할 수 있습니다."
+            )
+        secrets = sorted(set(re.findall(r"get_secret\(\s*['\"]([^'\"]+)", code)))
+        if secrets:
+            notes.append(
+                f"- 비밀값({', '.join(secrets)})은 이 폴더에 들어 있지 않습니다. 실행하면 물어보며, "
+                "환경 변수 `OHDO_SECRET_<이름>` 으로 미리 넣어 둘 수도 있습니다."
+            )
+        paths = sorted(set(re.findall(r"[A-Za-z]:\\[^'\"\n]+", code.replace("\\\\", "\\"))))
+        if paths:
+            notes.append("- 아래 경로를 사용합니다. 다른 PC 에서는 `main.py` 에서 알맞게 고치세요.")
+            notes += [f"  - `{p}`" for p in paths[:15]]
+        if "webdriver" in code:
+            notes.append("- 크롬이 설치되어 있어야 합니다.")
+        return f"""# {title}
 
-        # 스텝 요약
-        steps_summary = ""
-        for step_data in session.steps:
-            step = step_data if isinstance(step_data, dict) else {}
-            sid = step.get("step_id", "?")
-            conv = step.get("conversation", [])
-            user_msg = ""
-            for msg in conv:
-                m = msg if isinstance(msg, dict) else {}
-                if m.get("role") == "user":
-                    user_msg = m.get("content", "")[:80]
-                    break
-            if user_msg:
-                steps_summary += f"  {sid}. {user_msg}\n"
+{session.description or "ohdo 로 만든 자동화 프로그램입니다."}
 
-        readme = f"""# {title}
+## 실행 방법
 
-> {desc}
+1. [Python](https://www.python.org/downloads/) 3.10 이상을 설치합니다. 설치할 때 **Add Python to PATH** 를 체크하세요.
+2. `run.bat` 을 더블클릭합니다. 처음 한 번은 필요한 패키지를 설치하느라 몇 분 걸립니다.
 
-## 📋 개요
+직접 실행하려면: `pip install -r requirements.txt` 뒤에 `python main.py`
 
-| 항목 | 내용 |
-|------|------|
-| **유형** | {ptype} 자동화 |
-| **스텝 수** | {step_count} |
-| **생성일** | {created} |
-| **생성 도구** | AI RPA Solution v2.0 |
+## 하는 일
 
-## 🔧 설치 방법
+{listing}
 
-### 1. Python 설치
-- [Python 공식 사이트](https://www.python.org/downloads/)에서 Python 3.10 이상을 설치하세요.
-- 설치 시 **"Add Python to PATH"** 체크를 반드시 해주세요.
+## 주의
 
-### 2. 가상환경 생성 (권장)
-```bash
-# 프로젝트 폴더로 이동
-cd {title}
+{chr(10).join(notes)}
 
-# 가상환경 생성
-python -m venv venv
-
-# 가상환경 활성화 (Windows)
-.\\venv\\Scripts\\activate
-
-# 가상환경 활성화 (macOS/Linux)
-source venv/bin/activate
-```
-
-### 3. 패키지 설치
-```bash
-pip install -r requirements.txt
-```
-
-## ▶️ 실행 방법
-
-### 방법 1: 직접 실행
-```bash
-python main.py
-```
-
-### 방법 2: run.bat 사용 (Windows)
-`run.bat` 파일을 더블클릭하면 자동으로 가상환경 활성화 + 실행됩니다.
-
-## 📝 워크플로우 스텝
-{steps_summary}
-## ⚠️ 주의사항
-
-- 실행 전 대상 프로그램이 열려있는지 확인하세요.
-- 자동화 실행 중에는 마우스/키보드를 사용하지 마세요.
-- 화면 해상도가 코드 생성 시와 동일해야 정상 동작합니다.
-
----
-
-*이 프로젝트는 [AI RPA Solution](https://github.com/ai-rpa-solution)으로 자동 생성되었습니다.*
+`session.json` 은 ohdo 에서 "프로젝트 가져오기" 로 다시 열 때 쓰는 파일입니다.
 """
-        return readme
 
     def _generate_run_script(self, title: str) -> str:
-        """Windows용 run.bat 실행 스크립트를 생성합니다."""
+        """Windows용 run.bat. UTF-8 로 저장하고 첫 줄에서 코드 페이지를 맞춘다."""
+        name = re.sub(r"[%&|<>^\"!]", " ", title or "ohdo").strip()
         return f"""@echo off
 chcp 65001 >nul
-title {title}
+cd /d "%~dp0"
+title {name}
+set PYTHONUTF8=1
 
-echo ============================================
-echo   {title}
-echo   AI RPA Solution으로 생성된 자동화 프로그램
-echo ============================================
-echo.
-
-REM 가상환경 확인
-if exist "venv\\Scripts\\activate.bat" (
-    echo [INFO] 가상환경을 활성화합니다...
-    call venv\\Scripts\\activate.bat
-) else (
-    echo [INFO] 가상환경이 없습니다. 생성합니다...
-    python -m venv venv
-    call venv\\Scripts\\activate.bat
-    echo [INFO] 패키지를 설치합니다...
-    pip install -r requirements.txt
+if exist "venv\\Scripts\\python.exe" goto run
+where python >nul 2>nul
+if errorlevel 1 (
+    echo [오류] Python 이 설치되어 있지 않습니다. README.md 의 실행 방법을 보세요.
+    pause
+    exit /b 1
+)
+echo 처음 실행입니다. 필요한 패키지를 설치합니다. 몇 분 걸릴 수 있습니다.
+python -m venv venv
+"venv\\Scripts\\python.exe" -m pip install --disable-pip-version-check -r requirements.txt
+if errorlevel 1 (
+    echo [오류] 패키지를 설치하지 못했습니다. 인터넷 연결을 확인하고 다시 실행하세요.
+    rmdir /s /q venv
+    pause
+    exit /b 1
 )
 
+:run
+"venv\\Scripts\\python.exe" main.py
+if errorlevel 1 (
+    echo.
+    echo [실패] 위의 오류를 확인하세요.
+    pause
+    exit /b 1
+)
 echo.
-echo [INFO] 프로그램을 실행합니다...
-echo.
-python main.py
-
-echo.
-echo [완료] 프로그램이 종료되었습니다.
+echo [완료] 자동화가 끝났습니다.
 pause
 """

@@ -28,6 +28,11 @@ import os
 import sys
 import traceback
 
+# 파일 경로로 실행되면 이 폴더(core)가 검색 경로 맨 앞에 와서 core/secrets.py 가 표준 모듈 secrets 를 가린다 —
+# numpy.random 을 쓰는 pandas 를 불러오지 못했다 (실측 2026-12-17, 개발 환경만. 설치본은 모듈로 실행).
+_HERE = os.path.normcase(os.path.dirname(os.path.abspath(__file__)))
+sys.path[:] = [p for p in sys.path if os.path.normcase(os.path.abspath(p or ".")) != _HERE]
+
 # IPC 프로토콜 센티넬
 SENTINEL_END = "<<<EXECUTE_END>>>"
 RESULT_SUCCESS = "<<<SUCCESS>>>"

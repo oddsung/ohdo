@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><title>주문 확인 테스트</title></head>
+<body style="font-family: sans-serif; padding: 24px">
+  <h1>주문 확인</h1>
+  <p>주문 수량: <span id="qty">37</span>개</p>
+  <p>단가: <span id="price">1,250</span>원</p>
+  <p><label for="total">합계</label> <input id="total" placeholder="합계 금액"> 원
+     <button id="check">확인</button></p>
+  <p id="msg" style="font-size: 20px"></p>
+  <script>
+    document.getElementById("check").addEventListener("click", function () {
+      var v = document.getElementById("total").value.replace(/[^0-9]/g, "");
+      document.getElementById("msg").textContent =
+        v === "46250" ? "확인 완료: 46250" : "합계가 틀렸습니다 (" + v + ")";
+    });
+  </script>
+</body></html>

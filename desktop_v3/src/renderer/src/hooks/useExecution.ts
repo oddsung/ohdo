@@ -2,9 +2,11 @@
 // 실행 오케스트레이션 훅 — WS 실행 시작/중단 + 로그 스토어 + 완료 시 세션 invalidate.
 import { useCallback, useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { fetchSettings, type SessionDetail } from "@/api/client";
 import { runExecution, type ExecHandle, type RunMode } from "@/api/ws";
 import { useExecStore } from "@/store/execStore";
 import { toast } from "@/store/toastStore";
+import { failureReason } from "@/lib/failure";
 import i18n from "@/i18n";
 
 export function useExecution(sessionId: string) {
@@ -26,6 +28,7 @@ export function useExecution(sessionId: string) {
       const cached = qc.getQueryData<{ steps?: unknown[] }>(["session", sessionId]);
       const fxTotal = mode === "all" ? (cached?.steps?.length ?? 0) : 1;
       let fxDone = 0;
+      let failed = 0;
       const fxProgress = () =>
         void window.ohdo
           .runFxProgress({
@@ -34,22 +37,26 @@ export function useExecution(sessionId: string) {
             label: i18n.t("runfx.hud", { done: fxDone, total: fxTotal || "?" }),
           })
           .catch(() => {});
-      void window.ohdo.runFxStart().catch(() => {});
-      fxProgress();
+      const settings = await qc.fetchQuery({ queryKey: ["settings"], queryFn: fetchSettings }).catch(() => null);
+      const fx = (settings?.settings.visual_feedback as { enabled?: boolean } | undefined)?.enabled !== false;
+      if (fx) void window.ohdo.runFxStart().catch(() => {});
+      if (fx) fxProgress();
       try {
         handleRef.current = await runExecution(sessionId, mode, stepId, {
           onLog: (m) => appendLog("log", m),
           onStepDone: (sid, r) => {
             fxDone += 1;
-            fxProgress();
-            appendLog(
-              "step_done",
-              i18n.t("console.stepResult", {
-                id: sid,
-                status: r.success ? i18n.t("console.success") : i18n.t("console.fail"),
-                error: r.error ? ` — ${r.error}` : "",
-              }),
-            );
+            if (fx) fxProgress();
+            if (r.success) {
+              appendLog("step_done", i18n.t("console.stepResult", { id: sid }));
+            } else {
+              // 전체 오류는 바로 위 실행 로그에 이미 있다 — 여기엔 이유 한 줄만.
+              failed += 1;
+              appendLog(
+                "error",
+                i18n.t("console.stepFailed", { id: sid, reason: failureReason(r.error as string) }),
+              );
+            }
           },
           onError: (m) => {
             appendLog("error", `⚠ ${m}`);
@@ -63,11 +70,19 @@ export function useExecution(sessionId: string) {
           onDone: () => {
             if (useExecStore.getState().running) {
               appendLog("done", i18n.t("console.runEnd"));
-              toast.success(i18n.t("console.runComplete"));
+              if (failed) toast.error(i18n.t("console.runFailed", { count: failed }));
+              else toast.success(i18n.t("console.runComplete"));
             }
             setRunning(false);
-            void window.ohdo.runFxStop({ success: true }).catch(() => {});
-            qc.invalidateQueries({ queryKey: ["session", sessionId] });
+            void window.ohdo.runFxStop({ success: failed === 0 }).catch(() => {});
+            void qc.invalidateQueries({ queryKey: ["session", sessionId] }).then(() => {
+              // 오류 없이 끝났어도 저장된 값이 틀릴 수 있다 — 확인할 단계가 있으면 알린다
+              const now = qc.getQueryData<SessionDetail>(["session", sessionId]);
+              const count = (now?.steps ?? []).filter(
+                (s) => s.status === "completed" && s.execution_result?.check === "needed",
+              ).length;
+              if (count) toast.info(i18n.t("saved.runCheck", { count }));
+            });
             qc.invalidateQueries({ queryKey: ["sessions"] });
             // 실행된 코드가 띄운 대상 앱이 포커스를 가져갔으므로 ohdo 창을 앞으로 (§49).
             void window.ohdo.focusMainWindow().catch(() => {});

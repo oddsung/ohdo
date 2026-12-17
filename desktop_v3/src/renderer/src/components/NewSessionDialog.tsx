@@ -7,6 +7,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { Loader2, Plus } from "lucide-react";
 import { createSession } from "@/api/client";
+import { suggestedName } from "@/lib/session";
 import { useUiStore } from "@/store/uiStore";
 import { toast } from "@/store/toastStore";
 import { buttonVariants } from "@/components/ui/button";
@@ -19,10 +20,7 @@ export function NewSessionDialog() {
   const inputRef = useRef<HTMLInputElement>(null);
 
   // 추천 이름 프리필 — 열릴 때 1회 생성, 전체 선택 상태라 바로 타이핑하면 대체된다.
-  const [title, setTitle] = useState(() => {
-    const stamp = new Date().toISOString().slice(5, 16).replace("T", " ");
-    return t("sidebar.newSessionName", { stamp });
-  });
+  const [title, setTitle] = useState(suggestedName);
 
   useEffect(() => {
     requestAnimationFrame(() => {
@@ -66,7 +64,7 @@ export function NewSessionDialog() {
           value={title}
           onChange={(e) => setTitle(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter") submit();
+            if (e.key === "Enter" && !e.nativeEvent.isComposing) submit();
             if (e.key === "Escape") setOpen(false);
           }}
           placeholder={t("session.namePlaceholder")}
@@ -76,7 +74,7 @@ export function NewSessionDialog() {
           <button
             type="button"
             onClick={() => setOpen(false)}
-            className="rounded px-3 py-1.5 text-xs text-discord-muted hover:text-white"
+            className="rounded px-3 py-1.5 text-xs text-discord-muted hover:text-discord-text"
           >
             {t("common.cancel")}
           </button>

@@ -1042,24 +1042,18 @@ class WindowInspector:
         lines.append("")
         lines.append("```python")
         lines.append(
-            "# pyautogui.write 는 US 키보드 매핑 → 한글 silent skip. ASCII / CJK 자동 분기:"
+            "# input_text: 대상 창이 앞에 있을 때만 입력 (ASCII / 한글 자동 분기, 자동 주입 헬퍼)"
         )
         lines.append("time.sleep(0.3)  # 클릭 후 포커스 안정화")
         lines.append(
             "text = '<<USER_TEXT>>'   # ← 사용자가 요청한 실제 텍스트로 반드시 교체 (이 자리표시자 그대로 두지 말 것)"
         )
-        lines.append("if all(ord(c) < 128 for c in text):")
-        lines.append("    pyautogui.write(text)               # ASCII 안전")
-        lines.append("else:")
-        lines.append("    import pyperclip")
-        lines.append("    pyperclip.copy(text)")
-        lines.append("    time.sleep(0.05)")
-        lines.append("    pyautogui.hotkey('ctrl', 'v')       # 한글/CJK 클립보드 paste")
+        lines.append("input_text(win, text)")
         lines.append("```")
         lines.append("")
         lines.append(
             "**키 입력만 필요한 경우** (예: 사용자가 'ctrl+a 후 del' 요청): 위 텍스트 패턴 사용하지 말고 "
-            "`pyautogui.hotkey('ctrl', 'a')` / `pyautogui.press('delete')` 같은 키 호출만 사용. "
+            "`send_keys_to(win, 'ctrl', 'a')` / `send_keys_to(win, 'delete')` 같은 키 호출만 사용. "
             "**ID/PW 시퀀스는 사용자가 ID+PW 둘 다 명시한 경우만**: write('id') → press('tab') → write('pw') → press('enter')."
         )
         lines.append("")

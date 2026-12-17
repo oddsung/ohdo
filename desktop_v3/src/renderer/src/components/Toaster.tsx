@@ -23,9 +23,20 @@ export function Toaster() {
         >
           <span className="mt-0.5 shrink-0">{ICON[t.kind]}</span>
           <span className="flex-1 break-words">{t.message}</span>
+          {t.action && (
+            <button
+              onClick={() => {
+                t.action?.run();
+                dismiss(t.id);
+              }}
+              className="shrink-0 font-medium text-primary hover:underline"
+            >
+              {t.action.label}
+            </button>
+          )}
           <button
             onClick={() => dismiss(t.id)}
-            className="shrink-0 text-discord-muted hover:text-white"
+            className="shrink-0 text-discord-muted hover:text-discord-text"
             title={tr("common.close")}
           >
             <X className="h-3.5 w-3.5" />

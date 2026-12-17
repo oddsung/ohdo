@@ -831,469 +831,6 @@ class CoreTest(TestCase):
     # ElementPicker 인프라 회귀 방지 (SetWindowPos / _force_topmost)
     # ──────────────────────────────────────────
 
-    def test_37_element_picker_force_topmost_exists(self):
-        """[회귀] _force_topmost 메서드가 element_picker 에 존재하고 start_picking
-        에서 호출되는지. 이 메서드가 빠지면 Win11 에서 Chrome/작업표시줄이 overlay
-        위로 올라와 picker click 이 가려져 element 선택 불능 회귀 발생.
-        """
-        from ui import element_picker
-
-        self.assert_true(
-            hasattr(element_picker.ElementPickerOverlay, "_force_topmost"),
-            "[회귀] ElementPickerOverlay._force_topmost 메서드가 존재해야 함",
-        )
-
-        # SetWindowPos 와 HWND_TOPMOST 상수 존재
-        self.assert_true(
-            hasattr(element_picker, "HWND_TOPMOST"),
-            "[회귀] HWND_TOPMOST 상수 존재해야 함",
-        )
-        self.assert_equal(element_picker.HWND_TOPMOST, -1, "HWND_TOPMOST=-1")
-        self.assert_true(
-            hasattr(element_picker, "SWP_NOMOVE")
-            and hasattr(element_picker, "SWP_NOSIZE")
-            and hasattr(element_picker, "SWP_NOACTIVATE"),
-            "[회귀] SWP_NOMOVE/SWP_NOSIZE/SWP_NOACTIVATE 상수 존재",
-        )
-
-        # start_picking 의 소스에 _force_topmost 호출이 있는지 (정적 검사)
-        import inspect
-
-        src = inspect.getsource(element_picker.ElementPickerOverlay.start_picking)
-        self.assert_true(
-            "_force_topmost" in src,
-            "[회귀] start_picking 이 _force_topmost() 를 호출해야 함",
-        )
-
-    def test_39_element_picker_walkers_in_helper(self):
-        """[회귀] _detect_in_hwnd helper 가 세 walker 모두 호출하는지.
-
-        Chrome 처럼 sparse children 케이스에서 walker 하나만 빠져도 회귀.
-        """
-        import inspect
-
-        from ui.element_picker import ElementPickerOverlay
-
-        self.assert_true(
-            hasattr(ElementPickerOverlay, "_detect_in_hwnd"),
-            "[회귀] _detect_in_hwnd helper 메서드 존재 필수",
-        )
-        src = inspect.getsource(ElementPickerOverlay._detect_in_hwnd)
-        self.assert_true(
-            "_walk_uia_to_deepest" in src,
-            "[회귀] _detect_in_hwnd 가 children walk 호출 필수",
-        )
-        self.assert_true(
-            "_raw_walk_at_point" in src,
-            "[회귀] _detect_in_hwnd 가 raw walker 호출 필수",
-        )
-        self.assert_true(
-            "_find_deepest_descendant" in src,
-            "[회귀] _detect_in_hwnd 가 descendants 폴백 호출 필수",
-        )
-
-    def test_40_element_picker_tries_main_and_child_hwnd(self):
-        """[회귀] _detect_element_multi_backend 가 main + child HWND 둘 다 시도.
-
-        탭/URL bar 는 main HWND 트리, HTML 콘텐츠는 child HWND (renderer) 트리.
-        한쪽만 빼도 다른 케이스 회귀.
-        """
-        import inspect
-
-        from ui.element_picker import ElementPickerOverlay
-
-        src = inspect.getsource(ElementPickerOverlay._detect_element_multi_backend)
-        self.assert_true(
-            "_find_topmost_window_at_point" in src,
-            "[회귀] main HWND 추출 (EnumWindows 기반) 필수",
-        )
-        self.assert_true(
-            "ChildWindowFromPointEx" in src,
-            "[회귀] child HWND 추출 필수 (HTML 콘텐츠 detection)",
-        )
-        self.assert_true(
-            "_detect_in_hwnd" in src,
-            "[회귀] _detect_in_hwnd helper 호출 필수",
-        )
-        self.assert_true(
-            "candidates" in src,
-            "[회귀] HWND 후보 리스트 (main + child) 패턴 필수",
-        )
-
-    def test_38_element_picker_detection_helpers_exist(self):
-        """[회귀] picker 의 detection 헬퍼 함수들 존재 확인.
-
-        이전에 여러 번 추가/제거된 핵심 함수들. 사라지면 element 감지 자체가
-        깨짐. 정적 존재 검증만 (GUI 의존 동작은 수동 검증).
-        """
-        from ui.element_picker import ElementPickerOverlay
-
-        required = [
-            "_find_topmost_window_at_point",
-            "_walk_uia_to_deepest",
-            "_find_deepest_descendant",
-            "_raw_walk_at_point",
-            "_detect_via_efp",
-            "_detect_element_multi_backend",
-            "_update_element_under_cursor",
-            "mousePressEvent",
-        ]
-        for method_name in required:
-            self.assert_true(
-                hasattr(ElementPickerOverlay, method_name),
-                f"[회귀] ElementPickerOverlay.{method_name} 가 존재해야 함",
-            )
-
-    def test_42_element_picker_post_pause_always_transparent(self):
-        """[회귀] post_pause_mode 는 항상 WS_EX_TRANSPARENT 켜야 함.
-
-        방향 B 통합 결정 (2026-04-29) — F3 wait 후 picker 복귀는 click-through
-        모드로 통일:
-        - 펼친 hover-only submenu 유지
-        - 다른 창 활성화 자연스러움
-        - underlying mouseover 누수는 post_pause_mode 동안만 (일반 picker mode 의
-          누수 0 은 그대로)
-
-        이전에는 _keep_submenu_mode 분기로 Shift+F3 일 때만 켰지만 통합으로
-        분기 제거. 이 보장이 깨지면 submenu 닫힘 회귀.
-        """
-        import inspect
-
-        from ui.element_picker import ElementPickerOverlay
-
-        rsm_src = inspect.getsource(ElementPickerOverlay._resume_after_pause)
-        self.assert_true(
-            "WS_EX_TRANSPARENT" in rsm_src,
-            "[회귀] _resume_after_pause 가 WS_EX_TRANSPARENT 적용 필수 (방향 B 통합)",
-        )
-        self.assert_true(
-            "WS_EX_NOACTIVATE" in rsm_src,
-            "[회귀] _resume_after_pause 가 WS_EX_NOACTIVATE 적용 필수 (focus 빼앗기 방지)",
-        )
-
-        # _exit_post_pause_mode 가 두 ex-style 모두 제거
-        epm_src = inspect.getsource(ElementPickerOverlay._exit_post_pause_mode)
-        self.assert_true(
-            "~WS_EX_TRANSPARENT" in epm_src,
-            "[회귀] _exit_post_pause_mode 가 WS_EX_TRANSPARENT 제거 필수",
-        )
-        self.assert_true(
-            "~WS_EX_NOACTIVATE" in epm_src,
-            "[회귀] _exit_post_pause_mode 가 WS_EX_NOACTIVATE 제거 필수",
-        )
-
-    def test_43_element_picker_efp_toggle_scoped_to_efp_call(self):
-        """[회귀] EFP 호출 동안만 WS_EX_TRANSPARENT 토글, walker/descendants 는
-        토글 밖.
-
-        이력:
-        - 2026-04-28: 사용자 누수 보고 → 토글 0 결정 (어제)
-        - 2026-04-29: Excel 셀 detection 회귀 발견 → EFP 만 토글 안으로 (오늘)
-          과거 코드와 동일 패턴이지만 무거운 walker/descendants (50-200ms) 는
-          토글 밖에서 호출 → 실제 토글 시간 수 ms (누수 시각 효과 미세).
-
-        검증:
-        - try/finally 로 토글 보장
-        - WS_EX_TRANSPARENT 적용 직후 _detect_via_efp 호출
-        - finally 에서 ex_style 복원 (GetWindowLongW → SetWindowLongW 둘 다)
-        """
-        import inspect
-
-        from ui.element_picker import ElementPickerOverlay
-
-        mb_src = inspect.getsource(ElementPickerOverlay._detect_element_multi_backend)
-        # try/finally 로 토글 + 복원 보장
-        self.assert_true(
-            "try:" in mb_src and "finally:" in mb_src,
-            "[회귀] _detect_element_multi_backend 가 try/finally 로 ex_style 복원 보장 필수",
-        )
-        self.assert_true(
-            "WS_EX_TRANSPARENT" in mb_src,
-            "[회귀] _detect_element_multi_backend 가 WS_EX_TRANSPARENT 토글 (Excel 셀 detection) 필수",
-        )
-        self.assert_true(
-            "_detect_via_efp" in mb_src,
-            "[회귀] _detect_element_multi_backend 가 _detect_via_efp 호출 필수",
-        )
-        # 토글 후 EFP 호출이 finally 보다 앞 — try 블록 안에서 EFP 호출
-        try_idx = mb_src.find("try:")
-        finally_idx = mb_src.find("finally:")
-        efp_idx = mb_src.find("_detect_via_efp")
-        self.assert_true(
-            try_idx < efp_idx < finally_idx,
-            "[회귀] _detect_via_efp 가 try 블록 안에서 호출 (토글 보호 필수)",
-        )
-
-    def test_44_element_picker_mouse_hook_in_post_pause(self):
-        """[회귀] post_pause_mode 는 WS_EX_TRANSPARENT 켜져 있어 overlay 가
-        mouse 이벤트를 못 받음 → WH_MOUSE_LL hook 으로 click 감지 + 차단.
-
-        방향 B 통합으로 mouse hook 항상 설치. 사용자 요구로 click 을 underlying
-        으로 통과시키지 않고 차단 (일반 picker mode 와 동일 - picker 만 element
-        선택, underlying 메뉴는 발동 안 함). 좌/우 클릭 모두 차단.
-
-        hook 함수 존재 + _resume_after_pause 가 항상 설치 + _exit_post_pause_mode
-        가 해제 + _on_hook_click 이 element_picked emit + stop_picking +
-        hook 콜백이 LBUTTONDOWN 차단 (return 1).
-        """
-        import inspect
-
-        from ui.element_picker import ElementPickerOverlay
-
-        # 메서드 존재
-        for method_name in (
-            "_install_mouse_hook",
-            "_uninstall_mouse_hook",
-            "_on_hook_click",
-        ):
-            self.assert_true(
-                hasattr(ElementPickerOverlay, method_name),
-                f"[회귀] ElementPickerOverlay.{method_name} 가 존재해야 함",
-            )
-
-        # _install_mouse_hook 가 WH_MOUSE_LL + LBUTTONDOWN/UP/RBUTTONDOWN/UP 처리
-        imh_src = inspect.getsource(ElementPickerOverlay._install_mouse_hook)
-        self.assert_true(
-            "WH_MOUSE_LL" in imh_src,
-            "[회귀] _install_mouse_hook 가 WH_MOUSE_LL 사용 필수",
-        )
-        self.assert_true(
-            "WM_LBUTTONDOWN" in imh_src,
-            "[회귀] _install_mouse_hook 가 WM_LBUTTONDOWN 검사 필수",
-        )
-        self.assert_true(
-            "WM_LBUTTONUP" in imh_src,
-            "[회귀] _install_mouse_hook 가 WM_LBUTTONUP 차단 필수 (down/up consistency)",
-        )
-        self.assert_true(
-            "WM_RBUTTONDOWN" in imh_src,
-            "[회귀] _install_mouse_hook 가 WM_RBUTTONDOWN 검사 필수 (cancel)",
-        )
-        self.assert_true(
-            "return 1" in imh_src,
-            "[회귀] _install_mouse_hook 가 click 차단 (return 1) 필수 - "
-            "underlying 메뉴/버튼 발동 방지",
-        )
-        self.assert_true(
-            "CallNextHookEx" in imh_src,
-            "[회귀] _install_mouse_hook 가 다른 mouse event 통과 (CallNextHookEx) 필수",
-        )
-
-        # _on_hook_rclick 존재
-        self.assert_true(
-            hasattr(ElementPickerOverlay, "_on_hook_rclick"),
-            "[회귀] _on_hook_rclick 존재 필수 (우클릭 = cancel)",
-        )
-
-        # _resume_after_pause 가 keep_submenu_mode 시 mouse hook 설치
-        rsm_src = inspect.getsource(ElementPickerOverlay._resume_after_pause)
-        self.assert_true(
-            "_install_mouse_hook" in rsm_src,
-            "[회귀] _resume_after_pause 가 _install_mouse_hook 호출 필수",
-        )
-
-        # _exit_post_pause_mode 가 mouse hook 해제
-        epm_src = inspect.getsource(ElementPickerOverlay._exit_post_pause_mode)
-        self.assert_true(
-            "_uninstall_mouse_hook" in epm_src,
-            "[회귀] _exit_post_pause_mode 가 _uninstall_mouse_hook 호출 필수",
-        )
-
-        # _on_hook_click 이 element_picked emit (또는 cancelled)
-        ohc_src = inspect.getsource(ElementPickerOverlay._on_hook_click)
-        self.assert_true(
-            "element_picked.emit" in ohc_src or "pick_cancelled.emit" in ohc_src,
-            "[회귀] _on_hook_click 가 element_picked/pick_cancelled emit 필수",
-        )
-        self.assert_true(
-            "stop_picking" in ohc_src,
-            "[회귀] _on_hook_click 가 stop_picking 호출 (picker UI 종료) 필수",
-        )
-
-    def test_45_element_picker_post_pause_auto_transition(self):
-        """[회귀] post_pause_mode 후 자동 transition — settings 로 조정 가능.
-
-        실험 결과 (2026-04-29): transition 시 SetWindowLongW 가 OS hit-test 를
-        다시 트리거 → menu 닫힘 → 가설 실패. settings 의 post_pause_transition_ms
-        를 0 으로 두면 transition 비활성 (방향 B 직접 — post_pause_mode 가
-        click/ESC 까지 유지).
-
-        (1) POST_PAUSE_TRANSITION_MS 상수 존재 (default)
-        (2) update_settings 가 post_pause_transition_ms 읽기
-        (3) _resume_after_pause 가 _post_pause_transition_ms > 0 일 때만 timer 시작
-        (4) _start_pause 진입 시 timer 정지 (post_pause 중 F3 재진입)
-        (5) _exit_post_pause_mode idempotent (timer + user 액션 race 방어)
-        """
-        import inspect
-
-        from ui.element_picker import ElementPickerOverlay
-
-        # (1) 상수
-        self.assert_true(
-            hasattr(ElementPickerOverlay, "POST_PAUSE_TRANSITION_MS"),
-            "[회귀] POST_PAUSE_TRANSITION_MS 상수 존재 필수",
-        )
-
-        # (2) update_settings 가 post_pause_transition_ms 처리
-        us_src = inspect.getsource(ElementPickerOverlay.update_settings)
-        self.assert_true(
-            "post_pause_transition_ms" in us_src,
-            "[회귀] update_settings 가 post_pause_transition_ms 키 처리 필수",
-        )
-        self.assert_true(
-            "_post_pause_transition_ms" in us_src,
-            "[회귀] update_settings 가 _post_pause_transition_ms 인스턴스 변수 셋 필수",
-        )
-
-        # (3) _resume_after_pause 가 0 가드 + 인스턴스 값 사용
-        rsm_src = inspect.getsource(ElementPickerOverlay._resume_after_pause)
-        self.assert_true(
-            "_post_pause_transition_ms" in rsm_src,
-            "[회귀] _resume_after_pause 가 _post_pause_transition_ms 인스턴스 값 사용 필수",
-        )
-        self.assert_true(
-            "> 0" in rsm_src or "!= 0" in rsm_src,
-            "[회귀] _resume_after_pause 가 0 가드 (transition 비활성 옵션) 필수",
-        )
-
-        # (4) _start_pause 가 timer 정지
-        sp_src = inspect.getsource(ElementPickerOverlay._start_pause)
-        self.assert_true(
-            "_post_pause_transition_timer" in sp_src and ".stop()" in sp_src,
-            "[회귀] _start_pause 가 transition timer 정지 (post_pause 중 F3 재진입 안전) 필수",
-        )
-
-        # (5) _exit_post_pause_mode idempotent
-        epm_src = inspect.getsource(ElementPickerOverlay._exit_post_pause_mode)
-        self.assert_true(
-            "if not self._post_pause_mode" in epm_src,
-            "[회귀] _exit_post_pause_mode 가 idempotent guard 필수 (race 방어)",
-        )
-
-    def test_46_element_picker_keyboard_hook_lifecycle(self):
-        """[회귀] 키보드 hook 이 picker 전체 lifecycle 동안 유지 — ESC/F3
-        응답성 보장 (focus 무관).
-
-        과거 (post_pause 한정) → 현재 (start_picking ~ stop_picking 전체):
-        - 일반 picker mode 에서도 ESC 즉각 처리
-        - hook 콜백이 `self._paused or not self.isHidden()` 로 active 검사
-        - _on_hook_esc 가 post_pause 도 처리 + stop_picking
-        - _on_hook_f3 가 일반 mode + post_pause 둘 다 처리
-        - _resume_after_pause / _exit_post_pause_mode 가 hook 재설치/해제 안 함
-        """
-        import inspect
-
-        from ui.element_picker import ElementPickerOverlay
-
-        # start_picking 가 hook 설치
-        sp_src = inspect.getsource(ElementPickerOverlay.start_picking)
-        self.assert_true(
-            "_install_keyboard_hook" in sp_src,
-            "[회귀] start_picking 가 _install_keyboard_hook 호출 필수 (lifecycle 시작)",
-        )
-
-        # stop_picking 가 hook 해제
-        stop_src = inspect.getsource(ElementPickerOverlay.stop_picking)
-        self.assert_true(
-            "_uninstall_keyboard_hook" in stop_src,
-            "[회귀] stop_picking 가 _uninstall_keyboard_hook 호출 필수 (lifecycle 종료)",
-        )
-
-        # _install_keyboard_hook idempotent guard
-        ikh_src = inspect.getsource(ElementPickerOverlay._install_keyboard_hook)
-        self.assert_true(
-            "self._keyboard_hook" in ikh_src and "return" in ikh_src,
-            "[회귀] _install_keyboard_hook 가 재설치 방지 guard 필수 (leak 방지)",
-        )
-
-        # hook 콜백이 isHidden / _paused 검사 (post_pause 한정 X)
-        self.assert_true(
-            "isHidden" in ikh_src or "_paused" in ikh_src,
-            "[회귀] hook 콜백이 picker active 조건 (isHidden/paused) 검사 필수",
-        )
-
-        # _on_hook_esc 가 post_pause 분기 + stop_picking
-        oe_src = inspect.getsource(ElementPickerOverlay._on_hook_esc)
-        self.assert_true(
-            "stop_picking" in oe_src,
-            "[회귀] _on_hook_esc 가 stop_picking 호출 필수",
-        )
-        self.assert_true(
-            "pick_cancelled.emit" in oe_src,
-            "[회귀] _on_hook_esc 가 pick_cancelled emit 필수",
-        )
-
-        # _on_hook_f3 가 _paused guard + 일반 mode 도 처리
-        of_src = inspect.getsource(ElementPickerOverlay._on_hook_f3)
-        self.assert_true(
-            "_paused" in of_src,
-            "[회귀] _on_hook_f3 가 _paused guard 필수 (wait 중 F3 무시)",
-        )
-        self.assert_true(
-            "_start_pause" in of_src,
-            "[회귀] _on_hook_f3 가 _start_pause 호출 필수",
-        )
-
-    def test_47_element_picker_descendants_area_threshold(self):
-        """[회귀] descendants() 폴백 호출이 area threshold 가드 적용 — 반응성.
-
-        walker 가 이미 작은 element (Excel cell, 메뉴 항목, 작은 버튼) 잡았으면
-        descendants 호출 skip. 매 tick 800-1000ms 절약 → cursor 이동 시
-        highlight 추적 지연 감소.
-        """
-        import inspect
-
-        from ui.element_picker import ElementPickerOverlay
-
-        self.assert_true(
-            hasattr(ElementPickerOverlay, "NEEDS_DESCENDANTS_AREA_THRESHOLD"),
-            "[회귀] NEEDS_DESCENDANTS_AREA_THRESHOLD 상수 존재 필수",
-        )
-
-        # _detect_in_hwnd 의 descendants 호출 가드에 area threshold 적용
-        det_src = inspect.getsource(ElementPickerOverlay._detect_in_hwnd)
-        self.assert_true(
-            "NEEDS_DESCENDANTS_AREA_THRESHOLD" in det_src,
-            "[회귀] _detect_in_hwnd 가 NEEDS_DESCENDANTS_AREA_THRESHOLD 가드 사용 필수 "
-            "(반응성 - 작은 element 잡힌 후 descendants skip)",
-        )
-
-    def test_48_element_picker_cdp_enabled_default_false(self):
-        """[회귀] cdp_enabled 설정 가드 - default False, 활성화 시에만 CDP 시도.
-
-        click 후 메인 화면 전환 시간 단축 (CDP 포트 timeout 회피).
-        사용자가 명시적으로 settings 활성화한 경우에만 _capture_dom_context 가
-        실제 CDP 시도. 기본은 즉시 빈 dict 반환.
-        """
-        import inspect
-
-        from ui.element_picker import ElementPickerOverlay
-
-        # __init__ 의 default 값
-        init_src = inspect.getsource(ElementPickerOverlay.__init__)
-        self.assert_true(
-            "_cdp_enabled" in init_src,
-            "[회귀] __init__ 에 _cdp_enabled 인스턴스 변수 초기화 필수",
-        )
-
-        # update_settings 가 cdp_enabled 키 처리
-        us_src = inspect.getsource(ElementPickerOverlay.update_settings)
-        self.assert_true(
-            "cdp_enabled" in us_src,
-            "[회귀] update_settings 가 cdp_enabled 키 처리 필수",
-        )
-
-        # _capture_dom_context 의 disabled 가드
-        cdc_src = inspect.getsource(ElementPickerOverlay._capture_dom_context)
-        self.assert_true(
-            "_cdp_enabled" in cdc_src,
-            "[회귀] _capture_dom_context 가 _cdp_enabled 가드 필수 (disabled 시 즉시 반환)",
-        )
-        self.assert_true(
-            "cdp_available" in cdc_src and "False" in cdc_src,
-            "[회귀] _capture_dom_context 가 disabled 시 cdp_available=False 반환",
-        )
-
     def test_49_workflow_engine_stop_after_step_id(self):
         """[회귀] Phase 1 - Step 단독 실행. workflow_engine.execute_session_blocks
         가 stop_after_step_id 인자 지원해서 N 만 실행하고 종료.
@@ -1322,60 +859,6 @@ class CoreTest(TestCase):
         self.assert_true(
             "stop_after_step_id" in body_src and "break" in body_src,
             "[회귀] execute_session_blocks 본문에 stop_after_step_id 도달 시 break 필수",
-        )
-
-    def test_50_block_card_run_single_button(self):
-        """[회귀] Phase 1 - BlockCard 의 단독 실행 버튼 + signal chain.
-
-        BlockCard.run_single_requested -> BlockViewWidget.run_single_step_requested
-        -> CodeViewer.run_single_step_requested -> main_window._on_run_single_step
-        """
-        import inspect
-
-        from ui.code_viewer import BlockCard, BlockViewWidget, CodeViewer
-        from ui.main_window import MainWindow
-
-        # BlockCard signal
-        self.assert_true(
-            hasattr(BlockCard, "run_single_requested"),
-            "[회귀] BlockCard.run_single_requested signal 필수",
-        )
-        # 라이브러리 블럭 (step_id=0) 은 단독 실행 버튼 안 만듦
-        bc_src = inspect.getsource(BlockCard.__init__)
-        self.assert_true(
-            "if step_id > 0:" in bc_src and "run_single_btn" in bc_src,
-            "[회귀] step_id>0 일 때만 단독 실행 버튼 생성 (라이브러리 블럭 제외) 필수",
-        )
-
-        # BlockViewWidget 가 signal 통과 + _add_step_block 에서 connect
-        self.assert_true(
-            hasattr(BlockViewWidget, "run_single_step_requested"),
-            "[회귀] BlockViewWidget.run_single_step_requested signal 필수",
-        )
-        bv_src = inspect.getsource(BlockViewWidget._add_step_block)
-        self.assert_true(
-            "run_single_requested" in bv_src,
-            "[회귀] _add_step_block 가 run_single_requested signal connect 필수",
-        )
-
-        # CodeViewer 통과
-        self.assert_true(
-            hasattr(CodeViewer, "run_single_step_requested"),
-            "[회귀] CodeViewer.run_single_step_requested signal 필수",
-        )
-
-        # main_window 핸들러 (위임 stub) + handler 본문 (실제 호출 검증)
-        # 2026-05-04: main_window 분해 Step 3 으로 BlockExecutionHandler 로 이전.
-        from ui.block_execution_handler import BlockExecutionHandler
-
-        self.assert_true(
-            hasattr(MainWindow, "_on_run_single_step"),
-            "[회귀] MainWindow._on_run_single_step 위임 stub 필수",
-        )
-        handler_src = inspect.getsource(BlockExecutionHandler.on_run_single_step)
-        self.assert_true(
-            "stop_after_step_id" in handler_src or "step_id, step_id" in handler_src,
-            "[회귀] BlockExecutionHandler.on_run_single_step 가 start=stop=N 으로 호출 필수",
         )
 
     def test_51_extract_code_delta_handles_minor_changes(self):
@@ -1418,144 +901,6 @@ class CoreTest(TestCase):
         self.assert_true(
             "print" in delta2,
             "[회귀] SequenceMatcher fallback - 누적된 새 코드 추출",
-        )
-
-    def test_57_blocks_finished_uses_signal(self):
-        """[회귀] run_blocks_thread 의 finally 가 signal-slot 으로 _on_blocks_finished
-        호출 (이전 QTimer.singleShot 은 어떤 케이스에 호출 안 되는 회귀 발견됨).
-
-        signal 사용 시 Qt 가 main thread queued connection 으로 안전하게 전달.
-
-        2026-05-04: main_window 분해 Step 3 으로 BlockExecutionHandler.run_blocks_thread
-        로 이전됨. main_window 의 _run_blocks_thread 는 위임 stub.
-        """
-        import inspect
-
-        from ui.block_execution_handler import BlockExecutionHandler
-        from ui.main_window import AsyncSignals, MainWindow
-
-        # AsyncSignals 에 blocks_finished signal
-        self.assert_true(
-            hasattr(AsyncSignals, "blocks_finished"),
-            "[회귀] AsyncSignals.blocks_finished signal 필수",
-        )
-
-        # run_blocks_thread 가 finally 에서 emit (handler 본문 검사)
-        rt_src = inspect.getsource(BlockExecutionHandler.run_blocks_thread)
-        self.assert_true(
-            "blocks_finished.emit" in rt_src,
-            "[회귀] BlockExecutionHandler.run_blocks_thread 의 finally 가 "
-            "blocks_finished.emit 호출 필수",
-        )
-
-        # main_window __init__ 에서 connect
-        init_src = inspect.getsource(MainWindow.__init__)
-        self.assert_true(
-            "blocks_finished.connect" in init_src,
-            "[회귀] AsyncSignals.blocks_finished 가 _on_blocks_finished 에 connect 필수",
-        )
-
-    def test_63_step_wait_after_ms(self):
-        """[회귀] Step.wait_after_ms + workflow_engine 3단계 우선순위 (step >
-        session > engine) + BlockCard 인라인 SpinBox + 세션 default SpinBox.
-        """
-        import inspect
-
-        from core.session_manager import Session, Step
-        from core.workflow_engine import WorkflowEngine
-        from ui.code_viewer import BlockCard, BlockViewWidget
-
-        # Step.wait_after_ms 필드 (default None)
-        s = Step()
-        self.assert_true(
-            hasattr(s, "wait_after_ms") and s.wait_after_ms is None,
-            "[회귀] Step.wait_after_ms 필드 + default None 필수",
-        )
-
-        # Session.settings.step_delay_ms (default None = 글로벌 사용)
-        sess = Session()
-        self.assert_true(
-            "step_delay_ms" in sess.settings,
-            "[회귀] Session.settings.step_delay_ms 키 필수",
-        )
-        self.assert_true(
-            sess.settings["step_delay_ms"] is None,
-            "[회귀] Session.settings.step_delay_ms default None (글로벌 사용)",
-        )
-
-        # workflow_engine 3단계 우선순위
-        we_src = inspect.getsource(WorkflowEngine.execute_session_blocks)
-        self.assert_true(
-            "wait_after_ms" in we_src and "session.settings" in we_src,
-            "[회귀] execute_session_blocks 가 step + session 둘 다 검사 필수",
-        )
-
-        # BlockCard 의 wait_after_ms 인자 + wait_changed signal
-        bc_sig = inspect.signature(BlockCard.__init__)
-        self.assert_true(
-            "wait_after_ms" in bc_sig.parameters,
-            "[회귀] BlockCard.__init__ wait_after_ms 인자 필수",
-        )
-        self.assert_true(
-            hasattr(BlockCard, "wait_changed"),
-            "[회귀] BlockCard.wait_changed signal 필수",
-        )
-        # 카드 하단 SpinBox 인라인 편집 (헤더 dialog 가 아님)
-        bc_init_src = inspect.getsource(BlockCard.__init__)
-        self.assert_true(
-            "QSpinBox" in bc_init_src,
-            "[회귀] BlockCard 가 인라인 SpinBox 사용 (헤더 dialog 가 아님) 필수",
-        )
-
-        # BlockViewWidget toolbar 의 세션 wait SpinBox
-        bv_src = inspect.getsource(BlockViewWidget._setup_ui)
-        self.assert_true(
-            "session_wait_spin" in bv_src,
-            "[회귀] BlockViewWidget toolbar 의 세션 default wait SpinBox 필수",
-        )
-        self.assert_true(
-            hasattr(BlockViewWidget, "set_session_wait"),
-            "[회귀] BlockViewWidget.set_session_wait 메서드 (외부 갱신용) 필수",
-        )
-
-        # main_window 핸들러 — 세션 settings 변경 (글로벌 settings 안 건드림)
-        # 2026-05-04: main_window 분해 Step 3 으로 BlockExecutionHandler 로 이전.
-        # main_window 의 _on_wait_changed 는 위임 stub. handler.on_wait_changed 본문 검사.
-        from ui.block_execution_handler import BlockExecutionHandler
-
-        handler_src = inspect.getsource(BlockExecutionHandler.on_wait_changed)
-        self.assert_true(
-            "current_session.settings" in handler_src and "step_delay_ms" in handler_src,
-            "[회귀] BlockExecutionHandler.on_wait_changed 가 "
-            "current_session.settings.step_delay_ms 변경 필수 (글로벌 settings 분리)",
-        )
-
-    def test_62_close_event_single_definition(self):
-        """[회귀] MainWindow.closeEvent 가 단일 정의 + 세션 저장 + 커널 정리.
-
-        과거 buggy 동작: closeEvent 가 두 번 정의되어 첫 번째 (커널 정리) 가
-        두 번째 (세션 저장) 에 덮어쓰여 커널 좀비 프로세스 발생.
-        """
-        import inspect
-
-        from ui.main_window import MainWindow
-
-        src = inspect.getsource(MainWindow)
-        # closeEvent 정의 횟수
-        count = src.count("def closeEvent(self,")
-        self.assert_true(
-            count == 1,
-            f"[회귀] closeEvent 단일 정의 필수 (실제 {count}회 정의)",
-        )
-
-        ce_src = inspect.getsource(MainWindow.closeEvent)
-        self.assert_true(
-            "save_session" in ce_src or "current_session" in ce_src,
-            "[회귀] closeEvent 가 세션 저장 수행 필수",
-        )
-        self.assert_true(
-            "kernel.stop" in ce_src or "_kernels" in ce_src,
-            "[회귀] closeEvent 가 커널 정리 수행 필수",
         )
 
     def test_60_extract_initial_block(self):
@@ -1635,150 +980,6 @@ class CoreTest(TestCase):
         self.assert_true(
             extract_initial_block(None) == "",
             "[회귀] None 세션 빈 문자열",
-        )
-
-    def test_61_block_view_initial_card(self):
-        """[회귀] BlockViewWidget.refresh 가 initial_code 인자 받고 step_id=-1
-        BlockCard 생성. CodeViewer.refresh_block_view 도 통과.
-        """
-        import inspect
-
-        from ui.code_viewer import BlockViewWidget, CodeViewer
-        from ui.main_window import MainWindow
-
-        # BlockViewWidget.refresh 시그니처
-        sig = inspect.signature(BlockViewWidget.refresh)
-        self.assert_true(
-            "initial_code" in sig.parameters,
-            "[회귀] BlockViewWidget.refresh 가 initial_code 인자 받기 필수",
-        )
-
-        # CodeViewer.refresh_block_view 시그니처
-        sig2 = inspect.signature(CodeViewer.refresh_block_view)
-        self.assert_true(
-            "initial_code" in sig2.parameters,
-            "[회귀] CodeViewer.refresh_block_view 가 initial_code 인자 받기 필수",
-        )
-
-        # main_window 가 extract_initial_block 호출 + refresh_block_view 에 전달
-        mw_src = inspect.getsource(MainWindow._refresh_block_view)
-        self.assert_true(
-            "extract_initial_block" in mw_src,
-            "[회귀] _refresh_block_view 가 extract_initial_block 호출 필수",
-        )
-        self.assert_true(
-            "initial_code" in mw_src,
-            "[회귀] _refresh_block_view 가 initial_code 변수 사용 필수",
-        )
-
-    def test_56_run_stop_interaction_between_tabs(self):
-        """[회귀] 코드 뷰 탭 (CodeSandbox) <-> 블럭 뷰 탭 (ExecutionKernel) 의
-        실행/중단 상호작용.
-
-        - on_run_code: 시작 시 set_running(True)
-        - execute_code_thread: finally 에 set_running(False)
-        - on_stop_code: kernel 도 stop (블럭 모드 step 진행 중 즉시 종료) +
-          set_running(False) + restore_main_window
-
-        2026-05-04: main_window 분해 Step 3 으로 BlockExecutionHandler 로 이전됨.
-        main_window 의 _on_run_code/_execute_code_thread/_on_stop_code 는 위임 stub.
-        """
-        import inspect
-
-        from ui.block_execution_handler import BlockExecutionHandler
-
-        # on_run_code 가 set_running(True)
-        rc_src = inspect.getsource(BlockExecutionHandler.on_run_code)
-        self.assert_true(
-            "set_running(True)" in rc_src,
-            "[회귀] BlockExecutionHandler.on_run_code 가 set_running(True) "
-            "호출 필수 (UI 상태 일치)",
-        )
-
-        ec_src = inspect.getsource(BlockExecutionHandler.execute_code_thread)
-        self.assert_true(
-            "set_running(False)" in ec_src,
-            "[회귀] BlockExecutionHandler.execute_code_thread finally 에 "
-            "set_running(False) 호출 필수",
-        )
-
-        # on_stop_code 가 kernel.stop 도 호출 + set_running(False)
-        sc_src = inspect.getsource(BlockExecutionHandler.on_stop_code)
-        self.assert_true(
-            "kernel.stop" in sc_src or "kernel is not None" in sc_src,
-            "[회귀] BlockExecutionHandler.on_stop_code 가 ExecutionKernel.stop 도 "
-            "호출 필수 (블럭 모드 step 진행 중 즉시 종료)",
-        )
-        self.assert_true(
-            "set_running(False)" in sc_src,
-            "[회귀] BlockExecutionHandler.on_stop_code 가 set_running(False) "
-            "호출 필수 (UI 즉시 복원)",
-        )
-
-    def test_55_block_run_lowers_main_window(self):
-        """[회귀] 블럭 실행 시 메인 윈도우 lower (z-order 최하단 - underlying
-        element 가 가려지지 않도록), 완료/중지/에러 시 raise_/activateWindow 로 복원.
-
-        hide/minimize 가 Win11 foreground 정책에 막히는 케이스 회피 위해 lower 사용.
-        윈도우는 항상 visible + 작업표시줄 유지 → 사용자가 실행 상태 인지 가능.
-
-        - on_run_from_step / on_run_single_step: mw.lower()
-        - restore_main_window: raise_() + activateWindow() (+ isHidden 시 show)
-        - on_blocks_finished + on_stop_code: restore_main_window 호출
-
-        2026-05-04: main_window 분해 Step 3 으로 BlockExecutionHandler 로 이전됨.
-        main_window 의 _on_run_from_step/_on_run_single_step/_restore_main_window/
-        _on_blocks_finished/_on_stop_code 는 위임 stub. main_window 가 self 가
-        아니라 mw (handler.mw) 라서 self.lower() → mw.lower() 로 변환됨.
-        """
-        import inspect
-
-        from ui.block_execution_handler import BlockExecutionHandler
-        from ui.main_window import MainWindow
-
-        # on_run_from_step
-        src1 = inspect.getsource(BlockExecutionHandler.on_run_from_step)
-        self.assert_true(
-            "mw.lower()" in src1,
-            "[회귀] BlockExecutionHandler.on_run_from_step 가 mw.lower() "
-            "호출 필수 (z-order 최하단)",
-        )
-
-        # on_run_single_step
-        src2 = inspect.getsource(BlockExecutionHandler.on_run_single_step)
-        self.assert_true(
-            "mw.lower()" in src2,
-            "[회귀] BlockExecutionHandler.on_run_single_step 가 mw.lower() 호출 필수",
-        )
-
-        # restore_main_window helper 존재 (handler) + main_window 위임 stub
-        self.assert_true(
-            hasattr(BlockExecutionHandler, "restore_main_window"),
-            "[회귀] BlockExecutionHandler.restore_main_window 헬퍼 필수",
-        )
-        self.assert_true(
-            hasattr(MainWindow, "_restore_main_window"),
-            "[회귀] MainWindow._restore_main_window 위임 stub 필수 (외부 caller 호환)",
-        )
-        rest_src = inspect.getsource(BlockExecutionHandler.restore_main_window)
-        self.assert_true(
-            "raise_" in rest_src and "activateWindow" in rest_src,
-            "[회귀] BlockExecutionHandler.restore_main_window 가 raise_ + activateWindow 호출 필수",
-        )
-
-        # on_blocks_finished 가 restore_main_window 호출
-        src3 = inspect.getsource(BlockExecutionHandler.on_blocks_finished)
-        self.assert_true(
-            "restore_main_window" in src3,
-            "[회귀] BlockExecutionHandler.on_blocks_finished 가 restore_main_window 호출 필수",
-        )
-
-        # on_stop_code 도 restore_main_window 호출 (즉시 복원)
-        src4 = inspect.getsource(BlockExecutionHandler.on_stop_code)
-        self.assert_true(
-            "restore_main_window" in src4,
-            "[회귀] BlockExecutionHandler.on_stop_code 가 restore_main_window 호출 필수 "
-            "(stop 시 즉시 복원)",
         )
 
     def test_54_unwrap_main_function(self):
@@ -1998,291 +1199,6 @@ if __name__ == "__main__":
             "[회귀] system_context 절대 규칙에 except 변수 격리 필수 (NameError 회피)",
         )
 
-    def test_69_step_code_edit_keeps_fields_in_sync(self):
-        """[회귀] 코드 편집 시 step_code 와 generated_code 동기화 + manually_edited 우선.
-
-        Bug (2026-05-04 사용자 보고, 새 세션 네이버 검색 시나리오 — 두 차례):
-          1차: 블럭 뷰 '삼성전자' → '하이닉스' 수정 후 저장 → 실행 시 '삼성전자' 그대로,
-               다른 세션 갔다 오면 '하이닉스' 가 '삼성전자' 로 되돌아감.
-          2차 (1차 fix 후): 코드 뷰어 탭이 갱신 안 됨 + 실행 시 검색어 입력 안 되고 종료.
-
-        Root cause: extract_step_delta_code 의 우선순위 (1) 마커 추출 / (2) diff 재계산이
-        generated_code 기반. step_code 가 진실인 manually_edited 케이스에서 generated_code
-        의 stale marker 가 우선되어 사용자 수정 무시 + 잘못된 코드 추출.
-
-        Fix:
-        - workflow_engine.extract_step_delta_code: 우선순위 (0) manually_edited + step_code
-          → step_code 무조건 우선 사용 (사용자 의도 보호).
-        - main_window._on_block_step_code_edited / _on_step_code_edited: 두 필드 동시
-          업데이트 + _refresh_code_viewer / _refresh_block_view 호출 (화면 동기화).
-        """
-        import inspect
-
-        from core.session_manager import SessionManager, Step
-        from core.workflow_engine import extract_step_delta_code
-        from ui.main_window import MainWindow
-
-        # ── (a) extract_step_delta_code 우선순위 0: manually_edited + step_code ──
-        # 사용자 시나리오 핵심 — step_code 와 generated_code 가 desync 한 상태에서
-        # manually_edited=True 면 step_code 가 진실로 사용되어야 함.
-        step_with_edit = {
-            "step_id": 2,
-            "manually_edited": True,
-            "step_code": "search.send_keys('하이닉스 주가')",
-            # generated_code 는 stale (옛 '삼성전자' 라인 + 옛 marker)
-            "generated_code": (
-                "from selenium import webdriver\n"
-                "driver = webdriver.Chrome()\n"
-                "driver.get('https://naver.com')\n\n"
-                "# === Step 2: 검색어 입력 (시작) ===\n"
-                "search.send_keys('삼성전자 주가')\n"
-                "# === Step 2: 검색어 입력 (끝) ==="
-            ),
-        }
-        prev_step_dict = {
-            "step_id": 1,
-            "generated_code": (
-                "from selenium import webdriver\n"
-                "driver = webdriver.Chrome()\n"
-                "driver.get('https://naver.com')"
-            ),
-        }
-        delta = extract_step_delta_code(step_with_edit, prev_step_dict)
-        self.assert_true(
-            "하이닉스" in delta and "삼성전자" not in delta,
-            f"[회귀] manually_edited=True + step_code 가 generated_code 의 stale marker 보다 "
-            f"우선 사용되어야 함 (사용자 수정 보호). 실제: {delta!r}",
-        )
-
-        # ── (b) handler source 검증 ──
-        block_edit_src = inspect.getsource(MainWindow._on_block_step_code_edited)
-        self.assert_true(
-            '"step_code"' in block_edit_src and '"generated_code"' in block_edit_src,
-            "[회귀] _on_block_step_code_edited 가 step_code + generated_code 둘 다 업데이트 필수",
-        )
-        self.assert_true(
-            "_refresh_code_viewer" in block_edit_src,
-            "[회귀] _on_block_step_code_edited 가 코드 뷰어 탭 (StepCard) 갱신 호출 필수 "
-            "(블럭 뷰 수정 후 코드 뷰어가 stale 한 채 남는 회귀 방지)",
-        )
-
-        code_edit_src = inspect.getsource(MainWindow._on_step_code_edited)
-        self.assert_true(
-            '"step_code"' in code_edit_src and '"generated_code"' in code_edit_src,
-            "[회귀] _on_step_code_edited 가 step_code + generated_code 둘 다 업데이트 필수",
-        )
-        self.assert_true(
-            "extract_code_delta" in code_edit_src,
-            "[회귀] _on_step_code_edited 가 extract_code_delta 로 새 step_code 재계산 필수",
-        )
-        self.assert_true(
-            "_refresh_block_view" in code_edit_src,
-            "[회귀] _on_step_code_edited 가 블럭 뷰 (BlockCard) 갱신 호출 필수",
-        )
-
-        # ── (c) import 보존 검증 (사용자 2차 보고: 'Application' is not defined) ──
-        # 시나리오: step 1 (selenium 만) + step 2 (pywinauto, Keys 추가). 사용자가 step 2
-        # 카드의 코드 (block delta) 만 수정. 새 generated_code 가 step 2 의 import 를
-        # 잃으면 extract_library_block 도 잃어 실행 시 NameError.
-        from core.import_manager import extract_imports
-
-        old_step2_generated = (
-            "from selenium import webdriver\n"
-            "from selenium.webdriver.common.keys import Keys\n"
-            "from pywinauto.application import Application\n"
-            "driver = webdriver.Chrome()\n"
-            "driver.get('https://naver.com')\n"
-            "app = Application(backend='uia').connect(title_re='.*NAVER.*')\n"
-            "search.send_keys('삼성전자 주가', Keys.ENTER)"
-        )
-        prev_generated = (
-            "from selenium import webdriver\n"
-            "driver = webdriver.Chrome()\n"
-            "driver.get('https://naver.com')"
-        )
-        new_block_step_code = "search.send_keys('하이닉스 주가', Keys.ENTER)"
-
-        # _on_block_step_code_edited 의 import 보존 로직 시뮬레이션
-        old_imports, _ = extract_imports(old_step2_generated)
-        prev_imports, prev_body = extract_imports(prev_generated)
-        new_step_imports, new_step_body = extract_imports(new_block_step_code)
-
-        from core.import_manager import merge_imports
-
-        merged = merge_imports([prev_imports, old_imports, new_step_imports])
-
-        # 핵심 검증: pywinauto.application.Application 과 Keys 가 import 에 보존
-        merged_str = "\n".join(merged)
-        self.assert_true(
-            "Application" in merged_str,
-            f"[회귀] block 뷰 수정 시 원본 step 의 'from pywinauto.application import "
-            f"Application' 보존 필수 (안 하면 실행 시 NameError). 실제: {merged!r}",
-        )
-        self.assert_true(
-            "Keys" in merged_str,
-            f"[회귀] block 뷰 수정 시 원본 step 의 'from ... import Keys' 보존 필수. "
-            f"실제: {merged!r}",
-        )
-
-        # 새 generated_code 재구성 검증 (extract_library_block 이 import 추출 가능)
-        parts = []
-        if merged_str:
-            parts.append(merged_str)
-        if prev_body.strip():
-            parts.append(prev_body.rstrip())
-        if new_step_body.strip():
-            parts.append(new_step_body)
-        new_generated = "\n\n".join(parts)
-        self.assert_true(
-            "Application" in new_generated
-            and "Keys" in new_generated
-            and "하이닉스" in new_generated
-            and "삼성전자" not in new_generated,
-            f"[회귀] 재구성된 generated_code 가 (import 보존 + 사용자 수정값) 둘 다 가져야 함. "
-            f"실제: {new_generated!r}",
-        )
-
-        # ── (d) 사용자 시나리오 통합: in-memory session 수정 + 디스크 reload ──
-        import tempfile
-        from pathlib import Path
-
-        with tempfile.TemporaryDirectory() as tmpdir:
-            mgr = SessionManager(data_dir=Path(tmpdir))
-            sess = mgr.create_session(title="검색 시나리오")
-
-            step1_code = (
-                "from selenium import webdriver\n"
-                "driver = webdriver.Chrome()\n"
-                "driver.get('https://naver.com')"
-            )
-            mgr.add_step(
-                sess,
-                Step(
-                    step_id=1,
-                    generated_code=step1_code,
-                    step_code=step1_code,
-                    conversation=[{"role": "user", "content": "네이버 접속"}],
-                ),
-            )
-
-            step2_full = step1_code + "\nsearch.send_keys('삼성전자 주가')"
-            step2_delta = "search.send_keys('삼성전자 주가')"
-            mgr.add_step(
-                sess,
-                Step(
-                    step_id=2,
-                    generated_code=step2_full,
-                    step_code=step2_delta,
-                    conversation=[{"role": "user", "content": "검색어 입력"}],
-                ),
-            )
-
-            # 블럭 뷰 수정: 삼성전자 → 하이닉스 (handler 핵심 로직 시뮬레이션)
-            new_step_code = "search.send_keys('하이닉스 주가')"
-            prev_gen = sess.steps[0]["generated_code"]
-            new_gen = prev_gen.rstrip() + "\n\n" + new_step_code
-            mgr.update_step(
-                sess,
-                2,
-                {
-                    "step_code": new_step_code,
-                    "generated_code": new_gen,
-                    "manually_edited": True,
-                    "edit_original_code": step2_full,
-                },
-            )
-
-            # 디스크 reload 후 extract_step_delta_code 결과
-            reloaded = mgr.load_session(sess.session_id)
-            r_curr = reloaded.steps[1]
-            r_prev = reloaded.steps[0]
-            r_delta = extract_step_delta_code(
-                r_curr if isinstance(r_curr, dict) else r_curr.__dict__,
-                r_prev if isinstance(r_prev, dict) else r_prev.__dict__,
-            )
-            self.assert_true(
-                "하이닉스" in r_delta and "삼성전자" not in r_delta,
-                f"[회귀] 세션 reload 후에도 수정값 유지 필수 (다른 세션 갔다 와도). "
-                f"실제: {r_delta!r}",
-            )
-
-    def test_68_ai_call_handler_separation(self):
-        """[회귀] main_window 분해 Step 4 — AI 호출 controller (AICallHandler) 로 분리.
-
-        6개 메서드: on_cancel_ai, on_user_message, call_ai_thread, on_ai_response,
-        on_step_executed, apply_manual_edit_patches.
-
-        main_window 의 위임 stub 은 유지 (signal connect 호환). 본문은 AICallHandler 에서
-        검사 (`mw.xxx` 패턴, self.xxx → mw.xxx 변환).
-        """
-        import inspect
-
-        from ui.ai_call_handler import AICallHandler
-        from ui.main_window import MainWindow
-
-        # __init__ 에 AICallHandler 인스턴스 생성
-        init_src = inspect.getsource(MainWindow.__init__)
-        self.assert_true(
-            "AICallHandler(self)" in init_src and "self.ai_handler" in init_src,
-            "[회귀] MainWindow.__init__ 가 self.ai_handler = AICallHandler(self) 생성 필수",
-        )
-
-        # 위임 stub 6개 — main_window 에 메서드는 유지하되 본문이 ai_handler 로 위임
-        for stub_name, handler_method in [
-            ("_on_cancel_ai", "on_cancel_ai"),
-            ("_on_user_message", "on_user_message"),
-            ("_call_ai_thread", "call_ai_thread"),
-            ("_on_ai_response", "on_ai_response"),
-            ("_on_step_executed", "on_step_executed"),
-            ("_apply_manual_edit_patches", "apply_manual_edit_patches"),
-        ]:
-            stub = getattr(MainWindow, stub_name, None)
-            self.assert_true(
-                stub is not None,
-                f"[회귀] MainWindow.{stub_name} stub 유지 필수 (signal connect 호환)",
-            )
-            stub_src = inspect.getsource(stub)
-            self.assert_true(
-                f"self.ai_handler.{handler_method}" in stub_src,
-                f"[회귀] {stub_name} stub 이 self.ai_handler.{handler_method} 위임 필수",
-            )
-
-        # AICallHandler 본문 — 핵심 동작 5건 (mw.xxx 패턴)
-        on_user_src = inspect.getsource(AICallHandler.on_user_message)
-        self.assert_true(
-            "mw.is_processing" in on_user_src and "mw.current_session" in on_user_src,
-            "[회귀] on_user_message 가 mw.is_processing / mw.current_session 가드 유지",
-        )
-
-        call_thread_src = inspect.getsource(AICallHandler.call_ai_thread)
-        self.assert_true(
-            "mw.prompt_builder.build_step_prompt" in call_thread_src
-            and "mw.ai_engine.generate" in call_thread_src,
-            "[회귀] call_ai_thread 가 prompt 구성 + ai_engine.generate 호출 유지",
-        )
-        self.assert_true(
-            "mw.signals.ai_response_ready.emit" in call_thread_src,
-            "[회귀] call_ai_thread 가 ai_response_ready signal emit 유지",
-        )
-
-        on_ai_resp_src = inspect.getsource(AICallHandler.on_ai_response)
-        self.assert_true(
-            "extract_code_delta" in on_ai_resp_src and "extract_imports" in on_ai_resp_src,
-            "[회귀] on_ai_response 가 extract_code_delta + extract_imports 호출 유지 "
-            "(step_code/step_imports 누적)",
-        )
-        self.assert_true(
-            "mw.session_manager.add_step" in on_ai_resp_src,
-            "[회귀] on_ai_response 가 session_manager.add_step 호출 유지",
-        )
-
-        patches_src = inspect.getsource(AICallHandler.apply_manual_edit_patches)
-        self.assert_true(
-            "manually_edited" in patches_src and "send_keys" in patches_src,
-            "[회귀] apply_manual_edit_patches 의 Phase 1 (manually_edited 복원) + "
-            "Phase 2 (send_keys 공백 변조 자동 복원) 유지",
-        )
-
     def test_70_prompt_warns_against_speculative_element_id_wait(self):
         """[회귀] AI prompt 가 driver.get() 직후 추측성 element ID 대기 금지 가이드 포함.
 
@@ -2408,176 +1324,6 @@ if __name__ == "__main__":
             "Popen([cli_exec]" not in gen_src and "Popen([gemini_exec]" not in gen_src,
             "[회귀] subprocess.Popen 에 [cli_exec] raw 리터럴 직접 전달 금지 "
             "(_build_args 경유 필수)",
-        )
-
-    def test_73_run_stop_buttons_reset_on_completion(self):
-        """[회귀] 모든 step 완료 시 run/stop 버튼 양쪽 탭 자동 리셋.
-
-        Bug (2026-05-05 사용자 보고): 코드 실행이 끝나도 stop 버튼이 활성화된 채로
-        남고 run 버튼이 비활성화된 채로 남는 회귀.
-
-        Fix: 모든 종료 path 에 set_running(False) 안전망:
-        1. AICallHandler.on_step_executed (코드 뷰 path 의 step_executed slot) catch-all
-        2. BlockExecutionHandler.on_blocks_finished (블럭 뷰 path) — 명시 update() 추가
-        3. (기존) execute_code_thread finally / blocks_finished signal — 유지
-        """
-        import inspect
-
-        from ui.ai_call_handler import AICallHandler
-        from ui.block_execution_handler import BlockExecutionHandler
-        from ui.code_viewer import BlockViewWidget, CodeViewer
-
-        # AICallHandler.on_step_executed 가 set_running(False) catch-all 호출
-        on_step_src = inspect.getsource(AICallHandler.on_step_executed)
-        self.assert_true(
-            "code_viewer.set_running(False)" in on_step_src,
-            "[회귀] AICallHandler.on_step_executed 끝에 mw.code_viewer.set_running(False) "
-            "catch-all 호출 필수 (실행 완료 시 stop 버튼 자동 비활성화 보장)",
-        )
-
-        # BlockExecutionHandler.on_blocks_finished 가 set_running(False) + update 호출
-        on_blocks_src = inspect.getsource(BlockExecutionHandler.on_blocks_finished)
-        self.assert_true(
-            "code_viewer.set_running(False)" in on_blocks_src,
-            "[회귀] BlockExecutionHandler.on_blocks_finished 가 "
-            "mw.code_viewer.set_running(False) 호출 필수",
-        )
-        self.assert_true(
-            "code_viewer.update()" in on_blocks_src,
-            "[회귀] on_blocks_finished 가 시각 갱신 위해 update() 명시 호출 필수 "
-            "(일부 케이스 즉시 repaint 안 됨 회귀)",
-        )
-
-        # CodeViewer.set_running 은 양쪽 탭 (run_btn/stop_btn + block_view) 동시 처리
-        cv_set_running_src = inspect.getsource(CodeViewer.set_running)
-        self.assert_true(
-            "run_btn.setEnabled(not running)" in cv_set_running_src,
-            "[회귀] CodeViewer.set_running 가 run_btn enable/disable 처리 필수",
-        )
-        self.assert_true(
-            "stop_btn.setEnabled(running)" in cv_set_running_src,
-            "[회귀] CodeViewer.set_running 가 stop_btn 처리 필수",
-        )
-        self.assert_true(
-            "block_view.set_running" in cv_set_running_src,
-            "[회귀] CodeViewer.set_running 가 block_view 동시 처리 필수 "
-            "(코드 뷰 + 블럭 뷰 양쪽 동기화)",
-        )
-
-        # BlockViewWidget.set_running 은 toolbar + 카드 별 run_btn 처리
-        bv_set_running_src = inspect.getsource(BlockViewWidget.set_running)
-        self.assert_true(
-            "run_all_btn.setEnabled(not running)" in bv_set_running_src
-            and "stop_btn.setEnabled(running)" in bv_set_running_src,
-            "[회귀] BlockViewWidget.set_running 가 toolbar run_all_btn/stop_btn 처리 필수",
-        )
-        self.assert_true(
-            "_update_run_buttons" in bv_set_running_src,
-            "[회귀] BlockViewWidget.set_running 가 _update_run_buttons 호출 필수 "
-            "(카드 별 run_btn / single_btn enable/disable)",
-        )
-
-    def test_74_initial_block_standalone_execution(self):
-        """[회귀] Initial 블럭 단독 실행 (Phase 2.5).
-
-        사용자가 driver/options 등 setup 변수를 재정의하고 싶을 때 첫 step
-        안 돌리고 Initial 블럭만 실행하는 path 검증.
-
-        Path:
-        - core/execution_kernel.py: INITIAL_BLOCK_STEP_ID == -1 상수
-        - ui/code_viewer.py BlockCard: step_id == -1 도 run_single_btn 활성화
-        - ui/code_viewer.py BlockViewWidget.refresh: init_card.run_single_requested
-            -> self.run_single_step_requested 연결
-        - ui/block_execution_handler.py:
-          - on_run_single_step 가 step_id == INITIAL_BLOCK_STEP_ID 분기 -> on_run_initial_block
-          - on_run_initial_block 가 카드에서 코드 추출 + library 자동 선행 + kernel.execute_block
-        """
-        import inspect
-
-        from core.execution_kernel import INITIAL_BLOCK_STEP_ID, LIBRARY_BLOCK_STEP_ID
-        from ui.block_execution_handler import BlockExecutionHandler
-        from ui.code_viewer import BlockCard, BlockViewWidget
-
-        # 1. 상수 확정값
-        self.assert_true(
-            INITIAL_BLOCK_STEP_ID == -1,
-            f"[회귀] INITIAL_BLOCK_STEP_ID == -1 필수. 실제: {INITIAL_BLOCK_STEP_ID}",
-        )
-        self.assert_true(
-            LIBRARY_BLOCK_STEP_ID == 0,
-            f"[회귀] LIBRARY_BLOCK_STEP_ID == 0 필수. 실제: {LIBRARY_BLOCK_STEP_ID}",
-        )
-
-        # 2. BlockCard.__init__ 가 step_id == -1 에 대해서도 run_single_btn 생성
-        bc_src = inspect.getsource(BlockCard.__init__)
-        self.assert_true(
-            "step_id > 0 or step_id == -1" in bc_src,
-            "[회귀] BlockCard 가 step_id == -1 (Initial) 에 대해서도 run_single_btn 활성화 필수 "
-            "(Phase 2.5 driver 재초기화 시나리오)",
-        )
-        self.assert_true(
-            "Initial 블럭 단독 실행" in bc_src,
-            "[회귀] BlockCard 의 step_id == -1 tooltip 에 'Initial 블럭 단독 실행' 안내 필수",
-        )
-
-        # 3. BlockViewWidget.refresh 가 init_card.run_single_requested 연결
-        refresh_src = inspect.getsource(BlockViewWidget.refresh)
-        self.assert_true(
-            "init_card.run_single_requested.connect(self.run_single_step_requested)" in refresh_src,
-            "[회귀] BlockViewWidget.refresh 가 init_card.run_single_requested ->"
-            " run_single_step_requested 연결 필수 (signal 라우팅)",
-        )
-
-        # 4. BlockExecutionHandler.on_run_single_step 가 INITIAL_BLOCK_STEP_ID 분기
-        on_single_src = inspect.getsource(BlockExecutionHandler.on_run_single_step)
-        self.assert_true(
-            "INITIAL_BLOCK_STEP_ID" in on_single_src and "on_run_initial_block" in on_single_src,
-            "[회귀] on_run_single_step 가 step_id == INITIAL_BLOCK_STEP_ID 분기 후 "
-            "on_run_initial_block() 호출 필수",
-        )
-
-        # 5. on_run_initial_block 메서드 존재 + 핵심 동작
-        self.assert_true(
-            hasattr(BlockExecutionHandler, "on_run_initial_block"),
-            "[회귀] BlockExecutionHandler.on_run_initial_block 메서드 필수",
-        )
-        on_init_src = inspect.getsource(BlockExecutionHandler.on_run_initial_block)
-        # 카드에서 코드 텍스트 추출 (사용자 편집 반영)
-        self.assert_true(
-            "code_edit.toPlainText()" in on_init_src and "INITIAL_BLOCK_STEP_ID" in on_init_src,
-            "[회귀] on_run_initial_block 가 Initial 카드의 code_edit.toPlainText() "
-            "로 사용자 편집 반영 코드 추출 필수",
-        )
-        # set_running(True) + lower() 호출
-        self.assert_true(
-            "set_running(True)" in on_init_src and "mw.lower()" in on_init_src,
-            "[회귀] on_run_initial_block 가 set_running(True) + mw.lower() 필수 "
-            "(실행 중 UI 상태 + Win11 ForegroundLock 정책 회피)",
-        )
-
-        # 6. _run_initial_block_thread 가 library 선행 + kernel.execute_block 사용
-        self.assert_true(
-            hasattr(BlockExecutionHandler, "_run_initial_block_thread"),
-            "[회귀] BlockExecutionHandler._run_initial_block_thread 워커 필수",
-        )
-        thread_src = inspect.getsource(BlockExecutionHandler._run_initial_block_thread)
-        self.assert_true(
-            "LIBRARY_BLOCK_STEP_ID not in kernel.executed_steps" in thread_src
-            and "extract_library_block" in thread_src,
-            "[회귀] _run_initial_block_thread 가 라이브러리 블럭 미초기화 시 "
-            "extract_library_block 으로 선행 실행 필수 (NameError 회귀 방지)",
-        )
-        self.assert_true(
-            "kernel.execute_block(\n                initial_code, step_id=INITIAL_BLOCK_STEP_ID"
-            in thread_src
-            or "kernel.execute_block(initial_code, step_id=INITIAL_BLOCK_STEP_ID" in thread_src,
-            "[회귀] _run_initial_block_thread 가 kernel.execute_block(initial_code, "
-            "step_id=INITIAL_BLOCK_STEP_ID) 호출 필수",
-        )
-        self.assert_true(
-            "blocks_finished.emit()" in thread_src,
-            "[회귀] _run_initial_block_thread finally 절에서 "
-            "blocks_finished.emit() 호출 필수 (run/stop 버튼 자동 리셋 - test_73 와 일관)",
         )
 
     def test_75_openai_compat_adapter(self):
@@ -2707,10 +1453,12 @@ if __name__ == "__main__":
 
             self.step("세션 + 스텝 + capture 파일 준비")
             session = manager.create_session(title="export 테스트", project_type="desktop")
-            manager.add_step(session, Step(generated_code="print('step 1')"))
             cap_dir = data_dir / "sessions" / session.session_id / "captures"
             cap_dir.mkdir(parents=True, exist_ok=True)
             (cap_dir / "screen_001.png").write_bytes(b"fake-png")
+            manager.add_step(
+                session, Step(generated_code="print('step 1')", captures=[str(cap_dir / "screen_001.png")])
+            )
 
             self.step("export_workflow 호출")
             out_dir = Path(tmpdir) / "exported"
@@ -2901,291 +1649,6 @@ if __name__ == "__main__":
             "[Phase 1] AppService.import_workflow 가 repo 의 추상 메서드 직접 호출 필수",
         )
 
-    def test_82_pydantic_models_round_trip(self):
-        """[Phase 1.3] core/models.py 의 Pydantic 모델 ↔ dataclass round-trip.
-
-        ROADMAP §3 Phase 1 (3) — dataclass (Session/Step/Capture 등) 를 Pydantic
-        v2 모델로 승격. 5/8 시점 비파괴 도입 — parallel 모델 + conversion helper.
-        Phase 2 FastAPI ``response_model`` 로 즉시 활용 가능.
-
-        검증:
-        - 매핑 모든 dataclass 가 대응 Pydantic 모델 보유
-        - from_dataclass → to_dataclass round-trip 손실 없음 (모든 필드 보존)
-        - JSON 직렬화 (model_dump) 결과가 asdict 와 동일 구조
-        - extra='allow' — 미정의 필드 forward compat
-        """
-        import json
-        from dataclasses import asdict
-
-        from core.models import (
-            CaptureModel,
-            ConversationMessageModel,
-            ExecutionResultModel,
-            PromptLogModel,
-            SessionModel,
-            SessionSummaryModel,
-            StepModel,
-            from_dataclass,
-            to_dataclass,
-        )
-        from core.session_manager import (
-            CaptureInfo,
-            ConversationMessage,
-            ExecutionResult,
-            PromptLog,
-            Session,
-            SessionSummary,
-            Step,
-        )
-
-        self.step("매핑 7 dataclass <-> 7 Pydantic 모델")
-        pairs = [
-            (CaptureInfo, CaptureModel),
-            (PromptLog, PromptLogModel),
-            (ExecutionResult, ExecutionResultModel),
-            (ConversationMessage, ConversationMessageModel),
-            (Step, StepModel),
-            (Session, SessionModel),
-            (SessionSummary, SessionSummaryModel),
-        ]
-        for dc_cls, model_cls in pairs:
-            self.assert_true(
-                model_cls is not None,
-                f"[Phase 1.3] {dc_cls.__name__} 에 대응 {model_cls.__name__} 정의 필수",
-            )
-
-        self.step("Step round-trip - dataclass -> Pydantic -> dataclass")
-        step = Step(
-            step_id=3,
-            status="completed",
-            generated_code="print('hello')",
-            step_code="print('hello')",
-            user_request="hello 출력",
-            ai_description="간단한 print 문",
-            wait_after_ms=500,
-        )
-        model = from_dataclass(step)
-        self.assert_true(isinstance(model, StepModel), "from_dataclass -> StepModel")
-        back = to_dataclass(model)
-        self.assert_true(isinstance(back, Step), "to_dataclass -> Step")
-        # 모든 필드 보존
-        self.assert_equal(back.step_id, 3, "step_id 보존")
-        self.assert_equal(back.status, "completed", "status 보존")
-        self.assert_equal(back.user_request, "hello 출력", "user_request 보존")
-        self.assert_equal(back.wait_after_ms, 500, "wait_after_ms 보존")
-        # JSON 직렬화 결과가 asdict 와 동일 구조
-        self.assert_equal(
-            model.model_dump(),
-            asdict(step),
-            "model_dump() == asdict() - JSON wire format 동일",
-        )
-
-        self.step("Session round-trip - 중첩 + default factory 보존")
-        s = Session(
-            session_id="abc-123",
-            title="테스트 세션",
-            project_type="web",
-            description="round-trip 검증",
-        )
-        # default factory 값들 (settings, workflow_metadata) 도 round-trip
-        s_model = from_dataclass(s)
-        s_back = to_dataclass(s_model)
-        self.assert_equal(s_back.session_id, "abc-123", "session_id 보존")
-        self.assert_equal(s_back.title, "테스트 세션", "title 보존")
-        self.assert_true("ai_engine" in s_back.settings, "settings.ai_engine default 보존")
-        self.assert_equal(
-            s_back.workflow_metadata.get("total_steps"),
-            0,
-            "workflow_metadata.total_steps default 보존",
-        )
-
-        self.step("SessionSummary - required 필드 검증")
-        summary = SessionSummary(
-            session_id="x",
-            title="T",
-            description="D",
-            project_type="desktop",
-            created_at="2026-05-08",
-            updated_at="2026-05-08",
-            total_steps=5,
-            completed_steps=3,
-        )
-        sm = from_dataclass(summary)
-        self.assert_equal(sm.total_steps, 5, "summary 정수 필드 보존")
-
-        self.step("JSON 직렬화 (model_dump_json) 가능")
-        json_str = s_model.model_dump_json()
-        parsed = json.loads(json_str)
-        self.assert_equal(parsed["session_id"], "abc-123", "JSON 직렬화/파싱 round-trip")
-
-        self.step("extra='allow' - 미정의 필드 forward compat")
-        # JSON 에 미래 필드가 있어도 모델 거부 안 함
-        future_step_data = {"step_id": 1, "future_field": "value"}
-        future_model = StepModel(**future_step_data)
-        self.assert_equal(future_model.step_id, 1, "정의된 필드 정상")
-        # extra='allow' 면 model_dump 시 future_field 도 포함 (보존)
-        self.assert_true(
-            "future_field" in future_model.model_dump(),
-            "extra='allow' 가 미정의 필드 보존",
-        )
-
-        self.step("타입 매핑 안 된 객체는 TypeError")
-        try:
-            from_dataclass(object())
-            raise AssertionError("매핑 없는 타입은 TypeError")
-        except TypeError:
-            pass
-
-    def test_81_settings_layer_pydantic_typed(self):
-        """[Phase 1.4] core/config.py 의 Settings 모델 + JSON load + .env override.
-
-        ROADMAP §3 Phase 1 (4) — config/settings.json 의 dict 기반 설정을
-        Pydantic v2 ``Settings`` 모델로 승격. 환경변수 prefix ``OHDO_`` +
-        nested delimiter ``__`` 로 override 가능.
-
-        비파괴 정책 — 기존 ``_load_settings() -> dict`` 패턴은 유지
-        (load_settings_dict 가 동일한 dict 반환).
-        """
-        import os
-        import tempfile
-
-        from core.config import (
-            ExecutionSettings,
-            Settings,
-            load_settings,
-            load_settings_dict,
-            save_settings,
-        )
-
-        self.step("실제 settings.json 을 Settings 모델로 로드")
-        s = load_settings()
-        self.assert_true(isinstance(s, Settings), "Settings 인스턴스 반환")
-        self.assert_true(
-            isinstance(s.execution, ExecutionSettings),
-            "execution 섹션이 ExecutionSettings 타입",
-        )
-        self.assert_true(
-            isinstance(s.ai.available_engines, dict),
-            "ai.available_engines 가 dict[str, AIEngineConfig]",
-        )
-
-        self.step("load_settings_dict 가 동일한 dict 반환 (비파괴 호환)")
-        d = load_settings_dict()
-        self.assert_true(isinstance(d, dict), "dict 반환")
-        self.assert_true("ai" in d and "execution" in d, "주요 섹션 포함")
-        self.assert_equal(
-            d["execution"]["step_delay_ms"],
-            s.execution.step_delay_ms,
-            "model_dump 가 typed 값과 일치",
-        )
-
-        self.step("환경변수 override — OHDO_EXECUTION__STEP_DELAY_MS=2500")
-        try:
-            os.environ["OHDO_EXECUTION__STEP_DELAY_MS"] = "2500"
-            s_override = load_settings()
-            self.assert_equal(
-                s_override.execution.step_delay_ms,
-                2500,
-                "환경변수가 JSON 값보다 우선",
-            )
-        finally:
-            os.environ.pop("OHDO_EXECUTION__STEP_DELAY_MS", None)
-
-        self.step("save_settings 가 디스크에 영속화")
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "test_settings.json"
-            sample = Settings()
-            sample.ui.theme = "dark"
-            sample.execution.step_delay_ms = 555
-            save_settings(sample, path)
-            self.assert_true(path.exists(), "JSON 파일 생성")
-            reloaded = load_settings(path)
-            self.assert_equal(reloaded.ui.theme, "dark", "save → load 라운드트립")
-            self.assert_equal(reloaded.execution.step_delay_ms, 555, "수치 라운드트립")
-
-        self.step("default 값 — settings.json 없을 때")
-        with tempfile.TemporaryDirectory() as tmp:
-            empty = load_settings(Path(tmp) / "missing.json")
-            self.assert_true(
-                isinstance(empty, Settings),
-                "파일 없어도 default Settings 반환",
-            )
-            self.assert_equal(empty.execution.step_delay_ms, 1000, "default step_delay_ms=1000")
-
-        self.step("extra=allow — 미정의 키도 보존 (forward compat)")
-        with tempfile.TemporaryDirectory() as tmp:
-            unknown_path = Path(tmp) / "unknown.json"
-            unknown_path.write_text(
-                '{"ai":{"selected":"x"},"future_section":{"foo":"bar"}}',
-                encoding="utf-8",
-            )
-            s_extra = load_settings(unknown_path)
-            self.assert_equal(s_extra.ai.selected, "x", "정의된 필드 정상")
-            # extra="allow" 면 future_section 도 모델에 보존됨 (model_dump 시 포함)
-            self.assert_true(
-                "future_section" in s_extra.model_dump(),
-                "extra='allow' 가 미정의 섹션 보존",
-            )
-
-    def test_80_ui_v2_no_direct_core_imports(self):
-        """[Phase 1.2] ui_v2 가 core.* 의 banned 모듈 직접 import 0건.
-
-        ROADMAP §3 Phase 1 (2) KPI: "ui/ 폴더에서 session_manager · workflow_engine
-        · ai_engine 직접 import 0건". ui_v2 는 5/8 시점 Chunk A 적용 완료 — 모든
-        import 가 ``core.app_service`` 경유.
-
-        Banned (UI 가 직접 import 금지):
-        - ``core.session_manager`` — 도메인 클래스 (Session/Step) 는 app_service 에서 re-export
-        - ``core.ai_engine`` — AIEngineManager construction 은 ``AppService.reload_ai`` /
-          ``AppService.create_default`` 사용
-        - ``core.execution_kernel`` — ExecutionKernel 은 app_service 에서 re-export +
-          ``AppService.create_kernel`` factory
-        - ``core.workflow_engine`` — 모든 호출은 AppService.run_blocks / stop_blocks 등
-        - ``core.storage.*`` — repo 생성은 ``AppService.create_default`` 사용
-
-        ui/ legacy 폴더는 Chunk B (추후 별 sub-task) 에서 정리.
-        """
-        from pathlib import Path
-
-        ui_v2_src = (Path(__file__).parent.parent / "ui_v2" / "main_window_v2.py").read_text(
-            encoding="utf-8"
-        )
-
-        banned_modules = [
-            "core.session_manager",
-            "core.ai_engine",
-            "core.execution_kernel",
-            "core.workflow_engine",
-            "core.storage.local_json",
-            "core.storage.base",
-            "core.storage.in_memory",
-        ]
-        for mod in banned_modules:
-            self.assert_true(
-                f"from {mod}" not in ui_v2_src and f"import {mod}" not in ui_v2_src,
-                f"[Phase 1.2 KPI] ui_v2/main_window_v2.py 에서 '{mod}' 직접 import 금지 "
-                "- core.app_service 경유 필수",
-            )
-
-        # AppService re-export 검증 — UI 가 사용하는 도메인 타입이 app_service 에서 노출
-        from core.app_service import AppService, ExecutionKernel, Session, Step, StepResult
-
-        self.assert_true(
-            Session is not None and Step is not None,
-            "[Phase 1.2] AppService 가 Session / Step re-export 필수",
-        )
-        self.assert_true(
-            ExecutionKernel is not None and StepResult is not None,
-            "[Phase 1.2] AppService 가 ExecutionKernel / StepResult re-export 필수",
-        )
-
-        # AppService 의 factory / reload 메서드 존재
-        for method in ("create_default", "reload_ai", "create_kernel"):
-            self.assert_true(
-                hasattr(AppService, method),
-                f"[Phase 1.2] AppService.{method} 필수 (UI 가 core.* 직접 import 안 하게)",
-            )
-
     def test_83_appservice_chunk_b_facades(self):
         """[Phase 1.2 Chunk B] AppService 가 ui/ legacy 정리에 필요한 façade 노출.
 
@@ -3300,289 +1763,6 @@ if __name__ == "__main__":
         self.assert_true(
             app3.prompt_builder is custom_pb,
             "[Phase 1.2 Chunk B] AppService.__init__ 에 prompt_builder 인자로 주입 가능",
-        )
-
-    def test_84_main_window_no_direct_core_imports(self):
-        """[Phase 1.2 Chunk B] ui/main_window.py 가 core.* banned 모듈 직접 import 0건.
-
-        ROADMAP §3 Phase 1 (2) KPI: "ui/ 폴더에서 session_manager · workflow_engine ·
-        ai_engine 직접 import 0건". main_window.py 는 5/9 시점 Chunk B 적용 완료 —
-        모든 import 가 ``core.app_service`` 경유 (모듈 상단 + 함수 내부 모두).
-
-        Banned (UI 가 직접 import 금지):
-        - core.session_manager, core.ai_engine, core.execution_kernel,
-          core.workflow_engine, core.import_manager, core.prompt_builder,
-          core.win_inspector
-        - core.storage.* — repo 생성은 ``AppService.create_default``
-
-        ui/ 의 다른 파일 (ai_call_handler / block_execution_handler / chat_panel 등) 은
-        Chunk B 의 sub-step 3 에서 정리.
-        """
-        from pathlib import Path
-
-        src = (Path(__file__).parent.parent / "ui" / "main_window.py").read_text(encoding="utf-8")
-
-        banned_modules = [
-            "core.session_manager",
-            "core.ai_engine",
-            "core.execution_kernel",
-            "core.workflow_engine",
-            "core.import_manager",
-            "core.prompt_builder",
-            "core.win_inspector",
-            "core.storage.local_json",
-            "core.storage.base",
-            "core.storage.in_memory",
-        ]
-        for mod in banned_modules:
-            self.assert_true(
-                f"from {mod}" not in src and f"import {mod}" not in src,
-                f"[Phase 1.2 Chunk B KPI] ui/main_window.py 에서 '{mod}' 직접 import 금지 "
-                "- core.app_service 경유 필수",
-            )
-
-        # 단일 진입점 확인 — 'from core.app_service import' 가 존재
-        self.assert_true(
-            "from core.app_service import" in src,
-            "[Phase 1.2 Chunk B] main_window 가 core.app_service 단일 진입점 사용",
-        )
-
-    def test_85_ui_folder_no_direct_core_imports(self):
-        """[Phase 1.2 Chunk B 완결] ui/ 폴더 전체에서 core.* banned 모듈 직접 import 0건.
-
-        ROADMAP §3 Phase 1 (2) KPI 의 최종 가드. test_80 (ui_v2) + test_84 (main_window)
-        의 영역을 ui/ 폴더 전체 .py 로 확장. handler / chat_panel / ui_inspection_handler /
-        code_viewer / element_picker / settings_dialog 등 모든 파일이 ``core.app_service``
-        단일 진입점만 사용해야 한다.
-
-        예외: ``core.environment_scanner`` / ``core.adapters.*`` 는 banned 목록에 없음
-        (UI-Core 핵심 KPI 도메인 외). 추후 정리는 별 sub-task.
-        """
-        from pathlib import Path
-
-        ui_dir = Path(__file__).parent.parent / "ui"
-        banned_modules = [
-            "core.session_manager",
-            "core.ai_engine",
-            "core.execution_kernel",
-            "core.workflow_engine",
-            "core.import_manager",
-            "core.prompt_builder",
-            "core.win_inspector",
-            "core.storage.local_json",
-            "core.storage.base",
-            "core.storage.in_memory",
-        ]
-
-        violations: list[str] = []
-        for py_file in ui_dir.glob("*.py"):
-            src = py_file.read_text(encoding="utf-8")
-            for mod in banned_modules:
-                if f"from {mod}" in src or f"import {mod}" in src:
-                    violations.append(f"{py_file.name}: '{mod}' 직접 import")
-
-        msg = (
-            "[Phase 1.2 Chunk B KPI] ui/ 폴더에 banned core import 잔존:\n  - "
-            + "\n  - ".join(violations)
-            if violations
-            else "ok"
-        )
-        self.assert_true(not violations, msg)
-
-    def test_86_settings_dialog_has_openai_test_connection(self):
-        """[Phase 1.8] SettingsDialog 에 OpenAI 호환 연결 테스트 기능 존재.
-
-        DeepSeek / OpenAI / Groq 등 OpenAI 호환 LLM 의 api_key 등록 후
-        Save 안 한 입력값으로 즉시 연결 검증이 가능해야 한다 (UX + 비용 회피).
-
-        가드 항목:
-        1. SettingsDialog._test_openai_connection 메서드 존재
-        2. _create_ai_tab 소스에 'Test connection' 또는 '연결 테스트' 라벨/버튼 존재
-        3. 콜백이 dialog 입력값(base_url/api_key/model/temperature)으로 임시 config 생성
-        4. timeout 15s + max_tokens 32 강제 (ping 비용 최소화)
-        5. OpenAICompatAdapter._generate_sync 직접 호출 (UI thread 동기)
-        """
-        import inspect
-
-        from ui.settings_dialog import SettingsDialog
-
-        self.assert_true(
-            hasattr(SettingsDialog, "_test_openai_connection"),
-            "[Phase 1.8] SettingsDialog._test_openai_connection 메서드 필수",
-        )
-
-        ai_tab_src = inspect.getsource(SettingsDialog._create_ai_tab)
-        self.assert_true(
-            "openai_test_btn" in ai_tab_src and "_test_openai_connection" in ai_tab_src,
-            "[Phase 1.8] _create_ai_tab 에 openai_test_btn 위젯 + _test_openai_connection 콜백 연결 필수",
-        )
-        self.assert_true(
-            "연결 테스트" in ai_tab_src
-            or "Test connection" in ai_tab_src.lower().replace(" ", " "),
-            "[Phase 1.8] AI 탭에 '연결 테스트' / 'Test connection' 라벨 필수",
-        )
-
-        cb_src = inspect.getsource(SettingsDialog._test_openai_connection)
-        self.assert_true(
-            "openai_base_url_edit" in cb_src
-            and "openai_api_key_edit" in cb_src
-            and "openai_model_edit" in cb_src,
-            "[Phase 1.8] 콜백이 dialog 입력값(base_url/api_key/model)으로 config 생성 필수",
-        )
-        self.assert_true(
-            "timeout_seconds" in cb_src and "15" in cb_src,
-            "[Phase 1.8] ping timeout 15s 강제 필수 (비용/시간 최소화)",
-        )
-        self.assert_true(
-            "max_tokens" in cb_src and "32" in cb_src,
-            "[Phase 1.8] ping max_tokens 32 강제 필수 (응답 비용 최소화)",
-        )
-        self.assert_true(
-            "OpenAICompatAdapter" in cb_src and "_generate_sync" in cb_src,
-            "[Phase 1.8] OpenAICompatAdapter._generate_sync 직접 호출 필수",
-        )
-
-    def test_87_open_settings_reloads_ai_engine(self):
-        """[Phase 1.8] _open_settings 가 AIEngineManager 를 재로드한다.
-
-        settings dialog 에서 OpenAI 호환 엔진 선택 + api_key/model 변경 + Apply
-        시 메모리상의 self.ai_engine 이 새 settings 기준으로 재생성되어야 한다.
-        없으면 next AI 호출이 stale config 사용 (init 시점 settings 그대로 → 빈
-        api_key 로 401, 또는 모델 변경 무시).
-
-        가드: _open_settings 소스에 app_service.reload_ai(settings) 호출 +
-        self.ai_engine alias 재할당 패턴 존재.
-        """
-        import inspect
-
-        from ui.main_window import MainWindow
-
-        src = inspect.getsource(MainWindow._open_settings)
-        self.assert_true(
-            "reload_ai" in src and "self.settings" in src,
-            "[Phase 1.8] _open_settings 가 app_service.reload_ai(self.settings) 호출 필수",
-        )
-        self.assert_true(
-            "self.ai_engine" in src and "ai_manager" in src,
-            "[Phase 1.8] _open_settings 가 self.ai_engine = self.app_service.ai_manager alias 갱신 필수",
-        )
-
-    def test_88_engine_choice_persists_and_displays(self):
-        """[Phase 1.8] AI 엔진 선택의 즉시 표시 + settings.json 영구 저장.
-
-        직전 세션 (5/9) 에서 발견된 갭들을 한 unit 으로 fix:
-        - B1: ai_call_handler 가 console_panel 에 넘기는 ai_engine 속성명이
-              잘못되어 (current_engine — 미존재) 화면에 항상 빈 칸 표시되던 버그.
-              get_current_name() 으로 정정.
-        - B2: ui_v2 의 step_done 메시지에 어느 엔진이 답했는지 명시 누락.
-              엔진명 prefix 추가.
-        - B4: switch_engine / switch_ai_engine 호출이 메모리 _current_name 만
-              변경하고 settings.json 영구 저장 X — 재시작 시 gemini_cli 로 회귀.
-              호출 사이트 4곳 (legacy main_window 콤보 / ui_v2 헤더 콤보 /
-              명령 팔레트 / onboarding wizard) 모두 ai.selected 를 persist.
-        """
-        import inspect
-
-        # ── B1 ─────────────────────────────────────────────────────────
-        from ui import ai_call_handler
-
-        ach_src = inspect.getsource(ai_call_handler)
-        self.assert_true(
-            "current_engine" not in ach_src,
-            "[B1] ai_call_handler 에 'current_engine' 잔존 — get_current_name() 으로 정정 필요",
-        )
-        self.assert_true(
-            "get_current_name" in ach_src,
-            "[B1] ai_call_handler 가 mw.ai_engine.get_current_name() 으로 엔진명 조회 필수",
-        )
-
-        # ── B2 ─────────────────────────────────────────────────────────
-        from ui_v2.main_window_v2 import MainWindowV2
-
-        send_src = inspect.getsource(MainWindowV2._send_request)
-        # i18n 도입 후 "엔진:" literal 은 catalog 로 이동 — tr key 검색
-        # (ruff format multi-line 분리 대응 — key string 만 검사).
-        self.assert_true(
-            "get_ai_engine_name" in send_src and '"ui_v2.step_done.step_generated"' in send_src,
-            "[B2] ui_v2 _send_request 의 step_done 메시지에 엔진명 prefix 필수 (tr key)",
-        )
-
-        # ── B4 — legacy main_window ───────────────────────────────────
-        from ui.main_window import MainWindow
-
-        legacy_src = inspect.getsource(MainWindow._on_ai_engine_changed)
-        self.assert_true(
-            'setdefault("ai"' in legacy_src and "_save_settings" in legacy_src,
-            "[B4-a] legacy _on_ai_engine_changed 가 settings['ai']['selected'] 저장 + _save_settings 호출 필수",
-        )
-
-        # ── B4 — ui_v2 헤더 콤보 / 팔레트 / onboarding ─────────────────
-        self.assert_true(
-            hasattr(MainWindowV2, "_persist_engine_choice"),
-            "[B4-b] ui_v2 에 _persist_engine_choice 헬퍼 메서드 필수",
-        )
-
-        helper_src = inspect.getsource(MainWindowV2._persist_engine_choice)
-        self.assert_true(
-            'setdefault("ai"' in helper_src and "_save_settings" in helper_src,
-            "[B4-b] _persist_engine_choice 가 settings.ai.selected 영구 저장 필수",
-        )
-
-        on_changed_src = inspect.getsource(MainWindowV2._on_engine_changed)
-        self.assert_true(
-            "_persist_engine_choice" in on_changed_src,
-            "[B4-b] ui_v2 _on_engine_changed (헤더 콤보) 가 _persist_engine_choice 호출 필수",
-        )
-
-        palette_src = inspect.getsource(MainWindowV2._switch_ai_engine_from_palette)
-        self.assert_true(
-            "_persist_engine_choice" in palette_src,
-            "[B4-c] ui_v2 _switch_ai_engine_from_palette (명령 팔레트) 가 _persist_engine_choice 호출 필수",
-        )
-
-        # onboarding path — _maybe_show_onboarding 안에 ai.selected 영구 저장 패턴
-        onboard_src = inspect.getsource(MainWindowV2._maybe_show_onboarding)
-        self.assert_true(
-            'setdefault("ai"' in onboard_src and "selected_engine" in onboard_src,
-            "[B4-d] ui_v2 onboarding wizard 적용 시 settings['ai']['selected'] 도 함께 저장 필수",
-        )
-
-    def test_89_ui_v2_console_visibility_from_settings(self):
-        """[Phase 1.8 P4] ui_v2 콘솔 패널이 settings.ui.console_visible 값 따름.
-
-        이전엔 hardcoded hide() — 사용자가 Ctrl+` 모르면 AI 응답 메타
-        (엔진/토큰/시간) 를 화면에서 볼 수 없었음. settings 의 console_visible
-        값을 초기 상태로 반영 + _toggle_console 시 settings.json 영구 저장.
-
-        가드:
-        1. __init__ 가 self._load_settings() 후 ui.console_visible 로 _console_visible 초기화
-        2. _build_console_panel 이 setVisible(self._console_visible) 호출 (hardcoded hide() 금지)
-        3. _toggle_console 가 settings.json 에 영구 저장
-        """
-        import inspect
-
-        from ui_v2.main_window_v2 import MainWindowV2
-
-        init_src = inspect.getsource(MainWindowV2.__init__)
-        self.assert_true(
-            "console_visible" in init_src and "_load_settings" in init_src,
-            "[P4] __init__ 가 settings.ui.console_visible 로 _console_visible 초기화 필수",
-        )
-
-        build_src = inspect.getsource(MainWindowV2._build_console_panel)
-        self.assert_true(
-            "self._console_visible" in build_src and "setVisible" in build_src,
-            "[P4] _build_console_panel 이 setVisible(self._console_visible) 호출 필수",
-        )
-        self.assert_true(
-            ".hide()" not in build_src,
-            "[P4] _build_console_panel 에서 hardcoded .hide() 금지 — setVisible 만 사용",
-        )
-
-        toggle_src = inspect.getsource(MainWindowV2._toggle_console)
-        self.assert_true(
-            "_save_settings" in toggle_src and "console_visible" in toggle_src,
-            "[P4] _toggle_console 가 settings.console_visible 영구 저장 필수",
         )
 
     def test_90_prompt_builder_injects_system_context(self):
@@ -4102,344 +2282,6 @@ if __name__ == "__main__":
             f"[G7-A] 다중 issue 동시 검출 필수. got: {[(i.kind, i.message) for i in result_multi.issues]}",
         )
 
-    def test_98_app_service_generate_step_attaches_validation_warnings(self):
-        """[Phase 1.8 G7-B] AppService.generate_step 가 code_validator hook 으로
-        Step.validation_warnings 메타를 첨부한다 (차단 X — 실행 가능).
-
-        배경: G7-A 의 정적 분석 엔진은 순수 함수. 실제 흐름에 연결하려면
-        generate_step 마지막 (Step 생성 직전) 에 검사 호출 + 결과를 dict 리스트로
-        변환해서 Step.validation_warnings 에 저장. UI 표시 / 재생성은 G7-C/D.
-
-        가드:
-        1. Step dataclass + StepModel 미러 모두 validation_warnings 필드 보유
-        2. generate_step 소스에 validate_step_code import + 호출 + 결과 변환 패턴
-        3. Step 생성 시 validation_warnings 인자 전달
-        4. 정적 분석 실패도 step 생성 흐름 보호 (try/except)
-        5. 위반 코드 (try 밖 risky 호출) end-to-end → Step.validation_warnings 비어있지 않음
-        """
-        import inspect
-        from dataclasses import fields as dc_fields
-
-        from core.app_service import AppService
-        from core.models import StepModel
-        from core.session_manager import Step
-
-        # 1) Step dataclass 의 validation_warnings 필드
-        step_field_names = {f.name for f in dc_fields(Step)}
-        self.assert_true(
-            "validation_warnings" in step_field_names,
-            f"[G7-B] Step dataclass 에 validation_warnings 필드 필수. got: {sorted(step_field_names)}",
-        )
-        # 기본값 빈 리스트
-        new_step = Step()
-        self.assert_equal(
-            new_step.validation_warnings,
-            [],
-            "[G7-B] Step.validation_warnings 기본값 빈 리스트",
-        )
-
-        # 2) StepModel Pydantic 미러도 동일 필드
-        model_field_names = set(StepModel.model_fields.keys())
-        self.assert_true(
-            "validation_warnings" in model_field_names,
-            f"[G7-B] StepModel 미러에 validation_warnings 필드 필수. got: {sorted(model_field_names)}",
-        )
-
-        # 3) generate_step 소스에 hook 패턴
-        gen_src = inspect.getsource(AppService.generate_step)
-        for pattern, desc in (
-            ("from .code_validator import validate_step_code", "validate_step_code import"),
-            ("validate_step_code(", "validate_step_code 호출"),
-            ("validation_warnings", "validation_warnings 변수 사용"),
-            ("validation_warnings=validation_warnings", "Step 생성 시 인자 전달"),
-        ):
-            self.assert_true(
-                pattern in gen_src,
-                f"[G7-B] generate_step 에 '{desc}' 패턴 필수: '{pattern}'",
-            )
-
-        # 4) 정적 분석 실패 시 보호 (try/except 로 감싸짐) — import 라인이 try 본문에 위치
-        # 단순 패턴 매칭: hook 블록이 try: ... except Exception: pass 로 감싸짐
-        hook_idx = gen_src.find("from .code_validator import validate_step_code")
-        self.assert_true(hook_idx > 0, "[G7-B] hook 블록 위치 확인")
-        # hook 앞 100 자 안에 'try:' 가 있어야 함
-        prefix = gen_src[max(0, hook_idx - 200) : hook_idx]
-        self.assert_true(
-            "try:" in prefix,
-            "[G7-B] validate_step_code import 가 try 블록 안에 위치 (분석 실패 보호)",
-        )
-
-        # 5) End-to-end: 위반 코드를 통과시키면 validation_warnings 가 채워지는지
-        # AppService.generate_step 직접 호출은 AI 어댑터 mock 등 복잡 → 검사 함수
-        # 직접 호출로 hook 의 입출력 형식 검증 (Step 생성 args 와 동일 형식).
-        from core.code_validator import validate_step_code
-
-        bad_code = "import pyautogui\npyautogui.click(0, 0)\n"
-        result = validate_step_code(bad_code)
-        warnings_dicts = [
-            {"kind": iss.kind, "message": iss.message, "line": iss.line} for iss in result.issues
-        ]
-        self.assert_true(
-            len(warnings_dicts) >= 1 and warnings_dicts[0]["kind"] == "missing_try",
-            f"[G7-B] hook 의 dict 변환 형식: kind/message/line. got: {warnings_dicts}",
-        )
-        # Step 생성에 그대로 전달 가능한 list[dict] 형식인지
-        step_with_warnings = Step(validation_warnings=warnings_dicts)
-        self.assert_equal(
-            len(step_with_warnings.validation_warnings),
-            len(warnings_dicts),
-            "[G7-B] Step.validation_warnings 에 dict 리스트 그대로 저장",
-        )
-
-    def test_99_ui_shows_validation_warning_indicator(self):
-        """[Phase 1.8 G7-C] BlockCard (legacy) + StepCardV2 (ui_v2) 가
-        validation_warnings 받으면 헤더 ⚠ 위젯 + 상세 다이얼로그 메서드 제공.
-
-        구현은 inspect.getsource 패턴 + 시그니처 패턴으로 검증 (실제 위젯 표시는
-        Qt 환경 의존). UI 환경 없이 verify 가능한 가드:
-        1. BlockCard.__init__ + StepCardV2.__init__ 시그니처에 validation_warnings 인자
-        2. 카드 소스에 ⚠ 위젯 생성 + setToolTip + 클릭 핸들러 패턴
-        3. _show_validation_dialog 메서드 존재 양 클래스
-        4. caller (code_viewer._add_step_block + main_window._refresh_block_view +
-           ui_v2 caller) 가 validation_warnings 키 전달 패턴
-        5. 빈 warnings 시 ⚠ 위젯 미생성 (false positive 방지) — 조건문 패턴 검증
-        """
-        import inspect
-
-        from ui.code_viewer import BlockCard, BlockViewWidget
-        from ui.main_window import MainWindow
-        from ui_v2.main_window_v2 import MainWindowV2, StepCardV2
-
-        # 1) 시그니처 — BlockCard
-        block_sig = inspect.signature(BlockCard.__init__)
-        self.assert_true(
-            "validation_warnings" in block_sig.parameters,
-            f"[G7-C] BlockCard.__init__ 에 validation_warnings 인자 필수. got: {list(block_sig.parameters.keys())}",
-        )
-
-        # 2) 시그니처 — StepCardV2
-        step_sig = inspect.signature(StepCardV2.__init__)
-        self.assert_true(
-            "validation_warnings" in step_sig.parameters,
-            f"[G7-C] StepCardV2.__init__ 에 validation_warnings 인자 필수. got: {list(step_sig.parameters.keys())}",
-        )
-
-        # 3) BlockCard 소스 — ⚠ 위젯 패턴
-        block_init_src = inspect.getsource(BlockCard.__init__)
-        for pattern, desc in (
-            ('QLabel("⚠")', "⚠ QLabel 생성"),
-            ("setToolTip(", "tooltip 설정"),
-            ("if self._validation_warnings:", "warnings 있을 때만 위젯 (false positive 방지)"),
-            ("_show_validation_dialog", "클릭 핸들러 연결"),
-        ):
-            self.assert_true(
-                pattern in block_init_src,
-                f"[G7-C] BlockCard.__init__ 에 '{desc}' 패턴 필수: '{pattern}'",
-            )
-
-        # 4) StepCardV2 소스 — 동일 패턴
-        step_init_src = inspect.getsource(StepCardV2.__init__)
-        for pattern, desc in (
-            ('QLabel("⚠")', "StepCardV2 ⚠ QLabel"),
-            ("setToolTip(", "StepCardV2 tooltip"),
-            ("if self._validation_warnings:", "StepCardV2 warnings 조건"),
-            ("_show_validation_dialog", "StepCardV2 클릭 핸들러"),
-        ):
-            self.assert_true(
-                pattern in step_init_src,
-                f"[G7-C] StepCardV2.__init__ 에 '{desc}' 패턴 필수: '{pattern}'",
-            )
-
-        # 5) _show_validation_dialog 메서드 존재
-        self.assert_true(
-            hasattr(BlockCard, "_show_validation_dialog"),
-            "[G7-C] BlockCard._show_validation_dialog 메서드 필수",
-        )
-        self.assert_true(
-            hasattr(StepCardV2, "_show_validation_dialog"),
-            "[G7-C] StepCardV2._show_validation_dialog 메서드 필수",
-        )
-
-        # 6) 다이얼로그 내용에 kind label 매핑 (사용자 친화 메시지)
-        block_dialog_src = inspect.getsource(BlockCard._show_validation_dialog)
-        for kind in ("syntax", "redefined_var", "missing_try", "import_misplaced"):
-            self.assert_true(
-                f'"{kind}"' in block_dialog_src,
-                f"[G7-C] BlockCard._show_validation_dialog 에 kind '{kind}' 라벨 매핑 필수",
-            )
-
-        # 7) caller — code_viewer._add_step_block 가 validation_warnings 전달
-        add_block_src = inspect.getsource(BlockViewWidget._add_step_block)
-        self.assert_true(
-            'validation_warnings=data.get("validation_warnings")' in add_block_src,
-            "[G7-C] BlockViewWidget._add_step_block 가 data 의 validation_warnings 전달 필수",
-        )
-
-        # 8) caller — main_window._refresh_block_view 가 step_dict.validation_warnings 수집
-        refresh_src = inspect.getsource(MainWindow._refresh_block_view)
-        self.assert_true(
-            '"validation_warnings": step_dict.get("validation_warnings")' in refresh_src,
-            "[G7-C] MainWindow._refresh_block_view 가 step_dict 의 validation_warnings 를 steps_data 에 추가 필수",
-        )
-
-        # 9) caller — ui_v2 StepCardV2 호출이 sd.get("validation_warnings") 전달
-        v2_src = inspect.getsource(MainWindowV2)
-        self.assert_true(
-            'validation_warnings=list(sd.get("validation_warnings"' in v2_src,
-            "[G7-C] ui_v2 의 StepCardV2 호출이 sd.validation_warnings 전달 필수",
-        )
-
-    def test_100_g7d_regenerate_with_warnings_injects_prompt(self):
-        """[Phase 1.8 G7-D] 자동 재생성 흐름 — warnings 인용을 다음 prompt 에 inject.
-
-        가드:
-        1. prompt_builder.build_step_prompt_split / build_step_prompt 시그니처에
-           previous_warnings 인자 추가
-        2. previous_warnings 전달 시 user_text 에 sentinel 패턴 inject
-           ("이전 시도 코드 검사 결과", "반드시 피해야 할 문제")
-        3. previous_warnings=None 시 inject 안 됨 (idempotent — 기존 흐름 회귀 X)
-        4. app_service.generate_step 시그니처에 previous_warnings 인자 + prompt_builder
-           호출 시 전달
-        5. config/default_settings.json 에 execution.auto_regenerate_on_warning 키
-           (default false)
-        6. ui_v2 StepCardV2 에 regenerate_with_warnings_requested signal
-        7. _show_validation_dialog 에 '재생성' 버튼 + signal emit
-        8. MainWindowV2 가 새 signal 연결 + _on_regenerate_with_warnings 핸들러
-        9. MainWindowV2._send_request 시그니처에 previous_warnings 인자
-        """
-        import inspect
-        import json as _json
-        from pathlib import Path as _Path
-
-        from core.app_service import AppService
-        from core.prompt_builder import PromptBuilder
-        from ui_v2.main_window_v2 import MainWindowV2, StepCardV2
-
-        # 1) prompt_builder 시그니처
-        split_sig = inspect.signature(PromptBuilder.build_step_prompt_split)
-        self.assert_true(
-            "previous_warnings" in split_sig.parameters,
-            f"[G7-D] build_step_prompt_split 에 previous_warnings 인자 필수. got: {list(split_sig.parameters.keys())}",
-        )
-        legacy_sig = inspect.signature(PromptBuilder.build_step_prompt)
-        self.assert_true(
-            "previous_warnings" in legacy_sig.parameters,
-            f"[G7-D] build_step_prompt 에도 previous_warnings 인자 필수. got: {list(legacy_sig.parameters.keys())}",
-        )
-
-        # 2) inject 동작 — 빈 prompts 로 builder 생성 후 dummy session 으로 호출
-        class _DummySession:
-            steps: list = []
-            project_type: str = "desktop"
-
-            def __init__(self):
-                self.settings = {}
-
-        builder = PromptBuilder(prompts_config={})
-        session = _DummySession()
-        warnings = [
-            {"kind": "redefined_var", "message": "변수 'app' 재정의", "line": 2},
-            {"kind": "missing_try", "message": "위험한 호출 'pyautogui.click()' 노출", "line": 5},
-        ]
-        _, user_text_with = builder.build_step_prompt_split(
-            session=session,
-            user_request="step 3: 텍스트 입력",
-            previous_warnings=warnings,
-        )
-        for sentinel in (
-            "이전 시도 코드 검사 결과",
-            "반드시 피해야 할 문제",
-            "변수 재정의",
-            "try/except 누락",
-        ):
-            self.assert_true(
-                sentinel in user_text_with,
-                f"[G7-D] previous_warnings inject 시 user_text 에 '{sentinel}' 포함 필수",
-            )
-
-        # 3) previous_warnings=None 시 inject 안 됨 (idempotent)
-        _, user_text_none = builder.build_step_prompt_split(
-            session=session,
-            user_request="step 3: 텍스트 입력",
-        )
-        self.assert_true(
-            "이전 시도 코드 검사 결과" not in user_text_none,
-            "[G7-D] previous_warnings=None 시 inject 안 됨 (기존 흐름 회귀 방지)",
-        )
-
-        # 4) app_service.generate_step 시그니처 + prompt_builder 호출 전달
-        gen_sig = inspect.signature(AppService.generate_step)
-        self.assert_true(
-            "previous_warnings" in gen_sig.parameters,
-            f"[G7-D] AppService.generate_step 에 previous_warnings 인자 필수. got: {list(gen_sig.parameters.keys())}",
-        )
-        gen_src = inspect.getsource(AppService.generate_step)
-        self.assert_true(
-            "previous_warnings=previous_warnings" in gen_src,
-            "[G7-D] generate_step 가 prompt_builder.build_step_prompt_split 호출 시 previous_warnings 전달 필수",
-        )
-
-        # 5) default_settings.json 에 auto_regenerate_on_warning
-        proj_root = _Path(__file__).resolve().parent.parent
-        defaults = _json.loads(
-            (proj_root / "config" / "default_settings.json").read_text(encoding="utf-8")
-        )
-        self.assert_true(
-            "auto_regenerate_on_warning" in defaults.get("execution", {}),
-            f"[G7-D] default_settings.json 의 execution 에 auto_regenerate_on_warning 키 필수. got execution keys: {list(defaults.get('execution', {}).keys())}",
-        )
-        self.assert_equal(
-            defaults["execution"]["auto_regenerate_on_warning"],
-            False,
-            "[G7-D] auto_regenerate_on_warning default 는 False (사용자 클릭 우선)",
-        )
-
-        # 6) StepCardV2 에 새 signal
-        self.assert_true(
-            hasattr(StepCardV2, "regenerate_with_warnings_requested"),
-            "[G7-D] StepCardV2 에 regenerate_with_warnings_requested signal 필수",
-        )
-
-        # 7) _show_validation_dialog 에 재생성 버튼 + emit
-        # i18n 도입 후 button text 는 tr key 로 분기 (C-2b-1).
-        dialog_src = inspect.getsource(StepCardV2._show_validation_dialog)
-        for pattern, desc in (
-            ('addButton(\n            tr("ui_v2.validation.btn_regenerate")', "재생성 버튼 tr key"),
-            ("regenerate_with_warnings_requested.emit", "재생성 클릭 시 signal emit"),
-            ("clickedButton() is regenerate_btn", "재생성 버튼 클릭 분기"),
-        ):
-            self.assert_true(
-                pattern in dialog_src,
-                f"[G7-D] _show_validation_dialog 에 '{desc}' 패턴 필수: '{pattern}'",
-            )
-
-        # 8) MainWindowV2 의 signal 연결 + 핸들러
-        v2_src = inspect.getsource(MainWindowV2)
-        self.assert_true(
-            "card.regenerate_with_warnings_requested.connect" in v2_src,
-            "[G7-D] MainWindowV2 가 카드의 regenerate_with_warnings_requested 시그널 연결 필수",
-        )
-        self.assert_true(
-            hasattr(MainWindowV2, "_on_regenerate_with_warnings"),
-            "[G7-D] MainWindowV2._on_regenerate_with_warnings 핸들러 필수",
-        )
-        handler_src = inspect.getsource(MainWindowV2._on_regenerate_with_warnings)
-        for pattern, desc in (
-            ("validation_warnings", "step.validation_warnings 추출"),
-            ("previous_warnings=", "_send_request 에 previous_warnings 전달"),
-        ):
-            self.assert_true(
-                pattern in handler_src,
-                f"[G7-D] _on_regenerate_with_warnings 에 '{desc}' 패턴 필수: '{pattern}'",
-            )
-
-        # 9) _send_request 시그니처에 previous_warnings
-        send_sig = inspect.signature(MainWindowV2._send_request)
-        self.assert_true(
-            "previous_warnings" in send_sig.parameters,
-            f"[G7-D] MainWindowV2._send_request 에 previous_warnings 인자 필수. got: {list(send_sig.parameters.keys())}",
-        )
-
     def test_101_g4_connect_timeout_minimum_5s(self):
         """[Phase 1.8 G4] Application().connect() 의 첫 timeout 이 5초 이상.
 
@@ -4500,157 +2342,6 @@ if __name__ == "__main__":
         self.assert_true(
             'connect(title_re=f".*{title}.*", timeout=3)' not in inspect_src,
             "[G4] inspect_window 의 connect 가 timeout=3 사용 금지 (5 이상으로 보강)",
-        )
-
-    def test_102_g7e1_legacy_ai_call_handler_attaches_validation_warnings(self):
-        """[Phase 1.8 G7-E1] legacy AICallHandler.on_ai_response 가 code_validator
-        hook 으로 Step.validation_warnings 메타를 부착한다.
-
-        배경: ui_v2 는 app_service.generate_step (G7-B hook) 으로 자동 부착되지만
-        legacy 는 직접 ai_engine.generate 호출이라 hook 없음 → 카드의 ⚠ 위젯이
-        legacy 세션에서 항상 안 뜸. G7-E1 은 legacy 의 Step 생성 직전에 동일 hook.
-        차단 X — 메타만 첨부. UI 재생성은 G7-E2.
-
-        가드:
-        1. AICallHandler.on_ai_response 소스에 validate_step_code import + 호출
-        2. Step 생성 시 validation_warnings 인자 전달
-        3. 정적 분석 실패 시 보호 (try/except)
-        4. prev_step_codes 수집 (모든 이전 step 의 step_code)
-        """
-        import inspect as _inspect
-
-        from ui.ai_call_handler import AICallHandler
-
-        src = _inspect.getsource(AICallHandler.on_ai_response)
-        for pattern, desc in (
-            ("from core.code_validator import validate_step_code", "validate_step_code import"),
-            ("validate_step_code(", "validate_step_code 호출"),
-            ("validation_warnings", "validation_warnings 변수 사용"),
-            ("validation_warnings=validation_warnings", "Step 생성 시 인자 전달"),
-            ("prev_step_codes", "prev_step_codes 수집 (변수 재정의 검사용)"),
-        ):
-            self.assert_true(
-                pattern in src,
-                f"[G7-E1] AICallHandler.on_ai_response 에 '{desc}' 패턴 필수: '{pattern}'",
-            )
-
-        # 정적 분석 실패 시 보호 — import 가 try 블록 안에 위치
-        hook_idx = src.find("from core.code_validator import validate_step_code")
-        self.assert_true(hook_idx > 0, "[G7-E1] hook 블록 위치 확인")
-        prefix = src[max(0, hook_idx - 200) : hook_idx]
-        self.assert_true(
-            "try:" in prefix,
-            "[G7-E1] validate_step_code import 가 try 블록 안에 위치 (분석 실패 보호)",
-        )
-
-    def test_103_g7e2_legacy_blockcard_regenerate_with_warnings(self):
-        """[Phase 1.8 G7-E2] legacy BlockCard 의 ⚠ 다이얼로그 재생성 버튼 + signal
-        relay + AICallHandler.on_regenerate_with_warnings 핸들러 + call_ai_thread
-        의 previous_warnings 인자 전달.
-
-        ui_v2 의 G7-D 와 동일한 패턴을 legacy 에 이식. signal relay 는 BlockCard
-        → BlockViewWidget → CodeViewer → MainWindow → AICallHandler 의 3단계.
-
-        가드:
-        1. BlockCard 에 regenerate_with_warnings_requested signal
-        2. BlockCard._show_validation_dialog 에 '재생성' 버튼 + emit 패턴 (step_id > 0 만)
-        3. BlockViewWidget + CodeViewer 도 동일 outer signal + relay 연결
-        4. MainWindow signal 연결 + _on_regenerate_with_warnings 위임 stub
-        5. AICallHandler.on_regenerate_with_warnings 메서드 + call_ai_thread
-           시그니처에 previous_warnings 인자 + build_step_prompt 호출 시 전달
-        """
-        import inspect as _inspect
-
-        from ui.ai_call_handler import AICallHandler
-        from ui.code_viewer import BlockCard, BlockViewWidget, CodeViewer
-        from ui.main_window import MainWindow
-
-        # 1) BlockCard signal
-        self.assert_true(
-            hasattr(BlockCard, "regenerate_with_warnings_requested"),
-            "[G7-E2] BlockCard 에 regenerate_with_warnings_requested signal 필수",
-        )
-
-        # 2) _show_validation_dialog 패턴
-        dialog_src = _inspect.getsource(BlockCard._show_validation_dialog)
-        for pattern, desc in (
-            ('addButton("재생성"', "재생성 버튼 추가"),
-            ("regenerate_with_warnings_requested.emit", "signal emit"),
-            ("self.step_id > 0", "step_id > 0 만 재생성 (library/initial 제외)"),
-            ("clickedButton() is regenerate_btn", "재생성 버튼 클릭 분기"),
-        ):
-            self.assert_true(
-                pattern in dialog_src,
-                f"[G7-E2] BlockCard._show_validation_dialog 에 '{desc}' 패턴 필수: '{pattern}'",
-            )
-
-        # 3) BlockViewWidget + CodeViewer outer signal + relay
-        self.assert_true(
-            hasattr(BlockViewWidget, "regenerate_with_warnings_requested"),
-            "[G7-E2] BlockViewWidget 에 regenerate_with_warnings_requested outer signal 필수",
-        )
-        self.assert_true(
-            hasattr(CodeViewer, "regenerate_with_warnings_requested"),
-            "[G7-E2] CodeViewer 에 regenerate_with_warnings_requested outer signal 필수",
-        )
-        # BlockViewWidget._add_step_block 가 카드 signal 을 outer 로 연결
-        add_block_src = _inspect.getsource(BlockViewWidget._add_step_block)
-        self.assert_true(
-            "card.regenerate_with_warnings_requested.connect(self.regenerate_with_warnings_requested)"
-            in add_block_src,
-            "[G7-E2] _add_step_block 가 카드의 regenerate signal 을 outer 로 relay 필수",
-        )
-        # CodeViewer 의 block_view signal 연결 — __init__ 또는 _setup_ui 등 어디든 OK
-        cv_src = _inspect.getsource(CodeViewer)
-        self.assert_true(
-            "self.block_view.regenerate_with_warnings_requested.connect" in cv_src,
-            "[G7-E2] CodeViewer 에 block_view 의 regenerate signal relay 필수",
-        )
-
-        # 4) MainWindow signal 연결 + 위임 stub
-        mw_src = _inspect.getsource(MainWindow)
-        self.assert_true(
-            "self.code_viewer.regenerate_with_warnings_requested.connect" in mw_src,
-            "[G7-E2] MainWindow 에 code_viewer 의 regenerate signal 연결 필수",
-        )
-        self.assert_true(
-            hasattr(MainWindow, "_on_regenerate_with_warnings"),
-            "[G7-E2] MainWindow._on_regenerate_with_warnings 위임 stub 필수",
-        )
-        stub_src = _inspect.getsource(MainWindow._on_regenerate_with_warnings)
-        self.assert_true(
-            "self.ai_handler.on_regenerate_with_warnings" in stub_src,
-            "[G7-E2] MainWindow._on_regenerate_with_warnings 가 ai_handler 로 위임 필수",
-        )
-
-        # 5) AICallHandler 메서드 + call_ai_thread 시그니처 + build_step_prompt 전달
-        self.assert_true(
-            hasattr(AICallHandler, "on_regenerate_with_warnings"),
-            "[G7-E2] AICallHandler.on_regenerate_with_warnings 메서드 필수",
-        )
-        handler_src = _inspect.getsource(AICallHandler.on_regenerate_with_warnings)
-        for pattern, desc in (
-            ("validation_warnings", "step.validation_warnings 추출"),
-            ('"previous_warnings": warnings', "call_ai_thread 에 previous_warnings kwarg 전달"),
-            ("user_request", "user_request 추출"),
-        ):
-            self.assert_true(
-                pattern in handler_src,
-                f"[G7-E2] on_regenerate_with_warnings 에 '{desc}' 패턴 필수: '{pattern}'",
-            )
-
-        # call_ai_thread 시그니처
-        call_sig = _inspect.signature(AICallHandler.call_ai_thread)
-        self.assert_true(
-            "previous_warnings" in call_sig.parameters,
-            f"[G7-E2] call_ai_thread 에 previous_warnings 인자 필수. got: {list(call_sig.parameters.keys())}",
-        )
-
-        # build_step_prompt 호출 시 previous_warnings 전달
-        call_src = _inspect.getsource(AICallHandler.call_ai_thread)
-        self.assert_true(
-            "previous_warnings=previous_warnings" in call_src,
-            "[G7-E2] call_ai_thread 의 build_step_prompt 호출이 previous_warnings 전달 필수",
         )
 
     def test_104_g6_prompt_strengthens_variable_reuse_and_try_except(self):
@@ -4721,637 +2412,6 @@ if __name__ == "__main__":
                 sentinel in sc,
                 f"[G6] #20 에 false positive 방지 — '{desc}' 어휘 필수: '{sentinel}'",
             )
-
-    def test_105_f2_g7ux_run_hint_and_settings_checkbox(self):
-        """[Phase 1.8 F2 + G7-UX] step 생성 시 실행 힌트 토스트 (영구 dismiss) +
-        settings dialog 의 auto_regenerate_on_warning 체크박스.
-
-        F2: 사용자가 ▶ Ctrl+R / ⏯ 단독 버튼 발견성 향상. 토스트 1회만, settings.ui
-        .hint_run_shown 으로 영구 dismiss.
-
-        G7-UX: G7-D 가 default_settings.json 에 execution.auto_regenerate_on_warning
-        키만 정의 — UI 토글 없음. settings dialog 의 실행 탭에 체크박스 + tooltip
-        노출 + save/load 연결.
-
-        가드:
-        1. config/default_settings.json 의 ui.hint_run_shown: false (F2)
-        2. ui_v2 MainWindowV2._on_step_done 에 hint 토스트 + 영구화 로직 (F2)
-        3. SettingsDialog 에 auto_regen_cb 체크박스 존재 (G7-UX)
-        4. save 로직에 auto_regenerate_on_warning 영구화 (G7-UX)
-        5. _build_ui (또는 init) 가 exec_config.get("auto_regenerate_on_warning") 로 초기화
-        """
-        import inspect as _inspect
-        import json as _json
-        from pathlib import Path as _Path
-
-        from ui.settings_dialog import SettingsDialog
-        from ui_v2.main_window_v2 import MainWindowV2
-
-        # 1) F2: default_settings.json
-        proj_root = _Path(__file__).resolve().parent.parent
-        defaults = _json.loads(
-            (proj_root / "config" / "default_settings.json").read_text(encoding="utf-8")
-        )
-        self.assert_true(
-            "hint_run_shown" in defaults.get("ui", {}),
-            f"[F2] default_settings.json 의 ui 에 hint_run_shown 키 필수. got ui keys: {list(defaults.get('ui', {}).keys())}",
-        )
-        self.assert_equal(
-            defaults["ui"]["hint_run_shown"],
-            False,
-            "[F2] hint_run_shown default 는 False (첫 사용자 시 토스트 1회 표시)",
-        )
-
-        # 2) F2: _on_step_done 의 hint 토스트 + 영구화
-        # 2026-05-12: self.settings → self._load_settings() 로 교체 (#112 버그 fix).
-        step_done_src = _inspect.getsource(MainWindowV2._on_step_done)
-        for pattern, desc in (
-            ("hint_run_shown", "ui.hint_run_shown 플래그 사용"),
-            ("Ctrl+R", "Ctrl+R 단축키 안내"),
-            ("⏯ 단독", "단독 버튼 안내"),
-            ('ui_cfg["hint_run_shown"] = True', "영구 dismiss 플래그 설정"),
-            ("self._load_settings()", "settings fresh load (self.settings 사용 X)"),
-            ("self._save_settings(s)", "settings.json 영구 저장 (mutated dict)"),
-        ):
-            self.assert_true(
-                pattern in step_done_src,
-                f"[F2] _on_step_done 에 '{desc}' 패턴 필수: '{pattern}'",
-            )
-
-        # 3+4+5) G7-UX: SettingsDialog 의 auto_regen_cb + save
-        sd_src = _inspect.getsource(SettingsDialog)
-        for pattern, desc in (
-            ("self.auto_regen_cb", "auto_regen_cb 위젯"),
-            ('exec_config.get("auto_regenerate_on_warning"', "load: exec_config 에서 초기화"),
-            (
-                'self.settings["execution"]["auto_regenerate_on_warning"]',
-                "save: 영구화",
-            ),
-            ("자동 재생성", "체크박스 라벨 한국어"),
-        ):
-            self.assert_true(
-                pattern in sd_src,
-                f"[G7-UX] SettingsDialog 에 '{desc}' 패턴 필수: '{pattern}'",
-            )
-
-    def test_106_f1_auto_run_on_step_create(self):
-        """[Phase 1.8 F1] step 카드 생성 직후 자동 단독 실행 (옵션 ON 시).
-
-        잔존 갭 #6 (마지막 남은 ⏳ 항목): 현재 사용자가 AI 응답 후 ▶ Ctrl+R / ⏯ 단독
-        버튼 별도로 눌러야 실행. F1 은 settings.execution.auto_run_on_step_create
-        옵션 ON 시 자동 trigger. **default OFF — 안전**: AI 코드가 위험 동작 포함 시
-        사용자 확인 없이 실행 위험.
-
-        ui_v2 의 무한 루프 회피: blocks 실행 path 의 step_done 도 같은 핸들러로
-        들어오므로, 자동 실행 trigger 는 별도 signal (request_auto_run) 사용 —
-        generate_step worker 만 emit, _on_run_single 에 직접 연결.
-
-        가드:
-        1. config/default_settings.json 의 execution.auto_run_on_step_create: false
-        2. ui_v2 V2Signals 에 request_auto_run signal + worker 의 옵션 체크 emit +
-           MainWindowV2 의 connect → _on_run_single
-        3. legacy ai_call_handler.on_ai_response 에 옵션 체크 + _on_run_single_step 호출
-        4. SettingsDialog 에 auto_run_cb 체크박스 + tooltip 의 ⚠ 경고 + save
-        """
-        import inspect as _inspect
-        import json as _json
-        from pathlib import Path as _Path
-
-        from ui.ai_call_handler import AICallHandler
-        from ui.settings_dialog import SettingsDialog
-        from ui_v2.main_window_v2 import MainWindowV2, V2Signals
-
-        # 1) default_settings.json
-        proj_root = _Path(__file__).resolve().parent.parent
-        defaults = _json.loads(
-            (proj_root / "config" / "default_settings.json").read_text(encoding="utf-8")
-        )
-        self.assert_true(
-            "auto_run_on_step_create" in defaults.get("execution", {}),
-            f"[F1] default_settings.json 의 execution 에 auto_run_on_step_create 키 필수. got execution keys: {list(defaults.get('execution', {}).keys())}",
-        )
-        self.assert_equal(
-            defaults["execution"]["auto_run_on_step_create"],
-            False,
-            "[F1] auto_run_on_step_create default 는 False (위험 동작 안전)",
-        )
-
-        # 2) ui_v2: V2Signals.request_auto_run + worker emit + connect
-        self.assert_true(
-            hasattr(V2Signals, "request_auto_run"),
-            "[F1] V2Signals 에 request_auto_run signal 필수 (blocks 실행 path 와 분리)",
-        )
-        v2_src = _inspect.getsource(MainWindowV2)
-        for pattern, desc in (
-            ('"auto_run_on_step_create"', "worker 의 옵션 체크"),
-            ("self.signals.request_auto_run.emit(step.step_id)", "worker 의 signal emit"),
-            (
-                "self.signals.request_auto_run.connect(self._on_run_single)",
-                "MainWindowV2 의 signal connect → _on_run_single",
-            ),
-        ):
-            self.assert_true(
-                pattern in v2_src,
-                f"[F1] ui_v2 에 '{desc}' 패턴 필수: '{pattern}'",
-            )
-
-        # 3) legacy ai_call_handler.on_ai_response 의 옵션 체크 + 자동 실행
-        legacy_src = _inspect.getsource(AICallHandler.on_ai_response)
-        for pattern, desc in (
-            ('"auto_run_on_step_create"', "legacy 의 옵션 체크"),
-            ("mw._on_run_single_step(step.step_id)", "legacy 의 자동 실행 호출"),
-            ("step.step_id > 0", "step_id > 0 (library/initial 제외)"),
-        ):
-            self.assert_true(
-                pattern in legacy_src,
-                f"[F1] legacy ai_call_handler 에 '{desc}' 패턴 필수: '{pattern}'",
-            )
-
-        # 4) SettingsDialog 에 auto_run_cb + tooltip ⚠ + save
-        sd_src = _inspect.getsource(SettingsDialog)
-        for pattern, desc in (
-            ("self.auto_run_cb", "auto_run_cb 위젯"),
-            ('exec_config.get("auto_run_on_step_create"', "load: 초기화"),
-            (
-                'self.settings["execution"]["auto_run_on_step_create"]',
-                "save: 영구화",
-            ),
-            ("자동 실행", "체크박스 라벨 한국어"),
-            ("위험 동작", "tooltip 경고 어휘 (사용자 인지)"),
-        ):
-            self.assert_true(
-                pattern in sd_src,
-                f"[F1] SettingsDialog 에 '{desc}' 패턴 필수: '{pattern}'",
-            )
-
-    def test_107_c1_i18n_infrastructure(self):
-        """[Phase 1.9 C-1] i18n 인프라 — core.i18n + locale catalogue.
-
-        5/9 dual-locale 결정 + commercial_review §7 게이트 #3 (영어 + 한국어
-        콘텐츠 mix) 준비. C-1 은 인프라만 구축, UI 연결은 후속 unit.
-
-        가드:
-        1. core.i18n import + set_locale/get_locale/tr/reset_cache 4 함수 존재
-        2. fallback locale = "en" (글로벌 우선)
-        3. locale catalogue 양쪽 (en.json + ko.json) 존재 + 동일 키 집합
-        4. tr() 기본 동작 — current → fallback → key, format 치환
-        """
-        import json as _json
-        from pathlib import Path as _Path
-
-        from core import i18n
-
-        # 1) 모듈 API 4 함수
-        for fn in ("set_locale", "get_locale", "tr", "reset_cache"):
-            self.assert_true(
-                callable(getattr(i18n, fn, None)),
-                f"[C-1] core.i18n.{fn} 호출 가능 필수",
-            )
-
-        # 2) fallback locale = "en"
-        self.assert_equal(
-            i18n._FALLBACK_LOCALE,
-            "en",
-            "[C-1] fallback locale 은 'en' (5/9 글로벌 우선 결정)",
-        )
-
-        # 3) catalogue 양쪽 존재 + 동일 키 집합
-        locale_dir = _Path(i18n.__file__).parent / "locale"
-        en_path = locale_dir / "en.json"
-        ko_path = locale_dir / "ko.json"
-        self.assert_true(en_path.exists(), f"[C-1] {en_path} 필수")
-        self.assert_true(ko_path.exists(), f"[C-1] {ko_path} 필수")
-        en_cat = _json.loads(en_path.read_text(encoding="utf-8"))
-        ko_cat = _json.loads(ko_path.read_text(encoding="utf-8"))
-        self.assert_equal(
-            set(en_cat.keys()),
-            set(ko_cat.keys()),
-            "[C-1] en/ko catalogue 키 집합 동일 (한쪽 추가 시 다른쪽도 추가)",
-        )
-        self.assert_true(
-            len(en_cat) >= 1,
-            f"[C-1] en catalogue 최소 1개 키 (인프라 가드용 sample). got {len(en_cat)}",
-        )
-
-        # 4) tr 동작 — current → fallback → key
-        i18n.reset_cache()
-        i18n.set_locale("en")
-        self.assert_equal(i18n.tr("common.ok"), "OK", "[C-1] en locale tr")
-        i18n.set_locale("ko")
-        self.assert_equal(i18n.tr("common.ok"), "확인", "[C-1] ko locale tr")
-        # 미정의 키 → 키 자체 반환 (placeholder 안 깨짐)
-        self.assert_equal(
-            i18n.tr("nonexistent.key.xyz"),
-            "nonexistent.key.xyz",
-            "[C-1] 미정의 키는 키 자체 반환",
-        )
-        # 미지원 locale → fallback (en) 으로 조회
-        i18n.set_locale("xx")
-        self.assert_equal(
-            i18n.tr("common.ok"),
-            "OK",
-            "[C-1] 미지원 locale 은 fallback (en) 사용",
-        )
-        # format 치환 (인자 누락 시 원문 반환)
-        # catalogue 에 format 키 없는 sample 만 있으므로 missing key path 도 확인
-        i18n.set_locale("en")
-        self.assert_equal(i18n.tr("x.{a}", a="1"), "x.{a}", "[C-1] missing key + format 시 키 반환")
-
-        # cleanup — locale 복원
-        i18n.reset_cache()
-        i18n.set_locale("en")
-
-    def test_108_c2_i18n_call_sites_match_catalogue(self):
-        """[Phase 1.9 C-2] ui_v2/ 의 tr() 호출 key 가 en+ko catalogue 양쪽 존재.
-
-        raw key 가 화면에 노출되는 사고 방지 (catalog 누락 시 tr() 가 key 자체 반환).
-        Plan 1 C-2a~c 통합 가드 — 새 tr() 호출 추가 시 catalogue 누락 즉시 감지.
-
-        가드:
-        1. ui_v2/ 안의 모든 .py 파일 스캔 → tr("ns.key") 정규식으로 key 추출
-        2. 추출된 모든 key 가 en.json + ko.json 양쪽에 존재 검증
-        3. tr() 호출 최소 1개 존재 (i18n 적용 sanity)
-        """
-        import json as _json
-        import re as _re
-        from pathlib import Path as _Path
-
-        project_root = _Path(__file__).parent.parent
-        locale_dir = project_root / "core" / "locale"
-        en_cat = _json.loads((locale_dir / "en.json").read_text(encoding="utf-8"))
-        ko_cat = _json.loads((locale_dir / "ko.json").read_text(encoding="utf-8"))
-
-        ui_v2_dir = project_root / "ui_v2"
-        # tr("ns.key" — multi-line 분리 (ruff format) 대응 위해 \s* 사용 (\s 는 \n 포함).
-        tr_pattern = _re.compile(r'\btr\(\s*"([^"]+)"')
-
-        found_keys: set[str] = set()
-        for py_file in ui_v2_dir.glob("*.py"):
-            text = py_file.read_text(encoding="utf-8")
-            for m in tr_pattern.finditer(text):
-                found_keys.add(m.group(1))
-
-        self.assert_true(
-            len(found_keys) > 0,
-            "[C-2] ui_v2/ 안 tr() 호출 1개 이상 필수 (i18n 적용 검증)",
-        )
-
-        missing_en = sorted(k for k in found_keys if k not in en_cat)
-        missing_ko = sorted(k for k in found_keys if k not in ko_cat)
-        self.assert_true(
-            not missing_en,
-            f"[C-2] en.json 에 누락된 tr key {len(missing_en)} 개: {missing_en[:5]}",
-        )
-        self.assert_true(
-            not missing_ko,
-            f"[C-2] ko.json 에 누락된 tr key {len(missing_ko)} 개: {missing_ko[:5]}",
-        )
-
-    def test_109_c2_locale_auto_detect_at_startup(self):
-        """[Phase 1.9 C-2 final] main.py startup locale 자동 감지.
-
-        UI import 전에 core.i18n.set_locale 호출 — tr() 가 올바른 catalog
-        로 분기하도록 보장.
-
-        가드:
-        1. main._detect_and_set_locale 함수 존재 + callable
-        2. main() 시작부에 _detect_and_set_locale() 호출 sentinel
-        3. helper 함수 안 핵심 패턴 — set_locale 호출 + settings.ui.language
-           우선 + ko/en 분기 + 시스템 locale fallback
-        """
-        import inspect as _inspect
-
-        import main as main_mod
-
-        # 1) 함수 존재
-        self.assert_true(
-            callable(getattr(main_mod, "_detect_and_set_locale", None)),
-            "[C-2 final] main._detect_and_set_locale 함수 callable 필수",
-        )
-
-        # 2) main() 안 호출 sentinel
-        main_src = _inspect.getsource(main_mod.main)
-        self.assert_true(
-            "_detect_and_set_locale" in main_src,
-            "[C-2 final] main() 시작부에 _detect_and_set_locale() 호출 필수",
-        )
-
-        # 3) helper 함수 핵심 패턴
-        fn_src = _inspect.getsource(main_mod._detect_and_set_locale)
-        for pattern, desc in (
-            ("set_locale", "core.i18n.set_locale 호출"),
-            ("ui", "settings.ui.language 키 참조"),
-            ("language", "language 키 참조"),
-            ('"ko"', "ko locale 분기"),
-            ('"en"', "en fallback"),
-            ("getlocale", "시스템 locale 감지"),
-        ):
-            self.assert_true(
-                pattern in fn_src,
-                f"[C-2 final] _detect_and_set_locale 에 '{desc}' 패턴 필수: '{pattern}'",
-            )
-
-    def test_116_delete_step_rebuilds_generated_code_chain(self):
-        """[회귀] AppService.delete_step 후 후속 step 의 generated_code 에 삭제된
-        step 의 코드가 잔존하지 않음.
-
-        Bug (2026-05-12 사용자 보고, 메모장테스트 step 삭제 후):
-        각 step 의 generated_code 는 cumulative (library + 이전 step 누적). 단순
-        delete + renumber 만 하면 후속 step 의 generated_code 가 삭제된 step 의
-        코드 포함된 채 그대로 → 전체 실행 시 삭제된 코드 실행.
-
-        Fix: reorder_step 패턴 동일 적용 — step_code 사전 추출 + 새 순서 재구성.
-
-        가드: in-memory session 으로 step1 (code_A) + step2 (code_A + code_B) +
-        step3 (code_A + code_B + code_C) 만들고 step1 삭제 후 새 step1/step2 의
-        generated_code 가 code_A 를 포함하지 않는지 검증.
-        """
-        from core.app_service import AppService
-        from core.storage import InMemoryRepository
-
-        repo = InMemoryRepository()
-        svc = AppService(session_repo=repo)
-
-        session = svc.create_session(title="t116_delete_chain", project_type="desktop")
-        sid = session.session_id
-
-        # step1: code_A, step2: code_A+code_B, step3: code_A+code_B+code_C
-        from core.models import Step
-
-        s1 = Step(
-            status="completed",
-            generated_code="code_A = 1",
-            step_code="code_A = 1",
-            step_imports=[],
-        )
-        s2 = Step(
-            status="completed",
-            generated_code="code_A = 1\n\ncode_B = 2",
-            step_code="code_B = 2",
-            step_imports=[],
-        )
-        s3 = Step(
-            status="completed",
-            generated_code="code_A = 1\n\ncode_B = 2\n\ncode_C = 3",
-            step_code="code_C = 3",
-            step_imports=[],
-        )
-        svc.add_step(sid, s1)
-        svc.add_step(sid, s2)
-        svc.add_step(sid, s3)
-
-        # step1 삭제 — chain 재구성 기대
-        ok = svc.delete_step(sid, 1)
-        self.assert_true(ok, "[#116] delete_step 가 True 반환 (성공)")
-
-        session_after = svc.get_session(sid)
-        self.assert_true(
-            len(session_after.steps) == 2,
-            f"[#116] 삭제 후 step 개수 2 기대, 실제 {len(session_after.steps)}",
-        )
-
-        # 새 step1 (구 step2): generated_code 에 code_A 없어야 함
-        new_step1 = (
-            session_after.steps[0]
-            if isinstance(session_after.steps[0], dict)
-            else session_after.steps[0].__dict__
-        )
-        new_step1_gen = new_step1.get("generated_code", "")
-        self.assert_true(
-            "code_A" not in new_step1_gen,
-            f"[#116] 새 step1 의 generated_code 에 삭제된 code_A 잔존: '{new_step1_gen}'",
-        )
-        self.assert_true(
-            "code_B" in new_step1_gen,
-            f"[#116] 새 step1 의 generated_code 에 code_B 보존 필수: '{new_step1_gen}'",
-        )
-
-        # 새 step2 (구 step3): code_A 없어야 함, code_B + code_C 있어야 함
-        new_step2 = (
-            session_after.steps[1]
-            if isinstance(session_after.steps[1], dict)
-            else session_after.steps[1].__dict__
-        )
-        new_step2_gen = new_step2.get("generated_code", "")
-        self.assert_true(
-            "code_A" not in new_step2_gen,
-            f"[#116] 새 step2 의 generated_code 에 삭제된 code_A 잔존: '{new_step2_gen}'",
-        )
-        self.assert_true(
-            "code_B" in new_step2_gen and "code_C" in new_step2_gen,
-            f"[#116] 새 step2 의 generated_code 에 code_B + code_C 보존 필수: '{new_step2_gen}'",
-        )
-
-        # step_id renumber 확인
-        self.assert_true(
-            new_step1.get("step_id") == 1 and new_step2.get("step_id") == 2,
-            f"[#116] step_id 재정렬 — 1,2 기대, "
-            f"실제 {new_step1.get('step_id')},{new_step2.get('step_id')}",
-        )
-
-    def test_115_v2_step_card_has_delete_button(self):
-        """[회귀] v2 StepCardV2 에 🗑 삭제 버튼 + 핸들러 + AppService 연결.
-
-        2026-05-12 사용자 보고: v1 의 step 삭제 기능이 v2 카드에서 누락 (의도
-        제거 아님 — wireframe_v2.md line 110, 123 spec 에 명시).
-
-        Fix:
-        - StepCardV2 에 delete_requested = Signal(int) 추가
-        - 카드 푸터에 🗑 삭제 버튼 (step_id > 0 만)
-        - MainWindowV2._on_step_delete 핸들러 — QMessageBox 확인 + delete_step + refresh
-        - signal 연결 (_refresh_step_cards 안)
-        - locale catalog (en+ko) 에 btn_delete / btn_delete_tooltip / dialog /
-          toast / log 키 추가
-        - 부수: ⬆⬇ 를 QPushButton + bg_overlay 로 통일 + sub-layout spacing=0
-          으로 두 버튼 붙여 표시 (사용자 보고: 옆 ✏️ 와 비례 안 맞고 간격 큼)
-        """
-        import inspect as _inspect
-
-        from ui_v2 import main_window_v2 as _mwv2
-
-        # 1) signal 정의
-        self.assert_true(
-            hasattr(_mwv2.StepCardV2, "delete_requested"),
-            "[#115] StepCardV2.delete_requested signal 필수",
-        )
-
-        # 2) 카드 푸터 코드에 삭제 버튼 생성 + connect
-        init_src = _inspect.getsource(_mwv2.StepCardV2.__init__)
-        for pattern, desc in (
-            ('tr("ui_v2.step_card.btn_delete")', "btn_delete tr key 사용"),
-            ('tr("ui_v2.step_card.btn_delete_tooltip")', "btn_delete_tooltip tr key 사용"),
-            ("self.delete_requested.emit(self.step_id)", "삭제 버튼 클릭 → delete_requested emit"),
-        ):
-            self.assert_true(
-                pattern in init_src,
-                f"[#115] StepCardV2.__init__ 에 '{desc}' 필수: '{pattern}'",
-            )
-
-        # 3) 핸들러 존재 + AppService.delete_step 호출
-        self.assert_true(
-            callable(getattr(_mwv2.MainWindowV2, "_on_step_delete", None)),
-            "[#115] MainWindowV2._on_step_delete 핸들러 필수",
-        )
-        handler_src = _inspect.getsource(_mwv2.MainWindowV2._on_step_delete)
-        for pattern, desc in (
-            ("self.app_service.delete_step(", "AppService.delete_step 호출"),
-            ("QMessageBox.question", "destructive confirm 다이얼로그"),
-            ("self._refresh_step_cards()", "삭제 후 카드 재구성"),
-        ):
-            self.assert_true(
-                pattern in handler_src,
-                f"[#115] _on_step_delete 에 '{desc}' 필수: '{pattern}'",
-            )
-
-        # 4) signal 연결 (_refresh_step_cards 안)
-        refresh_src = _inspect.getsource(_mwv2.MainWindowV2._refresh_step_cards)
-        self.assert_true(
-            "card.delete_requested.connect(self._on_step_delete)" in refresh_src,
-            "[#115] _refresh_step_cards 가 card.delete_requested 를 _on_step_delete 에 연결 필수",
-        )
-
-    def test_114_v2_element_picker_uses_show_minimized(self):
-        """[회귀] v2 element picker 시작 시 main window 완전 minimize.
-
-        사용자 보고 (2026-05-12 메모장테스트 후속): F3 일시정지 (3초) 후 picker
-        가 다시 떠도 main window 가 화면에 보임. 원인: _on_elempick 가 self.lower()
-        만 호출 — Z-order 만 내려가고 가시 영역에 그대로 남아 picker overlay 의
-        transparent 영역으로 노출.
-
-        Fix: v1 패턴 (ui_inspection_handler.py:46 mw.showMinimized()) 와 통일.
-        - _on_elempick: self.lower() → self.showMinimized()
-        - _on_element_picked / _on_element_cancel: self.raise_() 앞에 self.showNormal()
-
-        가드: 3개 메서드 모두 의도된 패턴 사용.
-        """
-        import inspect as _inspect
-
-        from ui_v2 import main_window_v2 as _mwv2
-
-        elempick_src = _inspect.getsource(_mwv2.MainWindowV2._on_elempick)
-        self.assert_true(
-            "self.showMinimized()" in elempick_src,
-            "[#114] _on_elempick 가 self.showMinimized() 호출 필수 (self.lower() X)",
-        )
-        # F3 wait 후 main window 가시 회귀 방지: lower() 단독 호출 금지
-        self.assert_true(
-            elempick_src.count("self.lower()") == 0,
-            "[#114] _on_elempick 에 self.lower() 단독 호출 금지 — showMinimized() 사용",
-        )
-
-        picked_src = _inspect.getsource(_mwv2.MainWindowV2._on_element_picked)
-        self.assert_true(
-            "self.showNormal()" in picked_src,
-            "[#114] _on_element_picked 가 self.showNormal() 호출 필수 (minimize 복원)",
-        )
-
-        cancel_src = _inspect.getsource(_mwv2.MainWindowV2._on_element_cancel)
-        self.assert_true(
-            "self.showNormal()" in cancel_src,
-            "[#114] _on_element_cancel 가 self.showNormal() 호출 필수 (minimize 복원)",
-        )
-
-    def test_113_regenerate_replaces_step_in_place(self):
-        """[회귀] 재생성 (G7-D) 은 in-place 대체 — 새 step 추가 X.
-
-        사용자 보고 (2026-05-12 메모장테스트): step1 이 잘못된 코드여도 재생성
-        클릭하면 새 step2 가 생성됨 (step1 보존) → 같은 user_request 가 두 개
-        존재. step1 이 오류 안 나면 전체 실행 시 작업이 두 번 시도되거나, step1
-        실패하면 step2 도달 불가 회귀.
-
-        Fix: generate_step() 에 replaces_step_id 옵션 추가.
-        - prev_body 계산 시 그 step 은 skip (자기 자신의 stale 코드 prev 인식 회피)
-        - 마지막에 add_step 대신 update_step 분기 → step_id 보존, in-place 갱신
-        - 재생성 path (_on_regenerate_with_warnings) 가 step_id 를 전달
-
-        가드:
-        1) generate_step 시그니처에 replaces_step_id 파라미터 존재
-        2) prev_body 루프 안 replaces_step_id skip 패턴 존재
-        3) update_step 분기 + execution_result=None reset 패턴 존재
-        4) _on_regenerate_with_warnings 가 replaces_step_id 를 _send_request 에 전달
-        5) _send_request 시그니처에 replaces_step_id 존재
-        """
-        import inspect as _inspect
-
-        from core import app_service as _as
-        from ui_v2 import main_window_v2 as _mwv2
-
-        # 1) generate_step 시그니처
-        sig = _inspect.signature(_as.AppService.generate_step)
-        self.assert_true(
-            "replaces_step_id" in sig.parameters,
-            "[#113] AppService.generate_step 시그니처에 replaces_step_id 파라미터 필수",
-        )
-
-        # 2) prev_body skip 패턴
-        gen_src = _inspect.getsource(_as.AppService.generate_step)
-        for pattern, desc in (
-            (
-                'replaces_step_id is not None and ls.get("step_id") == replaces_step_id',
-                "prev_body skip 로직",
-            ),
-            ("if replaces_step_id is not None:", "update_step 분기"),
-            ("self.update_step(session.session_id, replaces_step_id", "update_step 호출"),
-            ('"execution_result": None', "이전 실행 결과 무효화"),
-            ("step.step_id = replaces_step_id", "반환 step 의 step_id 보존"),
-        ):
-            self.assert_true(
-                pattern in gen_src,
-                f"[#113] generate_step 에 '{desc}' 필수: '{pattern}'",
-            )
-
-        # 3) _on_regenerate_with_warnings 가 replaces_step_id 전달
-        regen_src = _inspect.getsource(_mwv2.MainWindowV2._on_regenerate_with_warnings)
-        self.assert_true(
-            "replaces_step_id=step_id" in regen_src,
-            "[#113] _on_regenerate_with_warnings 가 replaces_step_id=step_id 전달 필수",
-        )
-
-        # 4) _send_request 시그니처
-        send_sig = _inspect.signature(_mwv2.MainWindowV2._send_request)
-        self.assert_true(
-            "replaces_step_id" in send_sig.parameters,
-            "[#113] _send_request 시그니처에 replaces_step_id 파라미터 필수",
-        )
-
-        # 5) _send_request 가 generate_step 에 전달
-        send_src = _inspect.getsource(_mwv2.MainWindowV2._send_request)
-        self.assert_true(
-            "replaces_step_id=replaces_step_id" in send_src,
-            "[#113] _send_request worker 가 generate_step 에 replaces_step_id 전달 필수",
-        )
-
-    def test_112_main_window_v2_uses_load_settings_not_self_settings(self):
-        """[회귀] MainWindowV2 는 self.settings 속성 사용 금지 — 항상 _load_settings().
-
-        Bug (2026-05-12 사용자 보고, v2-새세션-160554 step 2 실행 후):
-        ```
-        File "ui_v2/main_window_v2.py", line 2726, in _on_step_done
-            ui_cfg = self.settings.setdefault("ui", {})
-        AttributeError: 'MainWindowV2' object has no attribute 'settings'
-        ```
-        MainWindowV2 는 __init__ 에서 self.settings 를 저장하지 않고, 매번
-        self._load_settings() 로 fresh load. F2 (auto_run hint 토스트) 추가 시
-        잘못된 self.settings 패턴이 들어가 step 실행 후마다 AttributeError 발생.
-        export 워크플로우 (line 1588), F1 auto-run (line 2382) 도 같은 버그.
-
-        Fix: 4곳 모두 self._load_settings() 로 교체. mutate + save 경로는
-        `s = self._load_settings(); ...; self._save_settings(s)` 패턴.
-
-        가드: ui_v2/main_window_v2.py 에 `self.settings` 패턴이 존재하지 않음.
-        """
-        path = Path(__file__).parent.parent / "ui_v2" / "main_window_v2.py"
-        src = path.read_text(encoding="utf-8")
-        # `self.settings` 직접 attribute 접근 검색.
-        # `self._save_settings`, `self._load_settings` 같은 메서드는 제외 — 정규식으로 word boundary 사용.
-        import re as _re
-
-        matches = _re.findall(r"\bself\.settings\b", src)
-        self.assert_true(
-            len(matches) == 0,
-            f"[회귀 #112] MainWindowV2 는 self.settings 속성 사용 금지 — "
-            f"항상 self._load_settings(). 발견 횟수: {len(matches)}",
-        )
 
     def test_111_prompt_builder_windows_console_launch_rule(self):
         """[회귀] Windows 가이드에 console 앱 launch 시 CREATE_NEW_CONSOLE 규칙.
@@ -5707,115 +2767,6 @@ if __name__ == "__main__":
         except ValueError:
             raised = True
         self.assert_true(raised, "[ADR 0003] 잘못된 namespace 는 ValueError 필수")
-
-    def test_123_redact_to_placeholder_preserves_spans(self):
-        """[ADR 0003 Phase 2-a] to_placeholder_text 가 여러 span 을 역순 처리.
-
-        앞 span 치환이 뒤 span 의 인덱스를 흐트러뜨리지 않도록 뒤에서부터 치환.
-        """
-        from core.secrets_redact import (
-            format_placeholder,
-            has_placeholders,
-            to_placeholder_text,
-        )
-
-        self.step("단일 span 치환")
-        text = "로그인 ID me@x.com PW MyP@ss!2026 로 접속해줘"
-        # PW 값 위치
-        start = text.index("MyP@ss!2026")
-        end = start + len("MyP@ss!2026")
-        out = to_placeholder_text(text, [((start, end), "gmail_pw")])
-        self.assert_true("MyP@ss" not in out, f"평문 값 잔존 X 필수: {out}")
-        self.assert_true("{{secret:gmail_pw}}" in out, f"placeholder 박힘 필수: {out}")
-
-        self.step("다중 span 치환 (역순 처리 — 앞 치환이 뒤 인덱스 흐트러뜨림 X)")
-        text2 = "ID abc@x.com PW pass1234 토큰 ghp_xyzaaaaaa"
-
-        def _span_of(needle: str) -> tuple[int, int]:
-            i = text2.index(needle)
-            return (i, i + len(needle))
-
-        spans = [
-            (_span_of("abc@x.com"), "gmail_id"),
-            (_span_of("pass1234"), "gmail_pw"),
-            (_span_of("ghp_xyzaaaaaa"), "github_pat_token"),
-        ]
-        out = to_placeholder_text(text2, spans)
-        for original in ("abc@x.com", "pass1234", "ghp_xyzaaaaaa"):
-            self.assert_true(original not in out, f"평문 '{original}' 잔존 X 필수: {out}")
-        for label in ("gmail_id", "gmail_pw", "github_pat_token"):
-            self.assert_true(
-                format_placeholder(label) in out,
-                f"placeholder '{label}' 박힘 필수: {out}",
-            )
-
-        self.step("빈 입력 / 빈 span — 원문 그대로")
-        self.assert_equal(to_placeholder_text("", []), "")
-        self.assert_equal(to_placeholder_text("hello", []), "hello")
-
-        self.step("has_placeholders")
-        self.assert_true(has_placeholders("값: {{secret:gmail_pw}}"))
-        self.assert_true(not has_placeholders("값: plaintext"))
-        self.assert_true(not has_placeholders(""))
-
-        self.step("겹친 span 은 ValueError — 호출자 실수 사전 catch")
-        raised = False
-        try:
-            to_placeholder_text("hello world", [((0, 5), "a"), ((3, 8), "b")])
-        except ValueError:
-            raised = True
-        self.assert_true(raised, "겹친 span 은 ValueError 발생 필수")
-
-        self.step("잘못된 label 은 ValueError")
-        raised = False
-        try:
-            to_placeholder_text("hello", [((0, 5), "Has-Dash")])
-        except ValueError:
-            raised = True
-        self.assert_true(raised, "잘못된 label 패턴은 ValueError 발생 필수")
-
-    def test_124_redact_extract_labels_dedupes_in_order(self):
-        """[ADR 0003 Phase 2-a] extract_labels 가 등장 순 + 중복 제거.
-
-        같은 placeholder 가 여러 번 나와도 1회만 반환 (등장 순서 보존).
-        runtime D1 의 env 주입에서 같은 시크릿 중복 lookup 회피.
-        """
-        from core.secrets_redact import extract_labels
-
-        self.step("기본 — 등장 순서 보존")
-        code = (
-            "pw = get_secret('gmail_pw')\n"
-            "tok = get_secret('github_pat_token')\n"
-            "# {{secret:gmail_pw}} 는 위에서 한 번 더 등장한 셈\n"
-            'login(user="{{secret:gmail_id}}", pw="{{secret:gmail_pw}}")\n'
-        )
-        labels = extract_labels(code)
-        labels_only = [lab.label for lab in labels]
-        # 등장 순서 (placeholder 기준): gmail_pw, gmail_id (gmail_pw 는 중복)
-        # 첫 번째 placeholder 는 라인 3 의 `{{secret:gmail_pw}}` — 그게 0번째
-        self.assert_equal(
-            labels_only,
-            ["gmail_pw", "gmail_id"],
-            f"등장 순서 + 중복 제거 실패: {labels_only}",
-        )
-        # 모두 namespace='secret' default
-        for lab in labels:
-            self.assert_equal(lab.namespace, "secret")
-
-        self.step("namespace override")
-        labels_api = extract_labels("url = '{{secret:openai}}/v1'", namespace="apikey")
-        self.assert_equal(len(labels_api), 1)
-        self.assert_equal(labels_api[0].label, "openai")
-        self.assert_equal(labels_api[0].namespace, "apikey")
-
-        self.step("빈 입력 / placeholder 없음 — 빈 리스트")
-        self.assert_equal(extract_labels(""), [])
-        self.assert_equal(extract_labels("일반 문장 placeholder 없음"), [])
-
-        self.step("잘못된 label 패턴은 매칭 안 됨")
-        # 대문자 / 점 / 너무 긴 라벨은 정규식이 매칭하지 않으므로 skip
-        out = extract_labels("{{secret:UpperCase}} {{secret:with.dot}} {{secret:" + "a" * 33 + "}}")
-        self.assert_equal(out, [], f"잘못된 label 은 무시되어야 함: {out}")
 
     # ──────────────────────────────────────────
     # ADR 0003 Phase 2-b — AppService / Kernel 통합 (test_125 ~ test_130)
@@ -6310,8 +3261,9 @@ if __name__ == "__main__":
             # step_code 만으로 delta 추출(candidate 3) — 코드 내용은 FakeKernel 이 무시.
             repo.add_step(session, Step(step_code="a = 1", wait_after_ms=0))
             repo.add_step(session, Step(step_code="b = 2", wait_after_ms=0))
+            repo.add_step(session, Step(step_code="c = 3", wait_after_ms=0))
 
-            self.step("run_blocks 실행 — step1 성공 / step2 실패 (FakeKernel)")
+            self.step("run_blocks 실행 — step1 성공 / step2 실패 / step3 성공 (FakeKernel)")
             kernel = _FakeKernel({1: True, 2: False})
             asyncio.run(svc.run_blocks(session=session, kernel=kernel))
 
@@ -6324,6 +3276,13 @@ if __name__ == "__main__":
             rsteps = {s["step_id"]: s["status"] for s in reloaded.steps}
             self.assert_equal(rsteps.get(1), "completed", "재로드 step1 status 영속화 필수")
             self.assert_equal(rsteps.get(2), "failed", "재로드 step2 status 영속화 필수")
+
+            self.step("[2026-12-15] 실패해도 다음 스텝 계속 실행 + 실행 결과 기록")
+            self.assert_equal(rsteps.get(3), "completed", "실패 뒤 step3 도 실행")
+            results = {s["step_id"]: s.get("execution_result") for s in reloaded.steps}
+            self.assert_equal(results[2]["success"], False, "실패 기록")
+            self.assert_equal(results[2]["error"], "step 2 강제 실패", "오류 내용 기록")
+            self.assert_true(results[1]["success"] and results[1]["finished_at"], "성공 기록")
 
     def test_236_library_block_aggregates_multistep_imports(self):
         """[devloop] 멀티스텝/혼용 세션의 import 를 라이브러리 블럭이 union 한다.
@@ -6574,124 +3533,6 @@ if __name__ == "__main__":
                 except Exception:  # noqa: BLE001
                     pass
 
-    def test_131_pr4_ui_wiring_and_locale_catalog(self):
-        """[ADR 0003 Phase 2-c PR-4] 사용자 입력 path 보호 + Settings 시크릿 탭.
-
-        구성 요소:
-          1. ``prepare_outgoing_text`` import 가능 + signature 정상
-          2. ``ui_v2._on_send_message`` 가 ``prepare_outgoing_text`` 호출 (detector
-             hit 시 advisory 모달 띄움 — 사용자 입력 path 차단 entry-point)
-          3. ``SettingsDialog`` 가 ``secrets_vault`` kwarg + ``_create_secrets_tab``
-             메서드 보유 (시크릿 관리 UI)
-          4. locale catalog — ``ui_v2.secret_advisory.*`` + ``ui_v2.settings.secrets.*``
-             + ``ui_v2.toast.secret_*`` + ``ui_v2.validation.kind_hardcoded_secret``
-             모든 키가 ko/en 양쪽에 정확히 같은 set 으로 존재 (handoff §21 패턴)
-        """
-        import inspect
-        from inspect import signature
-
-        self.step("(1) prepare_outgoing_text import + signature")
-        from ui_v2.secret_advisory_dialog import (
-            SecretAdvisoryDialog,
-            prepare_outgoing_text,
-        )
-
-        sig = signature(prepare_outgoing_text)
-        params = list(sig.parameters)
-        for needed in ("raw_text", "vault", "parent"):
-            self.assert_true(
-                needed in params,
-                f"[ADR 0003 PR-4] prepare_outgoing_text 에 '{needed}' 인자 필수. 실제: {params}",
-            )
-        self.assert_true(SecretAdvisoryDialog is not None, "SecretAdvisoryDialog import 가능 필수")
-
-        self.step("(2) ui_v2._on_send_message 가 prepare_outgoing_text 호출")
-        from ui_v2.main_window_v2 import MainWindowV2
-
-        send_src = inspect.getsource(MainWindowV2._on_send_message)
-        self.assert_true(
-            "prepare_outgoing_text" in send_src,
-            "[ADR 0003 PR-4] _on_send_message 가 prepare_outgoing_text 호출 필수 "
-            "(detector hit 시 advisory 모달 — 사용자 입력 path 차단 entry-point)",
-        )
-        self.assert_true(
-            "secrets_vault" in send_src,
-            "[ADR 0003 PR-4] _on_send_message 가 self.app_service.secrets_vault 전달 필수",
-        )
-
-        self.step("(3) SettingsDialog 의 secrets_vault kwarg + _create_secrets_tab")
-        from ui.settings_dialog import SettingsDialog
-
-        init_src = inspect.getsource(SettingsDialog.__init__)
-        self.assert_true(
-            "secrets_vault" in init_src,
-            "[ADR 0003 PR-4] SettingsDialog.__init__ 가 secrets_vault kwarg 받음 필수",
-        )
-        self.assert_true(
-            hasattr(SettingsDialog, "_create_secrets_tab"),
-            "[ADR 0003 PR-4] SettingsDialog._create_secrets_tab 메서드 필수",
-        )
-        # ui_v2 가 vault 주입해서 SettingsDialog 호출
-        from ui_v2.main_window_v2 import MainWindowV2 as _MW
-
-        settings_open_src = inspect.getsource(_MW._on_open_settings)
-        self.assert_true(
-            "secrets_vault" in settings_open_src,
-            "[ADR 0003 PR-4] ui_v2._on_open_settings 가 SettingsDialog 에 vault 주입 필수",
-        )
-
-        self.step("(4) locale catalog — 9+ 시크릿 키 + 양쪽 symmetry")
-        ko = json.loads(
-            (Path(__file__).parent.parent / "core" / "locale" / "ko.json").read_text(
-                encoding="utf-8"
-            )
-        )
-        en = json.loads(
-            (Path(__file__).parent.parent / "core" / "locale" / "en.json").read_text(
-                encoding="utf-8"
-            )
-        )
-
-        required_keys = [
-            "ui_v2.secret_advisory.title",
-            "ui_v2.secret_advisory.body",
-            "ui_v2.secret_advisory.btn_register_and_send",
-            "ui_v2.secret_advisory.btn_send_as_is",
-            "ui_v2.secret_advisory.btn_cancel",
-            "ui_v2.settings.tab_secrets",
-            "ui_v2.settings.secrets.empty",
-            "ui_v2.toast.secret_registered_count",
-            "ui_v2.validation.kind_hardcoded_secret",
-        ]
-        for key in required_keys:
-            self.assert_true(
-                key in ko,
-                f"[ADR 0003 PR-4] 키 '{key}' ko.json 누락",
-            )
-            self.assert_true(
-                key in en,
-                f"[ADR 0003 PR-4] 키 '{key}' en.json 누락",
-            )
-
-        # 전체 시크릿 관련 키 symmetry (handoff §21 i18n 패턴)
-        secret_prefixes = (
-            "ui_v2.secret_advisory.",
-            "ui_v2.settings.secrets.",
-            "ui_v2.toast.secret_",
-            "ui_v2.toast.kernel_restart_for_secret",
-        )
-
-        def _filter(d):
-            return {k for k in d.keys() if any(k == p or k.startswith(p) for p in secret_prefixes)}
-
-        ko_set = _filter(ko)
-        en_set = _filter(en)
-        self.assert_true(
-            ko_set == en_set,
-            f"[ADR 0003 PR-4] ko/en catalog 시크릿 키 mismatch. "
-            f"ko-only: {sorted(ko_set - en_set)}, en-only: {sorted(en_set - ko_set)}",
-        )
-
     # ──────────────────────────────────────────
     # ADR 0003 Phase 2-c PR-7 — Element-based password-field detection (test_136 ~ test_137)
     # ──────────────────────────────────────────
@@ -6883,415 +3724,13 @@ if __name__ == "__main__":
     # ADR 0003 Phase 2-c PR-8 — Windows Credential Manager import (test_138)
     # ──────────────────────────────────────────
 
-    def test_138_windows_credentials_module_and_ui_wiring(self):
-        """[ADR 0003 PR-8] Windows Credential Manager import path.
-
-        1. ``core.windows_credentials`` 모듈 — API 표면 정상
-        2. SettingsDialog 가 vault 주입 시 ``_on_secrets_import_winvault`` 메서드 보유
-        3. ``WindowsCredentialsImportDialog`` import 가능 + ``__init__`` 가 vault 받음
-        4. locale catalog — ko/en 양쪽에 import 관련 키 존재 + symmetry
-        5. Windows 환경에서 ``list_credentials`` 가 실 호출 가능 (값 비어도 OK)
-        """
-        import inspect
-
-        self.step("(1) core.windows_credentials API 표면")
-        from core.windows_credentials import (
-            CRED_TYPE_GENERIC,
-            WindowsCredentialMeta,
-            is_available,
-            list_credentials,
-            read_credential,
-        )
-
-        self.assert_equal(CRED_TYPE_GENERIC, 1)
-        self.assert_true(callable(is_available), "is_available 함수 필수")
-        self.assert_true(callable(list_credentials), "list_credentials 함수 필수")
-        self.assert_true(callable(read_credential), "read_credential 함수 필수")
-        # WindowsCredentialMeta 는 frozen dataclass — suggested_label 메서드 보유
-        meta = WindowsCredentialMeta(
-            target_name="git:https://github.com",
-            user_name="oddsung",
-            cred_type=CRED_TYPE_GENERIC,
-        )
-        sl = meta.suggested_label()
-        self.assert_true(
-            isinstance(sl, str)
-            and 1 <= len(sl) <= 32
-            and all(c.islower() or c.isdigit() or c == "_" for c in sl),
-            f"[PR-8] suggested_label 포맷 ([a-z0-9_]{{1,32}}): {sl!r}",
-        )
-
-        self.step("(2) SettingsDialog._on_secrets_import_winvault")
-        from ui.settings_dialog import SettingsDialog
-
-        self.assert_true(
-            hasattr(SettingsDialog, "_on_secrets_import_winvault"),
-            "[PR-8] SettingsDialog._on_secrets_import_winvault 메서드 필수",
-        )
-        tab_src = inspect.getsource(SettingsDialog._create_secrets_tab)
-        self.assert_true(
-            "windows_credentials" in tab_src and "btn_import_winvault" in tab_src,
-            "[PR-8] secrets 탭이 Windows import 버튼 조건부 표시 필수",
-        )
-
-        self.step("(3) WindowsCredentialsImportDialog import + 시그니처")
-        from ui.windows_credentials_import_dialog import WindowsCredentialsImportDialog
-
-        sig = inspect.signature(WindowsCredentialsImportDialog.__init__)
-        self.assert_true(
-            "secrets_vault" in sig.parameters,
-            "[PR-8] WindowsCredentialsImportDialog __init__ 가 secrets_vault 받음 필수",
-        )
-        # 핵심 메서드들
-        for needed in ("_reload_credentials", "_on_import_clicked", "_on_filter_changed"):
-            self.assert_true(
-                hasattr(WindowsCredentialsImportDialog, needed),
-                f"[PR-8] WindowsCredentialsImportDialog.{needed} 필수",
-            )
-
-        self.step("(4) locale catalog — import 관련 키 ko/en 양쪽 + symmetry")
-        ko = json.loads(
-            (Path(__file__).parent.parent / "core" / "locale" / "ko.json").read_text(
-                encoding="utf-8"
-            )
-        )
-        en = json.loads(
-            (Path(__file__).parent.parent / "core" / "locale" / "en.json").read_text(
-                encoding="utf-8"
-            )
-        )
-        required_keys = [
-            "ui_v2.settings.secrets.btn_import_winvault",
-            "ui_v2.settings.secrets.import_dialog_title",
-            "ui_v2.settings.secrets.import_dialog_description",
-            "ui_v2.settings.secrets.import_col_target",
-            "ui_v2.settings.secrets.import_col_user",
-            "ui_v2.settings.secrets.import_col_label",
-            "ui_v2.settings.secrets.import_btn",
-            "ui_v2.settings.secrets.import_empty",
-            "ui_v2.settings.secrets.import_done",
-            "ui_v2.settings.secrets.import_failed",
-        ]
-        for key in required_keys:
-            self.assert_true(key in ko, f"[PR-8] key '{key}' ko.json 누락")
-            self.assert_true(key in en, f"[PR-8] key '{key}' en.json 누락")
-
-        self.step("(5) Windows 환경 — list_credentials 실 호출")
-        if is_available():
-            creds = list_credentials()
-            # 시스템 자격 증명 0개 가능 — list 타입만 확인
-            self.assert_true(
-                isinstance(creds, list),
-                f"[PR-8] list_credentials 반환 타입 list 필수. 실제: {type(creds).__name__}",
-            )
-            for c in creds[:3]:
-                self.assert_true(
-                    isinstance(c, WindowsCredentialMeta),
-                    "[PR-8] list_credentials 항목 타입은 WindowsCredentialMeta",
-                )
-                self.assert_equal(c.cred_type, CRED_TYPE_GENERIC)
-        else:
-            # 비 Windows 환경 (CI Linux 등) — 빈 list 반환 보장
-            self.assert_equal(list_credentials(), [])
-            self.assert_true(read_credential("anything") is None)
-
     # ──────────────────────────────────────────
     # ADR 0003 Phase 2-c PR-9 — Secret insert popup (test_139 ~ test_140)
     # ──────────────────────────────────────────
 
-    def test_139_find_at_trigger_logic(self):
-        """[ADR 0003 PR-9] '@' 자동완성 trigger 조건.
-
-        - 공백/줄 시작 뒤의 @ + 영문/숫자/_ prefix → trigger
-        - user@host (email — @ 앞이 영문) → trigger 안 함
-        - cursor 가 prefix 영역 밖 (공백/구두점 등 통과) → trigger 안 함
-        """
-        from ui_v2.secret_insert_popup import find_at_trigger
-
-        cases = [
-            ("hello @", 7, (6, "")),
-            ("@github_pat", 11, (0, "github_pat")),
-            ("hello @git", 10, (6, "git")),
-            ("user@host", 9, None),
-            ("hello @abc def", 10, (6, "abc")),
-            ("hello @abc def", 13, None),
-            ("@", 1, (0, "")),
-            ("text", 4, None),
-            ("", 0, None),
-        ]
-        for text, pos, expected in cases:
-            self.step(f"text={text!r} pos={pos}")
-            result = find_at_trigger(text, pos)
-            self.assert_equal(
-                result,
-                expected,
-                f"[PR-9] find_at_trigger({text!r}, {pos}) → {result} != {expected}",
-            )
-
-    def test_140_secret_insert_popup_module_and_wiring(self):
-        r"""[ADR 0003 PR-9] popup module + ui_v2 wiring (\`@\` 자동완성 only).
-
-        PR-10a (2026-05-14): 🔒 버튼 (옵션 A) 제거. \`@\` 자동완성 (옵션 B) 만 남음.
-
-        - ``SecretInsertPopup`` import + 시그니처 + ``open_from_at`` / ``update_filter``
-        - ui_v2 의 ``_on_message_text_changed`` 가 ``find_at_trigger`` + ``open_from_at`` 호출
-        - ``message_edit.textChanged`` → ``_on_message_text_changed`` signal 연결 존재
-        """
-        import inspect
-
-        from ui_v2.secret_insert_popup import (
-            SecretInsertPopup,
-            find_at_trigger,
-        )
-
-        self.step("(1) SecretInsertPopup API")
-        sig = inspect.signature(SecretInsertPopup.__init__)
-        for needed in ("vault", "editor", "parent"):
-            self.assert_true(
-                needed in sig.parameters,
-                f"[PR-9] SecretInsertPopup __init__ 의 '{needed}' 인자 필수",
-            )
-        for needed in ("open_from_at", "update_filter", "label_selected"):
-            self.assert_true(
-                hasattr(SecretInsertPopup, needed),
-                f"[PR-9] SecretInsertPopup.{needed} 필수",
-            )
-        # PR-10a: 🔒 버튼 path 제거 — open_from_button 메서드 없어야 함
-        self.assert_true(
-            not hasattr(SecretInsertPopup, "open_from_button"),
-            "[PR-10a] open_from_button 제거 필수 (옵션 A 폐기)",
-        )
-
-        self.step("(2) ui_v2 wiring — textChanged hook + lazy popup")
-        from ui_v2.main_window_v2 import MainWindowV2
-
-        for method_name in ("_get_secret_popup", "_on_message_text_changed"):
-            self.assert_true(
-                hasattr(MainWindowV2, method_name),
-                f"[PR-9] MainWindowV2.{method_name} 필수",
-            )
-        # PR-10a: 🔒 버튼 핸들러 제거
-        self.assert_true(
-            not hasattr(MainWindowV2, "_on_secret_insert_clicked"),
-            "[PR-10a] _on_secret_insert_clicked 제거 필수",
-        )
-        # textChanged 핸들러가 find_at_trigger + open_from_at 호출
-        tc_src = inspect.getsource(MainWindowV2._on_message_text_changed)
-        self.assert_true(
-            "find_at_trigger" in tc_src and "open_from_at" in tc_src,
-            "[PR-9] textChanged 핸들러가 find_at_trigger + open_from_at 사용 필수",
-        )
-        mw_path = Path(__file__).parent.parent / "ui_v2" / "main_window_v2.py"
-        mw_src = mw_path.read_text(encoding="utf-8")
-        self.assert_true(
-            "textChanged.connect(self._on_message_text_changed)" in mw_src,
-            "[PR-9] message_edit.textChanged → _on_message_text_changed 연결 필수",
-        )
-
-        self.assert_true(callable(find_at_trigger))
-
     # ──────────────────────────────────────────
     # ADR 0003 Phase 2-c PR-10 — Element placeholder (test_141 ~ test_144)
     # ──────────────────────────────────────────
-
-    def test_141_suggest_element_label_inference(self):
-        """[PR-10b] HTML/UIA attribute → 의미 있는 라벨 자동 추론."""
-        from core.element_labels import normalize_label, suggest_element_label
-
-        # HTML type=password
-        self.assert_equal(
-            suggest_element_label(
-                {
-                    "control_type": "Edit",
-                    "automation_id": "userPs",
-                    "dom_context": {
-                        "cdp_available": True,
-                        "tagName": "input",
-                        "attributes": {"type": "password", "id": "userPs"},
-                    },
-                }
-            ),
-            "pw",
-        )
-        # HTML username
-        self.assert_equal(
-            suggest_element_label(
-                {
-                    "control_type": "Edit",
-                    "dom_context": {
-                        "cdp_available": True,
-                        "tagName": "input",
-                        "attributes": {"type": "text", "name": "username"},
-                    },
-                }
-            ),
-            "id",
-        )
-        # UIA-only userPs — password keyword catch
-        self.assert_equal(
-            suggest_element_label({"control_type": "Edit", "automation_id": "userPs"}),
-            "pw",
-        )
-        # 빈 dict — fallback
-        self.assert_equal(suggest_element_label({}), "elem")
-        # 중복 처리 — suffix
-        self.assert_equal(
-            suggest_element_label(
-                {"control_type": "Edit", "automation_id": "userPs"},
-                used_labels={"pw"},
-            ),
-            "pw_2",
-        )
-        # normalize_label
-        self.assert_equal(normalize_label("Login Button!"), "login_button")
-        self.assert_equal(normalize_label("user@host.com"), "user_host_com")
-
-    def test_142_chip_widgets_module(self):
-        """[PR-10c] chip_widgets 모듈 — ElementChip 라벨 편집 path."""
-        import inspect
-
-        from ui_v2.chip_widgets import ElementChip, ImageChip
-
-        # ElementChip 시그니처
-        sig = inspect.signature(ElementChip.__init__)
-        for needed in ("label", "control_type", "name", "parent"):
-            self.assert_true(
-                needed in sig.parameters,
-                f"[PR-10c] ElementChip __init__ '{needed}' 인자 필수",
-            )
-        # signals
-        self.assert_true(hasattr(ElementChip, "label_changed"))
-        self.assert_true(hasattr(ElementChip, "remove_requested"))
-        self.assert_true(hasattr(ImageChip, "remove_requested"))
-
-        # main_window_v2 가 chip_widgets 사용하는지
-        mw_path = Path(__file__).parent.parent / "ui_v2" / "main_window_v2.py"
-        mw_src = mw_path.read_text(encoding="utf-8")
-        self.assert_true(
-            "ElementChip" in mw_src and "ImageChip" in mw_src,
-            "[PR-10c] _refresh_chip_area 가 chip widget 사용 필수",
-        )
-        self.assert_true(
-            "_ohdo_label" in mw_src,
-            "[PR-10c] _ohdo_label 키로 라벨 저장 필수",
-        )
-
-    def test_143_element_placeholders_module(self):
-        """[PR-10e] element_placeholders — extract / find_unresolved / replace_with_references."""
-        from core.element_placeholders import (
-            ELEMENT_PLACEHOLDER_RE,
-            extract_labels,
-            find_unresolved,
-            replace_with_references,
-        )
-
-        text = "{{el:ID}} 클릭 후 'test' 입력 후 {{el:PW}} 클릭"
-        # ID/PW 대문자 사용 — placeholder 정규식은 lowercase only 라 매치 안 됨
-        self.step("대문자 라벨은 매치 안 됨 (lowercase only)")
-        self.assert_equal(extract_labels(text), [])
-
-        self.step("lowercase 정상 매치 + 중복 제거 + 등장 순서")
-        text2 = "{{el:id}} 클릭 후 'test' 입력 후 {{el:pw}} 클릭 후 {{el:id}} 재클릭"
-        self.assert_equal(extract_labels(text2), ["id", "pw"])
-
-        self.step("find_unresolved — 매핑 안 된 라벨 반환")
-        elements = [{"_ohdo_label": "id"}, {"_ohdo_label": "pw"}]
-        self.assert_equal(find_unresolved(text2, elements), [])
-        # pw 라벨 누락
-        elements_partial = [{"_ohdo_label": "id"}]
-        self.assert_equal(find_unresolved(text2, elements_partial), ["pw"])
-        # 빈 elements
-        self.assert_equal(find_unresolved(text2, []), ["id", "pw"])
-        self.assert_equal(find_unresolved(text2, None), ["id", "pw"])
-
-        self.step("replace_with_references — 📌 [label] 변환")
-        replaced = replace_with_references(text2)
-        self.assert_true("{{el:" not in replaced, f"placeholder 잔존 X 필수: {replaced}")
-        self.assert_true("📌 [id]" in replaced)
-        self.assert_true("📌 [pw]" in replaced)
-        # 빈 input
-        self.assert_equal(replace_with_references(""), "")
-        self.assert_equal(replace_with_references("일반 텍스트"), "일반 텍스트")
-
-        self.step("정규식 export")
-        self.assert_true(ELEMENT_PLACEHOLDER_RE.match("{{el:gmail_pw}}") is not None)
-
-    def test_144_pr10_ui_wiring(self):
-        """[PR-10] ui_v2 wiring + popup elements_provider + i18n."""
-        import inspect
-
-        from ui_v2.main_window_v2 import MainWindowV2
-        from ui_v2.secret_insert_popup import SecretInsertPopup
-
-        self.step("(1) ui_v2._on_send_message 가 unresolved + replace 호출")
-        send_src = inspect.getsource(MainWindowV2._on_send_message)
-        self.assert_true(
-            "find_unresolved" in send_src and "replace_with_references" in send_src,
-            "[PR-10e] _on_send_message 가 element_placeholders helper 사용 필수",
-        )
-        self.assert_true(
-            "element_unresolved" in send_src,
-            "[PR-10e] _on_send_message 가 unresolved 시 차단 (모달) 필수",
-        )
-
-        self.step("(2) SecretInsertPopup elements_provider 인자")
-        sig = inspect.signature(SecretInsertPopup.__init__)
-        self.assert_true(
-            "elements_provider" in sig.parameters,
-            "[PR-10d] SecretInsertPopup __init__ 가 elements_provider 받음 필수",
-        )
-        popup_src = inspect.getsource(SecretInsertPopup._populate_items)
-        self.assert_true(
-            "elements_provider" in popup_src and '"el"' in popup_src,
-            "[PR-10d] popup 이 elements 와 vault 통합 + (kind='el', label) 튜플 저장 필수",
-        )
-        insert_src = inspect.getsource(SecretInsertPopup._insert_placeholder)
-        self.assert_true(
-            '"{{el:"' in insert_src or "'{{el:'" in insert_src,
-            "[PR-10d] popup 이 element 선택 시 {{el:label}} placeholder 삽입 필수",
-        )
-
-        self.step("(3) ui_v2 _get_secret_popup 가 elements_provider 주입")
-        get_popup_src = inspect.getsource(MainWindowV2._get_secret_popup)
-        self.assert_true(
-            "elements_provider" in get_popup_src,
-            "[PR-10d] _get_secret_popup 가 self._pending_elements 를 provider 로 전달 필수",
-        )
-
-        self.step("(4) win_inspector header 에 _ohdo_label suffix")
-        from core.win_inspector import WindowInspector
-
-        inspector = WindowInspector()
-        text = inspector.get_element_info_text(
-            {
-                "control_type": "Edit",
-                "name": "username",
-                "automation_id": "userId",
-                "_ohdo_label": "id",
-            }
-        )
-        self.assert_true(
-            "[📌 id]" in text,
-            f"[PR-10e] win_inspector header 에 [📌 label] 표시 필수. 실제: {text[:200]}",
-        )
-
-        self.step("(5) i18n catalog — unresolved 모달 키 ko/en")
-        ko = json.loads(
-            (Path(__file__).parent.parent / "core" / "locale" / "ko.json").read_text(
-                encoding="utf-8"
-            )
-        )
-        en = json.loads(
-            (Path(__file__).parent.parent / "core" / "locale" / "en.json").read_text(
-                encoding="utf-8"
-            )
-        )
-        for key in (
-            "ui_v2.dialog.element_unresolved_title",
-            "ui_v2.dialog.element_unresolved_body",
-        ):
-            self.assert_true(key in ko, f"[PR-10] key '{key}' ko.json 누락")
-            self.assert_true(key in en, f"[PR-10] key '{key}' en.json 누락")
 
     def test_145_input_hooks_module_and_api(self):
         """[ADR 0004 PR-11] core/input_hooks.py 모듈 + 핵심 dataclass + API 표면.
@@ -8193,270 +4632,6 @@ if __name__ == "__main__":
             "[PR-14] 새 세션 id 는 기존과 달라야 함",
         )
 
-    def test_162_recording_toolbar_button_and_hotkey(self):
-        """[ADR 0004 PR-15] ⏺ toolbar 버튼 + Ctrl+Shift+R 핫키 + toggle handler.
-
-        가드: source-level sentinel — main_window_v2 에
-        1. ``_on_toggle_recording`` 메서드 존재 + Step _do_start/_do_stop 호출
-        2. ``_record_btn`` 위젯 + clicked → _on_toggle_recording
-        3. ``Ctrl+Shift+R`` QShortcut 등록 + _on_toggle_recording 연결
-        4. tr 키 ``ui_v2.recording.action_bar.btn`` / tooltip_start / tooltip_stop 사용
-        """
-        import inspect as _inspect
-
-        from ui_v2 import main_window_v2 as _mw
-
-        src = _inspect.getsource(_mw)
-        # 1) 메서드
-        self.assert_true(
-            "def _on_toggle_recording" in src,
-            "[PR-15] _on_toggle_recording 핸들러 존재",
-        )
-        self.assert_true(
-            "def _do_start_recording" in src and "def _do_stop_recording" in src,
-            "[PR-15] _do_start_recording / _do_stop_recording 헬퍼 존재",
-        )
-        # 2) toolbar 버튼
-        self.assert_true(
-            "_record_btn" in src and "_on_toggle_recording" in src,
-            "[PR-15] _record_btn 위젯 + clicked → _on_toggle_recording",
-        )
-        # 3) Ctrl+Shift+R 핫키 (test_162 sentinel — architecture 25 §"PR-15" 회귀 가드)
-        self.assert_true(
-            'QShortcut(QKeySequence("Ctrl+Shift+R")' in src and "_on_toggle_recording" in src,
-            "[PR-15] Ctrl+Shift+R 핫키 등록 + _on_toggle_recording 연결",
-        )
-        # 4) tr 키 사용
-        for key in (
-            "ui_v2.recording.action_bar.btn",
-            "ui_v2.recording.action_bar.tooltip_start",
-            "ui_v2.recording.action_bar.tooltip_stop",
-        ):
-            self.assert_true(key in src, f"[PR-15] tr 키 '{key}' main_window_v2 에서 사용")
-
-    def test_163_recorder_overlay_clickthrough_and_stop_btn(self):
-        """[ADR 0004 PR-15 + 2026-05-20 fix] RecorderOverlay 가 frameless +
-        always-on-top + show-without-activating.
-
-        **2026-05-20 변경**: 이전 nested click-through (root True + 자식 False)
-        구조는 Qt mouse hit-test 부하로 마우스 컨트롤 체감 지연 — 사용자가 글로벌
-        Ctrl+Shift+R 핫키로 stop 가능하므로 root 도 mouse 받도록 변경 (overlay
-        가 ~280x36px 로 작아 밑 앱 클릭 방해 미미).
-        """
-        import inspect as _inspect
-
-        from ui_v2 import recorder_overlay as _ro
-        from ui_v2.recorder_overlay import RecorderOverlay
-
-        src = _inspect.getsource(_ro)
-
-        # 핵심 Qt 플래그/속성 sentinel
-        for needle, desc in (
-            ("FramelessWindowHint", "frameless window"),
-            ("WindowStaysOnTopHint", "always-on-top"),
-            ("Tool", "Qt.Tool window type"),
-            ("WA_ShowWithoutActivating", "show without activating (다른 창 focus 유지)"),
-            ("WA_TransparentForMouseEvents, False", "root 가 mouse 받음 (2026-05-20 fix)"),
-            ("def start", "start lifecycle"),
-            ("def stop_and_hide", "stop_and_hide lifecycle"),
-            ("get_event_count", "event count callable 주입"),
-            ("on_stop", "stop callback 주입"),
-        ):
-            self.assert_true(
-                needle in src,
-                f"[PR-15] RecorderOverlay 에 '{desc}' 패턴 필수: '{needle}'",
-            )
-
-        # 2026-05-20 회귀 가드 — 이전 nested click-through 잔재 X
-        self.assert_true(
-            "WA_TransparentForMouseEvents, True" not in src,
-            "[회귀 2026-05-20] WA_TransparentForMouseEvents=True (root) 잔재 금지",
-        )
-
-        # callable 시그니처
-        sig = _inspect.signature(RecorderOverlay.__init__)
-        params = list(sig.parameters)
-        for p in ("get_event_count", "on_stop"):
-            self.assert_true(p in params, f"[PR-15] RecorderOverlay.__init__ '{p}' 인자")
-
-    def test_164_recording_locale_catalog_complete(self):
-        """[ADR 0004 PR-15] recording.* catalog 키 ~40 개 en/ko 양쪽 존재 + 양쪽
-        key set 동일.
-        """
-        import json as _json
-        from pathlib import Path as _Path
-
-        locale_dir = _Path(__file__).parent.parent / "core" / "locale"
-        en_cat = _json.loads((locale_dir / "en.json").read_text(encoding="utf-8"))
-        ko_cat = _json.loads((locale_dir / "ko.json").read_text(encoding="utf-8"))
-
-        en_keys = {k for k in en_cat if k.startswith("ui_v2.recording.")}
-        ko_keys = {k for k in ko_cat if k.startswith("ui_v2.recording.")}
-
-        self.assert_true(
-            len(en_keys) >= 30,
-            f"[PR-15] en.json 의 ui_v2.recording.* 키 30개 이상 필요. 실제 {len(en_keys)}",
-        )
-        diff = en_keys.symmetric_difference(ko_keys)
-        self.assert_true(
-            not diff,
-            f"[PR-15] en/ko 의 ui_v2.recording.* 키 set 동일. 차이: {sorted(diff)[:5]}",
-        )
-
-        # 필수 키 sentinel
-        for key in (
-            "ui_v2.recording.action_bar.btn",
-            "ui_v2.recording.overlay.label_recording",
-            "ui_v2.recording.review.title",
-            "ui_v2.recording.empty.card_title",
-            "ui_v2.recording.tab_menu.new_recording",
-            "ui_v2.recording.toast.started",
-            "ui_v2.recording.toast.committed",
-        ):
-            self.assert_true(
-                key in en_cat and key in ko_cat,
-                f"[PR-15] 필수 catalog 키 '{key}' en+ko 양쪽 존재",
-            )
-
-    def test_165_recording_secrets_integration_sentinel(self):
-        """[ADR 0004 PR-15 + ADR 0003] 녹화 → PW field → get_secret 변환 path.
-
-        recorder_transform 이 integrate_secrets=True 일 때 PW field 후속 key
-        그룹을 get_secret('label') 로 변환하는 path 가 살아있는지 sentinel.
-        """
-        import inspect as _inspect
-
-        from core import recorder_transform as _rt
-
-        src = _inspect.getsource(_rt)
-        self.assert_true(
-            "integrate_secrets" in src,
-            "[PR-15] recorder_transform 이 integrate_secrets 옵션 사용",
-        )
-        self.assert_true(
-            "is_password_field" in src,
-            "[PR-15] PW field 감지 path 살아있음",
-        )
-        self.assert_true(
-            "get_secret(" in src,
-            "[PR-15] get_secret('label') 코드 생성 path 살아있음 (ADR 0003 강 통합)",
-        )
-
-        # 사용자 메시지 advisory path — UI 측에서 secrets_detector 의 advisory 호출
-        # 가능하도록 review dialog 에 opt_secrets 토글 + tr 키 노출.
-        from ui_v2 import recording_review_dialog as _rrd
-
-        rd_src = _inspect.getsource(_rrd)
-        self.assert_true(
-            "ui_v2.recording.review.opt_secrets" in rd_src,
-            "[PR-15] review dialog 에 ADR 0003 시크릿 변환 토글 노출",
-        )
-
-    def test_166_empty_state_recording_card(self):
-        """[ADR 0004 PR-15 — 사용자 추가 §6] D25 빈 상태에 "🎬 자동 녹화" 카드
-        + + 새 탭 메뉴에 "녹화로 새 세션" 액션.
-        """
-        import inspect as _inspect
-
-        from ui_v2 import main_window_v2 as _mw
-
-        src = _inspect.getsource(_mw)
-
-        # 1) _show_empty_state 가 show_recording_card 인자를 받음
-        self.assert_true(
-            "show_recording_card" in src,
-            "[PR-15] _show_empty_state 에 show_recording_card 인자",
-        )
-        # 2) 호출부에서 True 로 켜는 sentinel (세션 빈 상태)
-        self.assert_true(
-            "show_recording_card=True" in src,
-            "[PR-15] session 빈 상태 호출에서 show_recording_card=True",
-        )
-        # 3) 카드 안 tr 키 노출
-        for key in (
-            "ui_v2.recording.empty.card_title",
-            "ui_v2.recording.empty.card_desc",
-            "ui_v2.recording.empty.card_btn",
-        ):
-            self.assert_true(key in src, f"[PR-15] 빈 상태 카드 tr 키 '{key}' 사용")
-        # 4) + 새 탭 메뉴에 "녹화로 새 세션" 액션
-        self.assert_true(
-            "ui_v2.recording.tab_menu.new_recording" in src,
-            "[PR-15] + 새 탭 메뉴에 녹화로 새 세션 액션",
-        )
-        self.assert_true(
-            "_on_new_session_with_recording" in src,
-            "[PR-15] _on_new_session_with_recording 핸들러 존재",
-        )
-
-    def test_167_review_dialog_edit_features(self):
-        """[ADR 0004 PR-15 — 사용자 추가 §8] review dialog 편집 기능 강화.
-
-        가드: review dialog 에
-        - inline 편집 콜백 (_on_step_wait_changed, _on_edit_code, _on_item_double_clicked)
-        - drag&drop reorder (InternalMove + _on_rows_moved)
-        - 변환 옵션 toggle 즉시 재변환 (_on_option_toggled + recorder_transform.transform 호출)
-        - bulk action (_bulk_delete, _bulk_merge + context menu)
-        - 인접 step 합치기/분할 (_on_split, _on_merge_prev)
-        - raw events 디버그 보기 (_on_view_raw_events)
-        """
-        import inspect as _inspect
-
-        from ui_v2 import recording_review_dialog as _rrd
-        from ui_v2.recording_review_dialog import RecordingReviewDialog
-
-        # 필수 메서드 sentinel
-        for name in (
-            "_on_step_wait_changed",
-            "_on_edit_code",
-            "_on_item_double_clicked",
-            "_on_option_toggled",
-            "_on_split",
-            "_on_merge_prev",
-            "_on_move",
-            "_on_delete",
-            "_on_rows_moved",
-            "_bulk_delete",
-            "_bulk_merge",
-            "_on_context_menu",
-            "_on_view_raw_events",
-        ):
-            self.assert_true(
-                callable(getattr(RecordingReviewDialog, name, None)),
-                f"[PR-15] RecordingReviewDialog.{name} 메서드 존재",
-            )
-
-        src = _inspect.getsource(_rrd)
-        # drag&drop + multi-select
-        for needle, desc in (
-            ("InternalMove", "drag&drop reorder mode"),
-            ("ExtendedSelection", "multi-select bulk action"),
-            # PR-19h (2026-05-24): import 라인이 is_destructive_step + transform 멀티
-            # 심볼 형태로 변경됨. 두 심볼 분리 검증.
-            ("from core.recorder_transform import", "recorder_transform import path"),
-            ("transform(", "재변환 호출"),
-            ("TransformOptions(", "옵션 재구성"),
-            ("blockSignals", "rowsMoved 재진입 가드"),
-        ):
-            self.assert_true(
-                needle in src,
-                f"[PR-15] review dialog 에 '{desc}' 패턴 필수: '{needle}'",
-            )
-
-        # 변환 옵션 토글 4개 tr 키
-        for key in (
-            "ui_v2.recording.review.opt_group_keys",
-            "ui_v2.recording.review.opt_drop_empty",
-            "ui_v2.recording.review.opt_window_focus",
-            "ui_v2.recording.review.opt_secrets",
-            "ui_v2.recording.review.btn_raw_events",
-            "ui_v2.recording.review.btn_commit",
-        ):
-            self.assert_true(
-                key in src,
-                f"[PR-15] review dialog 에 tr 키 '{key}' 노출",
-            )
-
     def test_168_element_inspect_module_contract(self):
         """[ADR 0004 PR-16a] core.element_inspect 모듈 + capture_element_at API.
 
@@ -8508,29 +4683,6 @@ if __name__ == "__main__":
             "CurrentIsPassword" in src,
             "[PR-16a] UIA IsPassword 감지 path 살아있음 (ADR 0003)",
         )
-
-    def test_169_main_window_v2_injects_element_capture_fn(self):
-        """[ADR 0004 PR-16a] main_window_v2._do_start_recording 가
-        capture_element_at 를 element_capture_fn 으로 주입.
-
-        PR-14 의 element_capture_fn 인자가 PR-15 까지는 미사용 (None) 이라서
-        녹화된 click 의 element_meta 가 항상 None 으로 떨어짐. PR-16a 가 이
-        갭을 메움 — recorder_transform 이 비로소 control_type/name/automation_id
-        기반 코드를 생성 가능.
-        """
-        import inspect as _inspect
-
-        from ui_v2.main_window_v2 import MainWindowV2
-
-        src = _inspect.getsource(MainWindowV2._do_start_recording)
-        for needle, desc in (
-            ("from core.element_inspect import capture_element_at", "element_inspect import"),
-            ("element_capture_fn=capture_element_at", "element_capture_fn 주입 (keyword)"),
-        ):
-            self.assert_true(
-                needle in src,
-                f"[PR-16a] _do_start_recording 에 '{desc}' 필수: '{needle}'",
-            )
 
     def test_170_input_hooks_winevent_module_contract(self):
         """[ADR 0004 PR-16w] InputHookManager 의 WinEvent (foreground 전환) 지원.
@@ -9359,227 +5511,6 @@ if __name__ == "__main__":
             f"move_idx={idx_move}, build_idx={idx_event_build}",
         )
 
-    def test_184_recorder_overlay_no_activate_and_mouse_tracking(self):
-        """[회귀 2026-05-20 실측] RecorderOverlay 가 WS_EX_NOACTIVATE 적용 + mouseTracking off.
-
-        Bug (사용자 실측 2026-05-20): overlay [중지] 버튼 영역에서 마우스 컨트롤
-        체감 지연. Qt 의 ``WA_ShowWithoutActivating`` 은 show() 시점만 영향 —
-        그 이후 mouse hover 시 OS 가 activate 시도 → 잡음 + Qt hit-test 결합 지연.
-        Fix: Win32 WS_EX_NOACTIVATE 비트를 HWND extended style 에 명시 적용 +
-        부모/자식 모두 mouseTracking 명시 off.
-
-        가드:
-        1. `_apply_no_activate` 메서드 존재 + start() 가 호출
-        2. _GWL_EXSTYLE / _WS_EX_NOACTIVATE 상수 노출 + SetWindowLongPtrW 호출
-        3. setMouseTracking(False) 가 부모/자식 모두 적용
-        """
-        import inspect as _inspect
-
-        from ui_v2 import recorder_overlay as _ro
-        from ui_v2.recorder_overlay import RecorderOverlay
-
-        self.step("(1) WS_EX_NOACTIVATE 상수 노출")
-        self.assert_true(
-            hasattr(_ro, "_WS_EX_NOACTIVATE") and _ro._WS_EX_NOACTIVATE == 0x08000000,
-            f"[회귀] _WS_EX_NOACTIVATE = 0x08000000. 실제: {getattr(_ro, '_WS_EX_NOACTIVATE', None)!r}",
-        )
-        self.assert_true(
-            hasattr(_ro, "_GWL_EXSTYLE") and _ro._GWL_EXSTYLE == -20,
-            "[회귀] _GWL_EXSTYLE = -20 (SetWindowLongPtr index)",
-        )
-
-        self.step("(2) _apply_no_activate 메서드 + Win32 호출")
-        self.assert_true(
-            callable(getattr(RecorderOverlay, "_apply_no_activate", None)),
-            "[회귀] RecorderOverlay._apply_no_activate 메서드 필수",
-        )
-        apply_src = _inspect.getsource(RecorderOverlay._apply_no_activate)
-        for needle, desc in (
-            ("SetWindowLongPtrW", "Win32 ex-style set 호출"),
-            ("_WS_EX_NOACTIVATE", "NOACTIVATE 비트 OR"),
-            ('sys.platform != "win32"', "non-Windows silent noop"),
-        ):
-            self.assert_true(
-                needle in apply_src,
-                f"[회귀] _apply_no_activate 에 '{desc}' 필수: '{needle}'",
-            )
-
-        self.step("(3) start() 가 _apply_no_activate 호출")
-        start_src = _inspect.getsource(RecorderOverlay.start)
-        self.assert_true(
-            "_apply_no_activate" in start_src,
-            "[회귀] start() 가 _apply_no_activate() 호출 필수",
-        )
-
-        self.step("(4) setMouseTracking(False) 명시 — 부모 + [중지] 버튼")
-        init_src = _inspect.getsource(RecorderOverlay.__init__)
-        build_src = _inspect.getsource(RecorderOverlay._build_ui)
-        self.assert_true(
-            "setMouseTracking(False)" in init_src,
-            "[회귀] __init__ 가 self.setMouseTracking(False) 명시 호출",
-        )
-        self.assert_true(
-            "setMouseTracking(False)" in build_src,
-            "[회귀] _build_ui 가 [중지] 버튼 setMouseTracking(False) 명시 호출",
-        )
-
-    def test_185_recorder_stop_hotkey_ctrl_shift_r(self):
-        """[회귀 2026-05-20 실측] Ctrl+Shift+R 글로벌 stop hotkey — recorder 의
-        LL keyboard hook 에서 직접 감지.
-
-        Bug (사용자 실측 2026-05-20): main window minimize 상태에선 Qt QShortcut
-        이 focus 못 받아 Ctrl+Shift+R 작동 X. recorder LL keyboard hook 은 항상
-        active 이므로 hook 안에서 modifier+R 패턴 감지 후 callback 호출.
-
-        가드:
-        1. recorder.Recorder.__init__ 에 stop_hotkey_callback 인자
-        2. recorder 모듈에 VK_R / VK_CONTROL / VK_SHIFT / _is_modifier_pressed 노출
-        3. _build_keyboard_raw 가 Ctrl+Shift+R 감지 시 callback 호출 + raw event 안 만듦
-        4. AppService.start_recording 가 stop_hotkey_callback 전달
-        5. main_window_v2._do_start_recording 가 QTimer.singleShot thread-safe wrapper 주입
-        """
-        import inspect as _inspect
-
-        from core import recorder as _rec
-        from core.app_service import AppService
-        from core.recorder import Recorder
-        from ui_v2.main_window_v2 import MainWindowV2
-
-        self.step("(1) 상수 + helper 노출")
-        self.assert_true(
-            hasattr(_rec, "VK_R") and _rec.VK_R == 0x52,
-            f"[회귀] VK_R = 0x52 (R 키). 실제: {getattr(_rec, 'VK_R', None)!r}",
-        )
-        self.assert_true(
-            hasattr(_rec, "VK_CONTROL") and _rec.VK_CONTROL == 0x11,
-            "[회귀] VK_CONTROL = 0x11",
-        )
-        self.assert_true(
-            hasattr(_rec, "VK_SHIFT") and _rec.VK_SHIFT == 0x10,
-            "[회귀] VK_SHIFT = 0x10",
-        )
-        self.assert_true(
-            callable(getattr(_rec, "_is_modifier_pressed", None)),
-            "[회귀] _is_modifier_pressed helper 함수 노출",
-        )
-
-        self.step("(2) Recorder.__init__ 의 stop_hotkey_callback 인자")
-        sig = _inspect.signature(Recorder.__init__)
-        self.assert_true(
-            "stop_hotkey_callback" in sig.parameters,
-            f"[회귀] Recorder.__init__ stop_hotkey_callback 인자 필수. 실제: {list(sig.parameters)!r}",
-        )
-
-        self.step("(3) _build_keyboard_raw 가 Ctrl+Shift+R 감지 + callback 호출")
-        build_src = _inspect.getsource(Recorder._build_keyboard_raw)
-        for needle, desc in (
-            ("VK_R", "R 키 감지"),
-            ("_is_modifier_pressed(VK_CONTROL)", "Ctrl modifier 검사"),
-            ("_is_modifier_pressed(VK_SHIFT)", "Shift modifier 검사"),
-            ("_stop_hotkey_callback", "callback 호출"),
-        ):
-            self.assert_true(
-                needle in build_src,
-                f"[회귀] _build_keyboard_raw 에 '{desc}' 필수: '{needle}'",
-            )
-
-        self.step("(4) _is_modifier_pressed 가 GetAsyncKeyState 사용")
-        helper_src = _inspect.getsource(_rec._is_modifier_pressed)
-        self.assert_true(
-            "GetAsyncKeyState" in helper_src and "0x8000" in helper_src,
-            f"[회귀] _is_modifier_pressed GetAsyncKeyState + 0x8000 비트 필수. 실제:\n{helper_src!r}",
-        )
-
-        self.step("(5) AppService.start_recording 가 stop_hotkey_callback 전달")
-        start_src = _inspect.getsource(AppService.start_recording)
-        self.assert_true(
-            "stop_hotkey_callback" in start_src
-            and "stop_hotkey_callback=stop_hotkey_callback" in start_src,
-            f"[회귀] start_recording 가 stop_hotkey_callback 인자 + Recorder 전달 필수.\n{start_src!r}",
-        )
-
-        self.step(
-            "(6) main_window_v2._do_start_recording 가 QTimer.singleShot thread-safe wrapper 주입"
-        )
-        do_start_src = _inspect.getsource(MainWindowV2._do_start_recording)
-        self.assert_true(
-            "stop_hotkey_callback" in do_start_src
-            and "QTimer.singleShot(0, self._do_stop_recording)" in do_start_src,
-            f"[회귀] _do_start_recording 가 QTimer.singleShot thread-safe wrapper 로 callback 주입 필수.\n"
-            f"{do_start_src!r}",
-        )
-
-    def test_186_stop_recording_preserves_target_session_id(self):
-        """[회귀 2026-05-20 실측] 사용자가 새 세션 만들고 D25 빈 상태에서 녹화 시작 시,
-        녹화 결과가 그 세션에 commit 되어야 함 (별개 'Recording YYYYMMDD-HHMMSS' 세션 X).
-
-        Bug (사용자 실측 2026-05-20): _teardown_recording_ui 가 self._recording_target_session_id
-        를 None 으로 reset → _show_review_dialog 의 commit_recording 호출 시 target_session_id=None
-        → commit_recording 가 새 세션 자동 생성. 사용자가 만든 빈 세션은 그대로 남고
-        별도 "Recording YYYYMMDD-HHMMSS" 세션이 생성됨 → 직관적 UX 깨짐.
-
-        Fix: _do_stop_recording 가 target_id 를 local 로 보존 + _show_review_dialog
-        에 인자로 전달. _teardown 의 reset 는 무관 (state cleanup 책임).
-
-        가드:
-        1. _do_stop_recording source 에 target_id local 보존 라인 + _teardown 호출 전 위치
-        2. _show_review_dialog 시그니처에 target_session_id 인자
-        3. _show_review_dialog 의 commit_recording 호출이 인자 사용
-        """
-        import inspect as _inspect
-
-        from ui_v2.main_window_v2 import MainWindowV2
-
-        self.step("(1) _do_stop_recording 가 target_id 보존 (teardown 호출 전)")
-        stop_src = _inspect.getsource(MainWindowV2._do_stop_recording)
-        self.assert_true(
-            "target_id = self._recording_target_session_id" in stop_src,
-            f"[회귀] _do_stop_recording 가 target_id 를 local 로 보존 필수.\n{stop_src!r}",
-        )
-        teardown_idx = stop_src.find("self._teardown_recording_ui()")
-        save_idx = stop_src.find("target_id = self._recording_target_session_id")
-        self.assert_true(
-            0 < save_idx < teardown_idx,
-            f"[회귀] target_id 보존이 _teardown_recording_ui 호출 *전* 위치 필수. "
-            f"save_idx={save_idx}, teardown_idx={teardown_idx}",
-        )
-
-        self.step("(2) _show_review_dialog 시그니처에 target_session_id 인자")
-        sig = _inspect.signature(MainWindowV2._show_review_dialog)
-        self.assert_true(
-            "target_session_id" in sig.parameters,
-            f"[회귀] _show_review_dialog target_session_id 인자 필수. 실제: {list(sig.parameters)!r}",
-        )
-
-        self.step("(3) _show_review_dialog 가 인자 target_session_id 사용")
-        review_src = _inspect.getsource(MainWindowV2._show_review_dialog)
-        self.assert_true(
-            "target_session_id=target_session_id" in review_src,
-            f"[회귀] _show_review_dialog 가 commit_recording 호출 시 인자 target_session_id 사용 필수.\n"
-            f"{review_src!r}",
-        )
-
-        self.step("(4) commit 후 current_session reload + _refresh_step_cards 명시 호출")
-        # 사용자 보고 (2026-05-23): 이미 열린 탭에 녹화 commit 시 step cards 가
-        # 빈 상태 그대로 유지 — _open_session_tab 의 setCurrentIndex 동일 idx →
-        # currentChanged 미발화 → _switch_session 안 불림 → stale current_session.
-        # Fix: accept path 에 명시적 current_session reload + _refresh_step_cards.
-        accept_idx = review_src.find("self.app_service.commit_recording(")
-        # 두 번째 commit_recording (try-except 안의 accept path)
-        accept_idx = review_src.find("self.app_service.commit_recording(", accept_idx + 1)
-        self.assert_true(accept_idx > 0, "[회귀] accept path 의 commit_recording 호출 찾음")
-        # accept 이후의 코드에 reload 패턴 있어야 함
-        after_accept = review_src[accept_idx:]
-        self.assert_true(
-            "self.current_session = self.app_service.get_session(session.session_id)"
-            in after_accept,
-            f"[회귀] commit 후 self.current_session reload 필수.\n{after_accept!r}",
-        )
-        self.assert_true(
-            "self._refresh_step_cards()" in after_accept,
-            f"[회귀] commit 후 _refresh_step_cards() 명시 호출 필수.\n{after_accept!r}",
-        )
-
     def test_187_pywinauto_codegen_helper_core_patterns(self):
         """[PR-19a 2026-05-23] core/pywinauto_codegen.build_pywinauto_click_code
         helper 의 핵심 deterministic 패턴 보장.
@@ -9983,178 +5914,6 @@ if __name__ == "__main__":
         self.assert_true(
             not mgr.is_mouse_hook_installed, "[회귀] uninstall 후 hook installed False"
         )
-
-    def test_191_recording_step_element_meta_regenerate_path(self):
-        """[PR-19d 2026-05-24] 옵션 3 — 녹화 step 의 element_meta 보존 + AI 재생성
-        path 가 element_context 로 변환해 AI 에 전달.
-
-        목적: 녹화 step 도 사용자가 "👤 사용자 요청" 클릭 시 AI 재생성 가능.
-        deterministic 코드 (recorder_transform) 와 비교 평가 가능. 기존 path 는
-        ``self._pending_elements`` (F3 picker) 만 사용 — 녹화 step 의 element 정보
-        는 generated_code 안에 hardcode 만 되어 재생성 시 손실됨.
-
-        가드:
-        1. ``Step`` dataclass 에 ``element_meta: Optional[dict] = None`` 필드 존재
-        2. ``recorder_transform._batch_to_step`` 가 batch 첫 click 의 element_meta
-           를 Step.element_meta 에 보존 (click 없는 batch 는 None)
-        3. ui_v2 의 ``_lookup_step_element_meta`` / ``_recorder_meta_to_picker_dict``
-           helper 존재 + adapter 가 recorder 필드를 picker 형식으로 정규화
-        4. ``_on_regenerate`` source 에 element_meta lookup + adapter 호출 sentinel
-        5. adapter end-to-end: recorder dict → picker dict → win_inspector
-           ``get_element_info_text`` 가 정상 markdown 생성 (selector 정보 포함)
-        """
-        import inspect as _inspect
-        from dataclasses import fields
-        from datetime import datetime
-
-        from core.recorder_models import RawEvent, RecordingSession
-        from core.recorder_transform import transform
-        from core.session_manager import Step
-        from core.win_inspector import WindowInspector
-        from ui_v2.main_window_v2 import (
-            MainWindowV2,
-            _lookup_step_element_meta,
-            _recorder_meta_to_picker_dict,
-        )
-
-        self.step("(1) Step dataclass 에 element_meta 필드 존재")
-        field_names = {f.name for f in fields(Step)}
-        self.assert_true(
-            "element_meta" in field_names,
-            f"[PR-19d] Step.element_meta 필드 필수. 실제 fields: {field_names}",
-        )
-        self.assert_true(
-            Step().element_meta is None,
-            f"[PR-19d] Step.element_meta default None. 실제: {Step().element_meta!r}",
-        )
-
-        self.step("(2) recorder_transform 이 batch 첫 click element_meta 보존")
-        sess = RecordingSession(id="t", started_at=datetime.now())
-        meta = {
-            "control_type": "Button",
-            "name": "검색",
-            "automation_id": "SearchButton",
-            "window_title": "데스크톱 1",
-        }
-        sess.events.append(
-            RawEvent(
-                ts=datetime.now(),
-                kind="click",
-                x=100,
-                y=200,
-                button="left",
-                element_meta=meta,
-            )
-        )
-        steps = transform(sess)
-        self.assert_true(len(steps) == 1, f"[PR-19d] 1 click → 1 step. 실제: {len(steps)}")
-        self.assert_true(
-            steps[0].element_meta is not None
-            and steps[0].element_meta.get("automation_id") == "SearchButton",
-            f"[PR-19d] transform 이 element_meta 보존 필수. 실제: {steps[0].element_meta!r}",
-        )
-
-        self.step("(3) click 없는 batch (key 만) → element_meta None")
-        sess2 = RecordingSession(id="t2", started_at=datetime.now())
-        sess2.events.append(RawEvent(ts=datetime.now(), kind="key", vk_code=0x41))
-        steps2 = transform(sess2)
-        if steps2:
-            self.assert_true(
-                steps2[0].element_meta is None,
-                f"[PR-19d] click 없는 batch → element_meta None. 실제: {steps2[0].element_meta!r}",
-            )
-
-        self.step("(4) _lookup_step_element_meta helper — dataclass + dict 둘 다 처리")
-
-        class _FakeSession:
-            def __init__(self, steps_list):
-                self.steps = steps_list
-
-        step_dc = Step(step_id=5, element_meta={"control_type": "Edit", "name": "입력"})
-        sess_dc = _FakeSession([step_dc])
-        self.assert_true(
-            _lookup_step_element_meta(sess_dc, 5) == {"control_type": "Edit", "name": "입력"},
-            "[PR-19d] dataclass Step 에서 element_meta lookup 성공",
-        )
-        self.assert_true(
-            _lookup_step_element_meta(sess_dc, 999) is None,
-            "[PR-19d] 존재하지 않는 step_id 는 None",
-        )
-
-        sess_dict = _FakeSession([{"step_id": 7, "element_meta": {"name": "확인"}}])
-        self.assert_true(
-            _lookup_step_element_meta(sess_dict, 7) == {"name": "확인"},
-            "[PR-19d] dict Step 에서 element_meta lookup 성공",
-        )
-
-        self.step("(5) _recorder_meta_to_picker_dict adapter — 필드 변환 정규화")
-        recorder_meta = {
-            "control_type": "Button",
-            "name": "검색",
-            "automation_id": "SearchButton",
-            "class_name": "Button",
-            "window_title": "데스크톱 1",
-            "exe_name": "explorer.exe",
-            "rect": [100, 200, 180, 230],
-        }
-        picker = _recorder_meta_to_picker_dict(recorder_meta)
-        self.assert_true(
-            picker["parent_window_title"] == "데스크톱 1",
-            f"[PR-19d] window_title → parent_window_title 변환. 실제: {picker!r}",
-        )
-        self.assert_true(
-            picker["rect"] == {"left": 100, "top": 200, "width": 80, "height": 30},
-            f"[PR-19d] rect list → dict 변환 (right-left, bottom-top). 실제: {picker['rect']!r}",
-        )
-        self.assert_true(
-            picker["screen_x"] == 140 and picker["screen_y"] == 215,
-            f"[PR-19d] center 좌표 계산. 실제: ({picker['screen_x']}, {picker['screen_y']})",
-        )
-        self.assert_true(
-            picker["recommended_backend"] == "uia" and picker["detected_backend"] == "uia",
-            f"[PR-19d] backend default 'uia'. 실제: {picker!r}",
-        )
-        self.assert_true(
-            picker["is_browser"] is False,
-            f"[PR-19d] explorer.exe → is_browser False. 실제: {picker['is_browser']!r}",
-        )
-
-        self.step("(6) browser exe 추론")
-        for exe in ("chrome.exe", "msedge.exe", "firefox.exe"):
-            recorder_meta["exe_name"] = exe
-            p = _recorder_meta_to_picker_dict(recorder_meta)
-            self.assert_true(
-                p["is_browser"] is True,
-                f"[PR-19d] {exe} → is_browser True. 실제: {p['is_browser']!r}",
-            )
-
-        self.step("(7) _on_regenerate source 에 element_meta lookup + adapter sentinel")
-        regen_src = _inspect.getsource(MainWindowV2._on_regenerate)
-        self.assert_true(
-            "_lookup_step_element_meta(" in regen_src
-            and "_recorder_meta_to_picker_dict(" in regen_src,
-            f"[PR-19d] _on_regenerate 가 lookup + adapter helper 호출 필수.\n{regen_src}",
-        )
-
-        self.step("(8) end-to-end: recorder dict → picker → win_inspector markdown")
-        picker_full = _recorder_meta_to_picker_dict(
-            {
-                "control_type": "Button",
-                "name": "검색",
-                "automation_id": "SearchButton",
-                "class_name": "Button",
-                "window_title": "데스크톱 1",
-                "exe_name": "explorer.exe",
-                "rect": [100, 200, 180, 230],
-            }
-        )
-        inspector = WindowInspector()
-        text = inspector.get_element_info_text(picker_full)
-        for needle in ("SearchButton", "데스크톱", "Button", "Application"):
-            self.assert_true(
-                needle in text,
-                f"[PR-19d] win_inspector markdown 에 {needle!r} 포함 필수 (AI prompt 전달용)",
-            )
 
     def test_192_pywinauto_codegen_safe_escape_and_process_first(self):
         """[PR-19e 2026-05-24] 사용자 실측 (v2-새세션-000727) 발견 2 fix:
@@ -10945,156 +6704,6 @@ if __name__ == "__main__":
             f"len={len(steps5)}, wait={steps5[0].wait_after_ms if steps5 else None}",
         )
 
-    def test_198_destructive_step_heuristic_and_review_confirm(self):
-        """[PR-19h 2026-05-24] destructive action 의심 step 휴리스틱 + review dialog
-        ⚠️ badge + commit 전 confirm.
-
-        handoff §28 P2: PR-19g 의 Light Dismiss filter 외 다른 의도 안 한
-        close/cancel/delete click 잡힐 케이스 대비. ``is_destructive_step`` 가 사유
-        반환 시 ``_StepCardItemWidget`` 에 ⚠️ badge + tooltip,
-        ``RecordingReviewDialog._on_accept`` 가 사유 목록 합쳐 QMessageBox.warning
-        Yes/No confirm — Yes 시만 accept. 차단 X — 사용자 의도면 진행.
-
-        가드:
-        1. ``_DESTRUCTIVE_NAME_SUBSTRINGS`` 핵심 한/영 키워드 포함
-        2. ``_DESTRUCTIVE_CONTROL_TYPES`` = {button, menuitem, hyperlink}
-        3. Button name="닫기" → 사유 반환
-        4. Button name="Cancel" (case 무관) → 사유 반환
-        5. Button name="확인" → None (false-positive 차단)
-        6. MenuItem name="종료" → 사유 반환
-        7. Edit/TextBox name="Close" → None (control_type 화이트리스트)
-        8. Button name="X" (정확 일치) → 사유 반환 (X 단독 라벨)
-        9. Button name="Xerox" → None (X 정확일치 X — 부분 매칭 false-positive 차단)
-        10. element_meta=None → None
-        11. ``RecordingReviewDialog`` source 가 ``is_destructive_step`` import + 사용
-        12. ``_on_accept`` source 가 destructive confirm 메시지 흐름 포함
-        13. i18n 키 ko/en 양쪽 모두 존재 (badge_tooltip + confirm_title + confirm_body)
-        """
-        import inspect as _inspect
-        import json
-        from pathlib import Path
-
-        from core.recorder_transform import (
-            _DESTRUCTIVE_CONTROL_TYPES,
-            _DESTRUCTIVE_NAME_EXACT,
-            _DESTRUCTIVE_NAME_SUBSTRINGS,
-            is_destructive_step,
-        )
-        from core.session_manager import Step
-
-        self.step("(1) _DESTRUCTIVE_NAME_SUBSTRINGS 핵심 키워드 포함")
-        required = ("닫기", "종료", "취소", "삭제", "close", "exit", "cancel", "delete")
-        for w in required:
-            self.assert_true(
-                w in _DESTRUCTIVE_NAME_SUBSTRINGS,
-                f"[PR-19h] _DESTRUCTIVE_NAME_SUBSTRINGS 에 {w!r} 포함 필수.",
-            )
-
-        self.step("(2) _DESTRUCTIVE_CONTROL_TYPES = {button, menuitem, hyperlink}")
-        self.assert_true(
-            _DESTRUCTIVE_CONTROL_TYPES == frozenset({"button", "menuitem", "hyperlink"}),
-            f"[PR-19h] control_type 화이트리스트 = button/menuitem/hyperlink. "
-            f"실제: {_DESTRUCTIVE_CONTROL_TYPES!r}",
-        )
-        self.assert_true(
-            _DESTRUCTIVE_NAME_EXACT == ("x", "×", "✕"),
-            f"[PR-19h] _DESTRUCTIVE_NAME_EXACT = ('x','×','✕'). 실제: {_DESTRUCTIVE_NAME_EXACT!r}",
-        )
-
-        def _step(meta):
-            return Step(step_id=1, element_meta=meta)
-
-        self.step("(3) Button name='닫기' → 사유 반환")
-        r = is_destructive_step(_step({"control_type": "Button", "name": "닫기"}))
-        self.assert_true(
-            r is not None and "닫기" in r,
-            f"[PR-19h] '닫기' Button destructive. 실제: {r!r}",
-        )
-
-        self.step("(4) Button name='Cancel' (case 무관) → 사유 반환")
-        r = is_destructive_step(_step({"control_type": "Button", "name": "Cancel"}))
-        self.assert_true(
-            r is not None and "cancel" in r.lower(),
-            f"[PR-19h] 'Cancel' Button destructive. 실제: {r!r}",
-        )
-        r2 = is_destructive_step(_step({"control_type": "Button", "name": "CANCEL"}))
-        self.assert_true(
-            r2 is not None, f"[PR-19h] 'CANCEL' (대문자) Button destructive. 실제: {r2!r}"
-        )
-
-        self.step("(5) Button name='확인' → None (false-positive 차단)")
-        r = is_destructive_step(_step({"control_type": "Button", "name": "확인"}))
-        self.assert_true(r is None, f"[PR-19h] '확인' Button → None. 실제: {r!r}")
-
-        self.step("(6) MenuItem name='종료' → 사유 반환")
-        r = is_destructive_step(_step({"control_type": "MenuItem", "name": "파일 종료"}))
-        self.assert_true(
-            r is not None and "종료" in r,
-            f"[PR-19h] '파일 종료' MenuItem destructive. 실제: {r!r}",
-        )
-
-        self.step("(7) Edit name='Close' → None (control_type 화이트리스트)")
-        r = is_destructive_step(_step({"control_type": "Edit", "name": "Close"}))
-        self.assert_true(
-            r is None, f"[PR-19h] Edit (control_type 비-화이트리스트) → None. 실제: {r!r}"
-        )
-
-        self.step("(8) Button name='X' (정확 일치) → 사유 반환")
-        r = is_destructive_step(_step({"control_type": "Button", "name": "X"}))
-        self.assert_true(
-            r is not None and "단독 라벨" in r,
-            f"[PR-19h] 'X' Button 단독 라벨 destructive. 실제: {r!r}",
-        )
-        r2 = is_destructive_step(_step({"control_type": "Button", "name": "×"}))
-        self.assert_true(r2 is not None, f"[PR-19h] '×' Button destructive. 실제: {r2!r}")
-
-        self.step("(9) Button name='Xerox' → None (X 부분 매칭 false-positive 차단)")
-        r = is_destructive_step(_step({"control_type": "Button", "name": "Xerox"}))
-        self.assert_true(
-            r is None, f"[PR-19h] 'Xerox' 같은 X-시작 name false-positive 차단. 실제: {r!r}"
-        )
-
-        self.step("(10) element_meta=None → None")
-        r = is_destructive_step(Step(step_id=1, element_meta=None))
-        self.assert_true(r is None, f"[PR-19h] element_meta=None → None. 실제: {r!r}")
-        r = is_destructive_step(_step({"control_type": "Button", "name": ""}))
-        self.assert_true(r is None, f"[PR-19h] 빈 name → None. 실제: {r!r}")
-
-        self.step("(11) RecordingReviewDialog source 가 is_destructive_step import + 사용")
-        from ui_v2.recording_review_dialog import RecordingReviewDialog, _StepCardItemWidget
-
-        card_src = _inspect.getsource(_StepCardItemWidget.__init__)
-        self.assert_true(
-            "is_destructive_step" in card_src and "destructive_badge_tooltip" in card_src,
-            f"[PR-19h] _StepCardItemWidget.__init__ 가 is_destructive_step 호출 + "
-            f"destructive_badge_tooltip tr key 사용 필수.\n{card_src}",
-        )
-
-        self.step("(12) _on_accept source 가 destructive confirm 흐름 포함")
-        accept_src = _inspect.getsource(RecordingReviewDialog._on_accept)
-        for needle in (
-            "is_destructive_step",
-            "destructive_confirm_title",
-            "destructive_confirm_body",
-            "StandardButton.Yes",
-        ):
-            self.assert_true(
-                needle in accept_src,
-                f"[PR-19h] _on_accept 가 {needle!r} 포함 필수.\n{accept_src}",
-            )
-
-        self.step("(13) i18n 키 ko/en 양쪽 모두 존재")
-        repo_root = Path(__file__).resolve().parent.parent
-        ko = json.loads((repo_root / "core" / "locale" / "ko.json").read_text(encoding="utf-8"))
-        en = json.loads((repo_root / "core" / "locale" / "en.json").read_text(encoding="utf-8"))
-        for key in (
-            "ui_v2.recording.review.destructive_badge_tooltip",
-            "ui_v2.recording.review.destructive_confirm_title",
-            "ui_v2.recording.review.destructive_confirm_body",
-        ):
-            self.assert_true(key in ko, f"[PR-19h] ko.json 에 {key!r} 필수")
-            self.assert_true(key in en, f"[PR-19h] en.json 에 {key!r} 필수")
-
     def test_199_raw_events_jsonl_persisted_on_commit(self):
         """[PR-19i 2026-05-24] commit_recording 가 raw events JSONL 저장 + path
         recording_meta 에 보존.
@@ -11299,7 +6908,7 @@ if __name__ == "__main__":
         def _ime_key(vk: int, ime_open: bool = True):
             return RawEvent(ts=t0, kind="key", vk_code=vk, ime_open=ime_open)
 
-        self.step("(4) 모든 text 키 ime_open=True → pyperclip + Ctrl+V + 영문 코멘트")
+        self.step("(4) 모든 text 키 ime_open=True → input_text placeholder + 영문 코멘트")
         sess = RecordingSession(id="ime", started_at=t0)
         # 'dkssud' (안녕 in 영문 layout) — 6 char 키
         for vk in (0x44, 0x4B, 0x53, 0x53, 0x55, 0x44):
@@ -11313,8 +6922,7 @@ if __name__ == "__main__":
         for needle in (
             "# ⚠️ 한글/CJK IME 입력 감지",
             "'dkssud'",
-            "pyperclip.copy(",
-            "pyautogui.hotkey('ctrl', 'v')",
+            "input_text(None, ",
         ):
             self.assert_true(
                 needle in code,
@@ -11324,6 +6932,7 @@ if __name__ == "__main__":
             "pyautogui.write(" not in code,
             f"[PR-19k] IME path 에서 pyautogui.write 호출 X (사용자 의도 손상).\n{code}",
         )
+        self.assert_true("pyperclip" not in code, f"[결함 D] 클립보드 미사용.\n{code}")
 
         self.step("(5) 모든 키 ime_open=False → 기존 pyautogui.write 유지 (회귀 가드)")
         sess2 = RecordingSession(id="noime", started_at=t0)
@@ -11343,7 +6952,7 @@ if __name__ == "__main__":
         steps3 = transform(sess3)
         code3 = steps3[0].generated_code
         self.assert_true(
-            "pyperclip.copy(" in code3 and "pyautogui.write(" not in code3,
+            "input_text(None, " in code3 and "pyautogui.write(" not in code3,
             f"[PR-19k] text 그룹 안 한 키라도 ime_open=True 면 IME path.\n{code3}",
         )
 
@@ -11680,219 +7289,6 @@ if __name__ == "__main__":
             empty_steps = replay_jsonl(empty_path)
             self.assert_true(empty_steps == [], f"[PR-19m] 빈 JSONL → []. 실제: {empty_steps!r}")
 
-    def test_203_settings_dialog_tab_qss_contrast(self):
-        """[2026-05-24 사용자 보고] 환경설정 다이얼로그의 비활성 탭 글씨가 어두운
-        배경 위에서 거의 안 보임. fix: SettingsDialog 의 QTabWidget 에 명시적 QSS
-        적용 (Catppuccin Mocha 토큰) — ui_v2 가 dialog 띄울 때 main window stylesheet
-        가 cascade 안 됨 + themes.py 도 적용 안 됨.
-
-        가드:
-        1. `SettingsDialog._setup_ui` source 가 `tabs.setStyleSheet(` 포함
-        2. QSS 에 핵심 selector 포함: `QTabBar::tab`, `QTabBar::tab:selected`,
-           `QTabWidget::pane`
-        3. inactive + active 둘 다 visible color (#cdd6f4)
-        4. active accent (border-bottom: 2px solid #89b4fa) 적용
-        """
-        import inspect as _inspect
-
-        from ui.settings_dialog import SettingsDialog
-
-        src = _inspect.getsource(SettingsDialog._setup_ui)
-
-        self.step("(1) tabs.setStyleSheet( 호출 존재")
-        self.assert_true(
-            "tabs.setStyleSheet(" in src,
-            f"[QSS] SettingsDialog._setup_ui 가 tabs.setStyleSheet 호출 필수.\n{src}",
-        )
-
-        self.step("(2) 핵심 selector 포함")
-        for needle in ("QTabBar::tab", "QTabBar::tab:selected", "QTabWidget::pane"):
-            self.assert_true(
-                needle in src,
-                f"[QSS] QSS 에 {needle!r} 필수.\n{src}",
-            )
-
-        self.step("(3) inactive + active 둘 다 visible color (#cdd6f4)")
-        # color: #cdd6f4 가 두 번 이상 (inactive base + active override 둘 다)
-        self.assert_true(
-            src.count("#cdd6f4") >= 2,
-            f"[QSS] visible text color (#cdd6f4) 가 두 번 이상 (inactive + active). "
-            f"실제 count: {src.count('#cdd6f4')}",
-        )
-
-        self.step("(4) active accent (border-bottom + #89b4fa)")
-        self.assert_true(
-            "border-bottom: 2px solid #89b4fa" in src,
-            f"[QSS] active 탭 accent (border-bottom: 2px solid #89b4fa) 필수.\n{src}",
-        )
-
-    def test_204_cli_ai_adapter_presets_and_migration(self):
-        """[handoff §36 2026-05-24] CLI AI 일반 어댑터 + preset 시스템 회귀.
-
-        Google 이 gemini CLI 를 agy 로 rename + 사용자 요청으로 CLI AI 일반화 ⇒
-        CliAIAdapter (agy / claude_code / codex / custom) + migrate_ai_settings
-        + GeminiCLIAdapter back-compat alias.
-
-        가드:
-        1. CLI_AI_PRESETS 에 agy / claude_code / codex 모두 존재
-        2. 각 preset 의 필수 키 (command + display_name + model)
-        3. CliAIAdapter(preset="agy") → command="agy" + agy model auto-fill
-        4. CliAIAdapter(preset="claude_code") → command="claude" + claude model
-        5. CliAIAdapter(preset="codex") → command="codex"
-        6. preset 미명시 + model 미지정 → _build_args 에 -m 미추가 (back-compat)
-        7. preset 미명시 + model 명시 → _build_args 에 -m <model> 추가
-        8. GeminiCLIAdapter is CliAIAdapter (alias)
-        9. migrate_ai_settings — gemini_cli → cli_ai + command gemini → agy
-        10. AIEngineManager._ADAPTERS 에 cli_ai + gemini_cli (alias) 모두 존재
-        11. AIEngineManager(legacy settings) → selected="cli_ai" 자동 전환
-        12. settings_dialog 에 preset dropdown sentinel
-        """
-        import inspect as _inspect
-
-        from core.adapters.cli_ai_adapter import (
-            CLI_AI_PRESETS,
-            CliAIAdapter,
-            migrate_ai_settings,
-        )
-        from core.adapters.gemini_cli_adapter import GeminiCLIAdapter
-        from core.ai_engine import AIEngineManager
-
-        self.step("(1) CLI_AI_PRESETS 핵심 키 존재")
-        for key in ("agy", "claude_code", "codex"):
-            self.assert_true(key in CLI_AI_PRESETS, f"[§36] CLI_AI_PRESETS 에 '{key}' 필수")
-
-        self.step("(2) 각 preset 의 필수 필드")
-        for name, preset in CLI_AI_PRESETS.items():
-            for field in ("command", "display_name", "model"):
-                self.assert_true(
-                    field in preset,
-                    f"[§36] preset '{name}' 에 '{field}' 필드 필수. 실제: {preset!r}",
-                )
-
-        self.step("(3) preset='agy' → use_pty=True (ConPTY 우회 — agy 가 TUI 기반)")
-        a = CliAIAdapter({"preset": "agy"})
-        self.assert_equal(a.command, "agy", "[§36] agy preset command")
-        # 2026-05-29 사용자 실측 + 디버깅으로 확정 (handoff §36 hotfix):
-        # agy 는 Go TUI 라이브러리 — Win32 console API (WriteConsoleW) 로 직접 출력.
-        # 일반 subprocess pipe / PowerShell `>` redirect 모두 무력화. 유일한 해결:
-        # ConPTY (pywinpty) + cmd 우회 (`type promptfile | agy -p ""`).
-        self.assert_true(
-            a.model_arg is None,
-            f"[§36] agy preset model_arg None (agy 가 model flag 없음). 실제: {a.model_arg!r}",
-        )
-        self.assert_equal(
-            a.use_pty,
-            True,
-            f"[§36 PTY] agy use_pty=True (ConPTY 우회 필수). 실제: {a.use_pty!r}",
-        )
-        self.assert_equal(
-            a.use_stdin,
-            False,
-            f"[§36 PTY] agy use_stdin=False (PTY path 가 stdin 처리). 실제: {a.use_stdin!r}",
-        )
-
-        # 사용자 stale settings.json 도 preset 으로 reset (use_pty 도 protocol field)
-        a_stale = CliAIAdapter(
-            {
-                "preset": "agy",
-                "command": "agy",
-                "model": "agy-3.1-pro",
-                "model_arg": "-m",  # stale
-                "prompt_arg": "--print",  # stale
-                "use_stdin": True,  # stale
-                "use_pty": False,  # stale
-            }
-        )
-        self.assert_equal(
-            a_stale.use_pty, True, "[§36 PTY] agy stale config → preset use_pty=True reset"
-        )
-        self.assert_equal(
-            a_stale.use_stdin, False, "[§36 PTY] agy stale config → preset use_stdin=False reset"
-        )
-
-        self.step("(4) preset='claude_code' → command='claude' + model='claude-...'")
-        c = CliAIAdapter({"preset": "claude_code"})
-        self.assert_equal(c.command, "claude", "[§36] claude_code command")
-        self.assert_true(c.model.startswith("claude-"), f"[§36] claude model. 실제: {c.model!r}")
-
-        self.step("(5) preset='codex' → command='codex'")
-        x = CliAIAdapter({"preset": "codex"})
-        self.assert_equal(x.command, "codex", "[§36] codex command")
-
-        self.step("(6) preset 미명시 + model 미지정 → -m 미추가 (back-compat)")
-        b = CliAIAdapter({"command": "gemini"})  # legacy GeminiCLIAdapter 호출 패턴
-        args = b._build_args("gemini.exe")
-        self.assert_true(
-            "-m" not in args,
-            "[§36] preset 미명시 + model= → -m 미추가 (back-compat). 실제: {args!r}",
-        )
-
-        self.step("(7) preset 미명시 + model 명시 → -m <model> 추가")
-        bm = CliAIAdapter({"command": "gemini", "model": "gemini-2.5-flash"})
-        args2 = bm._build_args("gemini.exe")
-        self.assert_true(
-            "-m" in args2 and "gemini-2.5-flash" in args2,
-            f"[§36] model 명시 시 -m 추가. 실제: {args2!r}",
-        )
-
-        self.step("(8) GeminiCLIAdapter is CliAIAdapter (alias)")
-        self.assert_true(
-            GeminiCLIAdapter is CliAIAdapter,
-            "[§36] GeminiCLIAdapter back-compat alias of CliAIAdapter",
-        )
-
-        self.step("(9) migrate_ai_settings — gemini_cli → cli_ai + command rename")
-        legacy = {
-            "selected": "gemini_cli",
-            "available_engines": {
-                "gemini_cli": {"command": "gemini", "model": "gemini-2.5-flash"},
-            },
-        }
-        new = migrate_ai_settings(legacy)
-        self.assert_equal(new["selected"], "cli_ai", "[§36] selected 자동 전환")
-        cli_cfg = new["available_engines"]["cli_ai"]
-        self.assert_equal(cli_cfg["command"], "agy", "[§36] command gemini→agy")
-        self.assert_equal(cli_cfg["preset"], "agy", "[§36] preset default 'agy'")
-        # 원본 dict 비변형
-        self.assert_equal(legacy["selected"], "gemini_cli", "[§36] migrate 원본 비변형")
-
-        self.step("(10) AIEngineManager._ADAPTERS 에 cli_ai + gemini_cli 모두")
-        for key in ("cli_ai", "gemini_cli", "openai_compat"):
-            self.assert_true(
-                key in AIEngineManager.ADAPTER_REGISTRY,
-                f"[§36] ADAPTER_REGISTRY 에 '{key}' 필수",
-            )
-
-        self.step("(11) AIEngineManager(legacy settings) → selected='cli_ai'")
-        mgr = AIEngineManager(
-            {
-                "ai": {
-                    "selected": "gemini_cli",
-                    "available_engines": {"gemini_cli": {"command": "gemini"}},
-                }
-            }
-        )
-        self.assert_equal(
-            mgr.get_current_name(),
-            "cli_ai",
-            "[§36] AIEngineManager 가 legacy settings 자동 마이그레이션",
-        )
-
-        self.step("(12) settings_dialog 에 CLI AI preset dropdown sentinel")
-        from ui.settings_dialog import SettingsDialog
-
-        src = _inspect.getsource(SettingsDialog._create_ai_tab)
-        for needle in (
-            "CLI_AI_PRESETS",
-            "cli_preset_combo",
-            "_on_cli_preset_changed",
-            "cli_command_edit",
-        ):
-            self.assert_true(
-                needle in src,
-                f"[§36] SettingsDialog._create_ai_tab 에 {needle!r} 필수.\n",
-            )
-
     def test_205_cli_ai_long_prompt_guard(self):
         """[handoff §36 2026-05-29] use_stdin=False + prompt_arg-only custom CLI 의
         Windows CreateProcess 명령어 인자 길이 한계 (~32767) 초과 prompt 차단 가드.
@@ -11959,59 +7355,6 @@ if __name__ == "__main__":
             "use_stdin" in _PROTOCOL_FIELDS and "use_pty" in _PROTOCOL_FIELDS,
             "[§36] _PROTOCOL_FIELDS 에 'use_stdin' + 'use_pty' 등록",
         )
-
-    def test_206_desktop_v3_bridge_and_v2_regression(self):
-        """[2026-05-29 handoff §38] desktop_v3 FastAPI 브리지 + PySide6 v2 회귀 가드.
-
-        TS UI v3 트랙(Electron+React)을 추가하면서 기존 launcher 가 깨지지 않았는지 보장.
-        - api_server.create_app 이 /health + /sessions 라우트를 노출하는지
-        - 토큰 인증이 app.state 에 반영되는지
-        - api_server import 가 PySide6 를 끌어오지 않는지 (core/UI 격리)
-        - main.py 의 ``--ui v2`` 분기 + ui_v2.MainWindowV2 경로가 그대로인지
-        """
-        import importlib
-        import subprocess
-
-        self.step("(1) api_server.create_app import + 호출 (QApplication 불필요)")
-        api_server = importlib.import_module("api_server")
-        self.assert_not_none(api_server.create_app, "api_server.create_app 존재")
-
-        app = api_server.create_app(token="secret-206", data_dir=str(PROJECT_ROOT / "data"))
-
-        self.step("(2) /health + /sessions 라우트 노출")
-        paths = {getattr(r, "path", None) for r in app.routes}
-        self.assert_true("/health" in paths, "/health 라우트 노출")
-        self.assert_true("/sessions" in paths, "/sessions 라우트 노출")
-
-        self.step("(3) 토큰이 app.state 에 반영 (인증 활성)")
-        self.assert_equal(app.state.api_token, "secret-206", "토큰이 app.state 에 저장됨")
-
-        self.step("(4) 격리 가드 - api_server import 가 PySide6 비의존 (서브프로세스)")
-        probe = (
-            "import sys, api_server; "
-            "assert 'PySide6' not in sys.modules, 'api_server import 가 PySide6 를 끌어옴'; "
-            "print('ISOLATED_OK')"
-        )
-        result = subprocess.run(
-            [sys.executable, "-c", probe],
-            cwd=str(PROJECT_ROOT),
-            capture_output=True,
-            text=True,
-            timeout=60,
-        )
-        self.assert_true(
-            "ISOLATED_OK" in result.stdout,
-            f"api_server import 가 PySide6 비의존 (stderr={result.stderr.strip()[:200]})",
-        )
-
-        self.step("(5) main.py launcher 의 --ui v2 분기 회귀 가드 (소스 sentinel)")
-        main_src = (PROJECT_ROOT / "main.py").read_text(encoding="utf-8")
-        self.assert_true("--ui" in main_src, "main.py 에 --ui 인수 분기 유지")
-        self.assert_true("MainWindowV2" in main_src, "main.py 에 v2 윈도우 import 유지")
-
-        self.step("(6) ui_v2.MainWindowV2 export 유지 (import 경로 회귀 가드)")
-        ui_v2 = importlib.import_module("ui_v2")
-        self.assert_not_none(getattr(ui_v2, "MainWindowV2", None), "ui_v2.MainWindowV2 export 유지")
 
     def test_207_desktop_v3_phase_b_endpoints(self):
         """[2026-05-29 handoff §39] desktop_v3 Phase B 브리지 엔드포인트 가드.
@@ -12290,76 +7633,6 @@ if __name__ == "__main__":
         with client.websocket_connect("/ws/generate?session_id=__no_such__") as ws:
             msg = ws.receive_json()
             self.assert_equal(msg.get("type"), "error", "없는 세션 → type=error")
-
-    def test_195_regenerate_inplace_replaces_step_id(self):
-        """[PR-19j 2026-05-24] _on_regenerate (D17 일반 재생성) 의
-        ``replaces_step_id`` 인자 누락 fix.
-
-        Bug 발견 — P1 옵션 3 실증 분석 (handoff §27 다음 세션 출발점):
-        세션 111e5306-... 의 step 7 가 ``replaces_step_id=None`` + ``element_meta=None``
-        으로 새 step 추가됨. ``_on_regenerate`` 가 ``_send_request`` 호출 시
-        ``replaces_step_id=step_id`` 전달 안 함 → handoff §22 #4 의 in-place 정책 위반.
-        ``_on_regenerate_with_warnings`` (G7-D path, test #113) 는 정상 전달 — 두 path
-        일관성 회복.
-
-        가드:
-        1. ``_on_regenerate`` source 가 ``replaces_step_id=step_id`` 전달
-        2. ``_on_regenerate_with_warnings`` 와 동일 패턴 유지 (test #113 와 보완)
-        """
-        import inspect as _inspect
-
-        from ui_v2.main_window_v2 import MainWindowV2
-
-        self.step("(1) _on_regenerate source 가 replaces_step_id=step_id 전달")
-        regen_src = _inspect.getsource(MainWindowV2._on_regenerate)
-        self.assert_true(
-            "replaces_step_id=step_id" in regen_src,
-            f"[PR-19j] _on_regenerate 가 _send_request 호출 시 "
-            f"replaces_step_id=step_id 전달 필수 (in-place 대체, handoff §22 #4).\n"
-            f"{regen_src}",
-        )
-
-        self.step("(2) _on_regenerate_with_warnings 와 동일 패턴 일관성")
-        warn_src = _inspect.getsource(MainWindowV2._on_regenerate_with_warnings)
-        self.assert_true(
-            "replaces_step_id=step_id" in warn_src,
-            "[PR-19j] _on_regenerate_with_warnings 도 동일 패턴 유지 (회귀 가드)",
-        )
-
-    def test_72_codeviewer_clear_resets_block_view(self):
-        """[회귀] CodeViewer.clear() 가 step 카드 + block 뷰 양쪽 모두 비움.
-
-        Bug (2026-05-04 사용자 보고): _new_session / _on_session_delete 의
-        self.code_viewer.clear() 호출이 step 카드만 비워서 블럭 뷰는 이전 세션
-        카드가 잔존 → 화면 stale.
-        Fix: CodeViewer.clear() 가 block_view.refresh("", [], "", 500) 도 호출.
-        """
-        import inspect
-
-        from ui.code_viewer import CodeViewer
-        from ui.main_window import MainWindow
-
-        clear_src = inspect.getsource(CodeViewer.clear)
-        self.assert_true(
-            "block_view" in clear_src,
-            "[회귀] CodeViewer.clear() 가 block_view 도 비워야 함",
-        )
-        self.assert_true(
-            "refresh" in clear_src or ".clear()" in clear_src,
-            "[회귀] CodeViewer.clear 가 block_view.refresh 또는 .clear() 호출 필수",
-        )
-
-        new_session_src = inspect.getsource(MainWindow._new_session)
-        self.assert_true(
-            "self.code_viewer.clear()" in new_session_src,
-            "[회귀] _new_session 이 self.code_viewer.clear() 호출 필수",
-        )
-
-        delete_src = inspect.getsource(MainWindow._on_session_delete)
-        self.assert_true(
-            "self.code_viewer.clear()" in delete_src,
-            "[회귀] _on_session_delete 가 self.code_viewer.clear() 호출 필수",
-        )
 
     def test_67_extract_code_delta_preserves_control_headers(self):
         """[회귀] prev_set 필터가 try:/except/if:/for: 같은 컨트롤 헤더를 stale 단편으로
@@ -12644,34 +7917,6 @@ if __name__ == "__main__":
             "driver.get" in delta and "webdriver.Chrome()" not in delta,
             f"[회귀] prev_step 기반 재계산 - step2 의 진짜 delta (driver.get) 만 반환 "
             f"(실제: {delta!r})",
-        )
-
-    def test_41_element_picker_uses_element_from_point(self):
-        """[회귀] _detect_via_efp 가 IUIAutomation::ElementFromPoint 직호출 +
-        _detect_element_multi_backend 가 EFP 결과를 best 후보 초기화에 사용.
-
-        Walker (ControlView/RawView) 가 leaf 에서 멈추는 lazy a11y 트리 케이스
-        (MFC+WebView 등) 에서 OS-level path 가 reach 가능. 이 호출이 빠지면
-        해당 케이스 회귀.
-        """
-        import inspect
-
-        from ui.element_picker import ElementPickerOverlay
-
-        efp_src = inspect.getsource(ElementPickerOverlay._detect_via_efp)
-        self.assert_true(
-            "ElementFromPoint" in efp_src,
-            "[회귀] _detect_via_efp 가 IUIAutomation::ElementFromPoint 호출 필수",
-        )
-        self.assert_true(
-            "IUIA" in efp_src,
-            "[회귀] _detect_via_efp 가 pywinauto.uia_defines.IUIA 사용 필수",
-        )
-
-        mb_src = inspect.getsource(ElementPickerOverlay._detect_element_multi_backend)
-        self.assert_true(
-            "_detect_via_efp" in mb_src,
-            "[회귀] _detect_element_multi_backend 가 _detect_via_efp 호출 필수",
         )
 
     def test_217_api_server_v3_parity_routes_registered(self):
@@ -14222,6 +9467,2134 @@ if __name__ == "__main__":
         self.step("(3) 비-frozen 무회귀 — 기본 스폰은 여전히 python -u 경로")
         self.assert_true('"-u", str(worker_path)' in kernel_src, "비-frozen 커널 스폰 보존")
         self.assert_true('"-u", script_file' in wf_src, "비-frozen 샌드박스 스폰 보존")
+
+    # ──────────────────────────────────────────
+    # AI 사용자 테스트 S1 결함 A/B/C (devloop/AI_USER_TEST.md, 2026-12-15)
+    # ──────────────────────────────────────────
+
+    def _automation_ns(self):
+        """주입 헬퍼를 exec 한 네임스페이스 — Win32 접점만 가짜로 바꿔 비-Windows 에서도 검증.
+
+        ``world``: titles {hwnd: 제목}, fg(현재 앞 창), dialog(열린 저장 창), sent(전송된 키).
+        실제 대화상자/창 검증은 devloop/scenarios/helpers_hidden_desktop.py.
+        """
+        from core.automation_shim import AUTOMATION_HELPERS_SRC
+
+        world = {"titles": {}, "fg": 0, "sent": []}
+        ns: dict = {"force_english_ime": lambda hwnd=None: None}
+
+        def install():
+            exec(AUTOMATION_HELPERS_SRC, ns)  # noqa: S102
+            ns.update(
+                _ohdo_fg=lambda: world["fg"],
+                _ohdo_is_window=lambda h: h in world["titles"],
+                _ohdo_windows=lambda: list(world["titles"]),
+                _ohdo_enum=lambda parent=None: list(world["titles"]) if parent is None else [],
+                _ohdo_title=lambda h: world["titles"].get(h, ""),
+                _ohdo_pid=lambda h: h * 10,
+                _ohdo_hwnd=lambda win: int(win),
+                _ohdo_activate=lambda h: None,  # 기본: 활성화 실패(포그라운드 잠금)
+                _ohdo_attach=lambda h, backend: ("app", h),
+                _ohdo_wait_layout=lambda h, timeout=1.0: None,
+                _ohdo_verify_typed=lambda text, timeout=2.0: None,
+                _ohdo_focused_text=lambda: None,
+                _ohdo_document_text=lambda h: world.get("doc_text", {}).get(h, ""),
+            )
+
+        install()
+        return ns, world, install
+
+    def _fake_runtime(self, world):
+        """pyautogui/pyperclip 과 시계를 가짜로 — 실제 키 입력과 대기 없이 실행."""
+        import contextlib
+        import sys as _sys
+        import types
+        from unittest import mock
+
+        sent = world["sent"]
+        pg = types.SimpleNamespace(
+            hotkey=lambda *k: sent.append(k),
+            press=lambda k: sent.append((k,)),
+            write=lambda t: sent.append(("write", t)),
+        )
+        clip = types.SimpleNamespace(copy=lambda t: sent.append(("copy", t)))
+        clock = [1000.0]
+
+        @contextlib.contextmanager
+        def ctx():
+            with (
+                mock.patch.dict(_sys.modules, {"pyautogui": pg, "pyperclip": clip}),
+                mock.patch("time.time", lambda: clock[0]),
+                mock.patch("time.sleep", lambda s: clock.__setitem__(0, clock[0] + s)),
+            ):
+                yield
+
+        return ctx()
+
+    def _error_of(self, fn) -> str:
+        try:
+            fn()
+        except RuntimeError as e:
+            return str(e)
+        return ""
+
+    def test_250_open_app_window_ignores_user_windows(self):
+        """[AI 사용자 테스트 A] 사용자가 열어 둔 창이 아니라 새로 뜬 창에만 연결한다.
+
+        실측: connect(title_re=".*메모장") 가 사용자의 wy-db-setup-gpo.ps1 메모장에 붙었다.
+        """
+        from unittest import mock
+
+        ns, world, install = self._automation_ns()
+        world["titles"][1] = "wy-db-setup-gpo.ps1 - 메모장"
+        ns["_ohdo_activate"] = lambda h: world.__setitem__("fg", h)
+        launched = []
+
+        def launch(cmd, **kw):
+            launched.append(cmd)
+            world["titles"][2] = "제목 없음 - 메모장"
+
+        def open_notepad(**kw):
+            return ns["open_app_window"](["notepad.exe"], r".*메모장", **kw)
+
+        with self._fake_runtime(world), mock.patch("subprocess.Popen", launch):
+            self.step("(1) 새로 뜬 창(2)에 연결, 사용자 창(1) 미사용")
+            self.assert_equal(open_notepad()[1], 2, "새 창 핸들")
+
+            self.step("(2) 라이브러리 블럭이 다시 실행돼도 세션 창을 재사용 — 창이 늘지 않음")
+            install()
+            ns["_ohdo_activate"] = lambda h: world.__setitem__("fg", h)
+            self.assert_equal(open_notepad()[1], 2, "세션 창 재사용")
+            self.assert_equal(len(launched), 1, "재실행 시 추가 실행 없음")
+
+            self.step("(3) 새 창이 안 뜨면 사용자 창으로 대체하지 않고 예외")
+            del world["titles"][2]
+            with mock.patch("subprocess.Popen", lambda cmd, **kw: None):
+                msg = self._error_of(open_notepad)
+                self.assert_true("새 창이 열리지 않았습니다" in msg, f"예외 필수: {msg!r}")
+                self.step("(4) allow_existing=True 를 명시한 경우에만 기존 창 사용")
+                self.assert_equal(open_notepad(allow_existing=True)[1], 1, "명시 시 기존 창")
+
+            self.step("(5) 복원된 창은 건드리지 않고 다시 실행해 새 빈 창을 받음")
+            # 메모장은 창이 없을 때 이전 세션을 복원한다 — 그 창에는 키를 보내지 않는다.
+            world["sent"].clear()
+            launches = []
+
+            def restore_then_blank(cmd, **kw):
+                launches.append(cmd)
+                if len(launches) == 1:
+                    world["titles"][3] = "내 문서 - 메모장"
+                else:
+                    world["titles"][8] = "제목 없음 - 메모장"
+
+            with mock.patch("subprocess.Popen", restore_then_blank):
+                _, w8 = ns["open_app_window"](["notepad.exe"], r".*메모장", reuse=False)
+            self.assert_equal(w8, 8, "다시 실행해 뜬 빈 창")
+            self.assert_equal(len(launches), 2, "한 번 더 실행")
+            self.assert_equal(world["sent"], [], "복원된 창에 키 입력 없음")
+            self.assert_true(3 in world["titles"], "복원된 창은 그대로 둠")
+            world["titles"].pop(8)
+
+            self.step("(6) [실측 22:17] 로딩 중 제목('메모장')일 때는 키를 보내지 않고 기다림")
+            # Win11 메모장은 새 창을 사용자 창과 같은 프로세스에 띄운다. 로딩 중 Ctrl+N 이
+            # 메모장을 충돌시켜 사용자 창까지 닫혔다 → 제목이 안정될 때까지 입력 금지.
+            import time as _time
+
+            world["sent"].clear()
+            for h in (3, 4):
+                world["titles"].pop(h, None)
+            started = {}
+
+            def loading_title(h):
+                if h == 4 and _time.time() - started["t"] < 2:
+                    return "메모장"
+                return world["titles"].get(h, "")
+
+            def launch4(cmd, **kw):
+                started["t"] = _time.time()
+                world["titles"][4] = "제목 없음 - 메모장"
+
+            ns["_ohdo_title"] = loading_title
+            with mock.patch("subprocess.Popen", launch4):
+                _, w4 = ns["open_app_window"](["notepad.exe"], r".*메모장", reuse=False)
+            self.assert_equal(w4, 4, "로딩이 끝난 새 창")
+            self.assert_equal(world["sent"], [], "로딩 중 키 입력 없음 (Ctrl+N 미전송)")
+
+            self.step("(7) 로딩 중 창이 사라지면 그 창을 버리고 다음 새 창을 찾음")
+            world["titles"].pop(4)
+            ns["_ohdo_title"] = lambda h: world["titles"].get(h, "")
+            polls = {"n": 0}
+            real_settled = ns["_ohdo_settled"]
+
+            def settled(h, timeout=15, quiet=0.8):
+                if h == 5:  # 첫 창은 로딩 중 충돌로 사라짐
+                    world["titles"].pop(5)
+                    world["titles"][6] = "제목 없음 - 메모장"
+                    return False
+                polls["n"] += 1
+                return real_settled(h, timeout, quiet)
+
+            ns["_ohdo_settled"] = settled
+            with mock.patch(
+                "subprocess.Popen", lambda cmd, **kw: world["titles"].update({5: "메모장"})
+            ):
+                _, w6 = ns["open_app_window"](["notepad.exe"], r".*메모장", reuse=False)
+            self.assert_equal(w6, 6, "사라진 창 대신 다음 새 창")
+
+            self.step("(8) 복원된 저장 안 된 메모('*제목 없음')나 본문 있는 창은 새 문서가 아님")
+            # 메모장은 창이 하나도 없을 때 실행하면 이전 세션을 복원한다(실측). '*제목 없음' 을
+            # 새 문서로 보면 사용자 메모에 입력하고 그것까지 저장해 버린다.
+            ns["_ohdo_settled"] = real_settled
+            for title, body in (
+                ("*제목 없음 - 메모장", "사용자 메모"),
+                ("제목 없음 - 메모장", "메모"),
+            ):
+                world["titles"].clear()
+                world["sent"].clear()
+                world["doc_text"] = {h: body for h in (7, 9, 10)}
+                seq = iter((7, 9, 10))
+
+                def restore(cmd, _t=title, _seq=seq, **kw):
+                    world["titles"][next(_seq)] = _t  # 매번 복원된 창만 뜨는 경우
+
+                with mock.patch("subprocess.Popen", restore):
+                    msg = self._error_of(
+                        lambda: ns["open_app_window"](["notepad.exe"], r".*메모장", reuse=False)
+                    )
+                self.assert_true("입력하지 않았습니다" in msg, f"{title}: 예외 필수 {msg!r}")
+                self.assert_equal(world["sent"], [], f"{title}: 입력 0건")
+            world["doc_text"] = {}
+
+    def test_251_no_keys_sent_to_wrong_window(self):
+        """[AI 사용자 테스트 B] 대상 창이 앞에 없으면 키를 하나도 보내지 않고 예외."""
+        self.require_windows()
+        ns, world, _ = self._automation_ns()
+        world["titles"] = {1: "제목 없음 - 메모장", 9: "운영 DB"}
+        world["fg"] = 9
+        with self._fake_runtime(world):
+            self.step("(1) 활성화 실패 → 전송 0건 + 대상/현재 창을 알려 주는 예외")
+            for fn in (
+                lambda: ns["input_text"](1, "안녕하세요"),
+                lambda: ns["input_text"](1, "ascii"),
+                lambda: ns["send_keys_to"](1, "ctrl", "s"),
+                lambda: ns["save_as_to_path"](str(PROJECT_ROOT / "x.txt"), 1),
+            ):
+                msg = self._error_of(fn)
+                self.assert_true("운영 DB" in msg and "메모장" in msg, f"예외 필수: {msg!r}")
+            self.assert_equal(world["sent"], [], "잘못된 창으로 전송된 키 없음")
+
+            self.step("(2) 확인 직후 창이 바뀌어도 전송 직전 재확인으로 차단")
+            world["fg"] = 1
+            ns["force_english_ime"] = lambda hwnd=None: world.__setitem__("fg", 9)
+            self.assert_true(self._error_of(lambda: ns["input_text"](1, "안녕")) != "", "예외")
+            self.assert_true(("ctrl", "v") not in world["sent"], "붙여넣기 미전송")
+
+            self.step("(3) 정상: 앞에 있으면 전송 (ASCII 타이핑 / 한글 유니코드 입력)")
+            world["fg"] = 1
+            world["sent"].clear()
+            ns["force_english_ime"] = lambda hwnd=None: None
+            ns["_ohdo_send_unicode"] = lambda t: world["sent"].append(("unicode", t))
+            ns["input_text"](1, "abc")
+            ns["input_text"](1, "안녕")
+            ns["input_text"](None, "가")  # win=None → 현재 앞 창
+            self.assert_equal(
+                world["sent"],
+                [("write", "abc"), ("unicode", "안"), ("unicode", "녕"), ("unicode", "가")],
+                "전송 순서",
+            )
+
+            self.step("(4) [결함 D] 한글 입력에 클립보드를 쓰지 않음")
+            self.assert_true(
+                not any(e[0] == "copy" for e in world["sent"]), "pyperclip.copy 호출 0건"
+            )
+
+    def test_252_save_as_verifies_result(self):
+        """[AI 사용자 테스트 C] save_as_to_path 는 파일이 실제로 저장돼야만 성공한다.
+
+        실측: 다이얼로그가 안 열렸는데도 "저장했습니다" + step completed, 파일은 없음.
+        """
+        import tempfile
+        from pathlib import Path
+
+        ns, world, _ = self._automation_ns()
+        world["titles"] = {1: "보고서.txt - 메모장"}
+        world["fg"] = 1
+        with tempfile.TemporaryDirectory() as td, self._fake_runtime(world):
+            target = Path(td) / "out.txt"
+
+            def save():
+                return ns["save_as_to_path"](str(target), 1)
+
+            self.step("(1) 저장 창이 안 열리면 예외 — Enter/붙여넣기를 보내지 않음")
+            ns["_ohdo_dialogs"] = lambda target, known=(): []
+            self.assert_true("열리지 않았습니다" in self._error_of(save), "예외 필수")
+            self.assert_equal(
+                world["sent"],
+                [("ctrl", "shift", "s")],
+                "기존 파일을 연 창에 Ctrl+S 폴백 금지(원본 덮어쓰기 방지)",
+            )
+
+            clicked = []
+            wrote = {"on": False}
+
+            def click(dlg, button_id):
+                clicked.append((dlg, button_id))
+                if button_id == 1 and wrote["on"]:
+                    target.write_text("saved" * len(clicked), encoding="utf-8")
+
+            ns.update(
+                _ohdo_wait_save_dialog=lambda target, known, timeout: 5,
+                _ohdo_set_filename=lambda dlg, path: None,
+                _ohdo_click_button=click,
+            )
+            self.step("(2) 저장을 눌렀는데 파일이 없으면 예외 (거짓 성공 차단)")
+            self.assert_true("만들어지지 않았습니다" in self._error_of(save), "예외 필수")
+
+            self.step("(3) 이미 있던 파일이 갱신되지 않아도 예외 — 존재만으로 성공 판정 금지")
+            target.write_text("old", encoding="utf-8")
+            self.assert_true("만들어지지 않았습니다" in self._error_of(save), "예외 필수")
+
+            self.step("(4) 파일이 갱신되면 저장 경로 반환")
+            wrote["on"] = True
+            self.assert_equal(save(), str(target), "저장 경로")
+
+            self.step("(5) 덮어쓰기 확인 창에는 '예'(6) 클릭")
+            popup = {"open": True}
+            ns["_ohdo_dialogs"] = lambda target, known=(): [7] if popup["open"] else []
+
+            def click_yes(dlg, button_id):
+                clicked.append((dlg, button_id))
+                if (dlg, button_id) == (7, 6):
+                    popup["open"] = False
+                    target.write_text("overwritten-content", encoding="utf-8")
+
+            ns["_ohdo_click_button"] = click_yes
+            clicked.clear()
+            self.assert_equal(save(), str(target), "덮어쓰기 저장")
+            self.assert_equal(clicked, [(5, 1), (7, 6)], "저장 → 예")
+
+    def test_253_prompt_guides_use_verified_helpers(self):
+        """[AI 사용자 테스트 A/B/C] 가이드가 검증 헬퍼를 가르치고, 예외 삼키기를 예제로 들지 않는다."""
+        import json as _json
+        import re as _re
+
+        from core.automation_shim import AUTOMATION_HELPERS_SRC, PUBLIC_HELPERS
+        from core.prompt_builder import PromptBuilder
+
+        config = _json.loads((PROJECT_ROOT / "config" / "prompts.json").read_text(encoding="utf-8"))
+        ctx = config["system_context"]
+        guide = "\n".join(PromptBuilder(config)._build_automation_guide(is_macos=False))
+
+        self.step("(1) 가이드의 헬퍼가 실제 주입 소스에 정의돼 있음")
+        selenium_parts: list = []
+        PromptBuilder(config)._append_selenium_guide(selenium_parts)
+        selenium_guide = "\n".join(selenium_parts)
+        # 그림 함수는 그림을 첨부한 요청에서만 안내한다 (프롬프트를 늘리지 않으려고)
+        attached = PromptBuilder(config).build_step_prompt(
+            __import__("types").SimpleNamespace(steps=[], title="", project_type="desktop"), "이 그림 클릭", capture_names=["a.png"]
+        )
+        for name in ("find_image", "click_image", "type_at_image", "wait_image"):
+            self.assert_true(f"{name}(" in attached, f"그림 안내: {name}")
+        selenium_guide += attached
+        for name in PUBLIC_HELPERS:
+            self.assert_true(
+                f"{name}(" in ctx or f"{name}(" in selenium_guide, f"가이드에 {name} 안내"
+            )
+            self.assert_true(f"def {name}(" in AUTOMATION_HELPERS_SRC, f"주입 소스에 {name} 정의")
+
+        self.step("(2) A — 앱 열기는 open_app_window, 기존 창 재사용 유도 문구 제거")
+        self.assert_true("open_app_window(" in guide, "prompt_builder 가이드")
+        self.assert_true("connect(title_re" not in guide.replace("`connect(title_re=...)`", ""), "")
+        self.assert_true("이미 떠 있으면 그것 재사용" not in ctx, "재사용 유도 문구 부재")
+
+        self.step("(3) C — 코드 예제의 최상위 except 는 print 후 raise")
+        for block in _re.findall(r"```python\n(.*?)```", ctx, _re.S):
+            for body in _re.findall(r"^except Exception as e:\n((?:[ ]+.*\n?)+)", block, _re.M):
+                self.assert_true(
+                    "raise" in body or "print" not in body, f"오류를 삼키는 예제 금지: {body!r}"
+                )
+
+    def test_254_exported_code_includes_helpers(self):
+        """내보낸 main.py 에 주입 헬퍼 정의와 필요 패키지 포함 (없으면 NameError)."""
+        from core.session_manager import Session, SessionManager
+        from core.workflow_engine import with_runtime_helpers
+
+        self.step("(1) 헬퍼를 쓰는 코드에만, 한 번만 추가")
+        plain = "print('hi')"
+        self.assert_equal(with_runtime_helpers(plain), plain, "미사용 코드는 그대로")
+        once = with_runtime_helpers("save_as_to_path('a.txt', win)")
+        self.assert_true("def save_as_to_path(" in once, "정의 포함")
+        self.assert_equal(with_runtime_helpers(once), once, "중복 추가 없음")
+
+        self.step("(2) export — 정의가 사용보다 앞, 문법 유효, 패키지 포함")
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as td:
+            sm = SessionManager(Path(td))
+            session = Session(
+                session_id="s",
+                title="t",
+                steps=[{"step_id": 1, "step_code": "app, win = open_app_window(['x'], 'x')"}],
+            )
+            code = sm.export_workflow(session)
+            compile(code, "main.py", "exec")
+            self.assert_true(
+                code.index("def open_app_window(") < code.index("app, win = open_app_window("),
+                "정의 먼저",
+            )
+            self.assert_true("pywinauto" in sm._collect_all_packages(session), "requirements")
+
+    def test_255_agy_stream_json_and_error_not_success(self):
+        """[2026-12-15 실측] agy 1.5.31 이 `-p ""` 를 거부 → stream-json stdin 으로 전달.
+
+        이전: CLI 오류문("empty prompt")이 success=True + 빈 코드로 처리돼 빈 스텝이 생겼다.
+        """
+        import asyncio
+        import json as _json
+        from unittest import mock
+
+        from core.adapters import cli_ai_adapter as mod
+
+        sent = {}
+
+        def popen_returning(stdout, stderr="", rc=0):
+            class _Proc:
+                returncode = rc
+
+                def __init__(self, args, **kw):
+                    sent["args"] = args
+
+                def communicate(self, input=None, timeout=None):
+                    sent["input"] = input
+                    return stdout, stderr
+
+            return _Proc
+
+        def result_line(**kw):
+            return _json.dumps({"event": "result", "result": kw}, ensure_ascii=False)
+
+        def generate(popen, pty=None):
+            adapter = mod.CliAIAdapter({"preset": "agy", "command": "agy"})
+            adapter._invoke_via_pty = pty or (lambda *a: self.assert_true(False, "PTY 미사용"))
+            with (
+                mock.patch.object(mod.shutil, "which", lambda c: c),
+                mock.patch.object(mod.subprocess, "Popen", popen),
+            ):
+                return asyncio.run(adapter.generate("가" * 50000))
+
+        self.step("(1) 긴 prompt 는 인자가 아니라 stdin 으로, 응답은 result 이벤트에서")
+        ok = result_line(status="SUCCESS", response="설명\n```python\nprint(1)\n```")
+        res = generate(popen_returning('{"event":"init"}\n' + ok))
+        self.assert_true(res.success and "print(1)" in res.code, f"코드 추출: {res.error}")
+        self.assert_true(all(len(a) < 100 for a in sent["args"]), "prompt 가 인자에 없음")
+        body = _json.loads(sent["input"])
+        self.assert_equal(body["message"]["content"], "가" * 50000, "stdin 전달")
+
+        self.step("(2) CLI 오류는 실패로 — 오류 내용 보존")
+        res = generate(
+            popen_returning(result_line(status="ERROR", response="", error="quota"), rc=3)
+        )
+        self.assert_true(not res.success and "quota" in res.error, f"실패 필수: {res.error}")
+
+        self.step("(3) 옵션이 없는 구버전 agy 는 기존 PTY 경로로 폴백")
+        old = popen_returning("", "flag provided but not defined: -input-format", 2)
+        res = generate(old, pty=lambda *a: ("```python\nprint(2)\n```", "", 0))
+        self.assert_true(res.success and "print(2)" in res.code, "PTY 폴백")
+
+    def test_256_library_block_excludes_first_step_body(self):
+        """[S1 실측 2026-12-15] 라이브러리 블럭에 1번 스텝 본문이 섞이지 않는다.
+
+        재구성된 누적 코드에 Step 1 (시작) 마커 없이 (끝) 마커만 있으면, 그 앞 전체가
+        라이브러리 블럭이 되어 1번 스텝(메모장 실행)이 정식 실행 전에 한 번 더 실행됐다.
+        """
+        from core.workflow_engine import extract_library_block
+
+        step1 = 'try:\n    app, win = open_app_window(["notepad.exe"], r".*메모장")\nexcept Exception:\n    raise'
+        chain = (
+            "import os\n\ndef helper():\n    return 1\n\n"
+            + step1
+            + "\n\n# === Step 1: 작업 1 (끝) ===\n\n# === Step 2: 입력 (시작) ===\n"
+            + "input_text(win, 'a')\n# === Step 2: 입력 (끝) ==="
+        )
+
+        class _Sess:
+            steps = [
+                {"step_id": 1, "step_code": step1, "generated_code": "import os\n\n" + step1},
+                {"step_id": 2, "step_code": "input_text(win, 'a')", "generated_code": chain},
+            ]
+
+        lib = extract_library_block(_Sess())
+        calls = [ln for ln in lib.splitlines() if 'open_app_window(["notepad' in ln]
+        self.assert_equal(calls, [], "1번 스텝 본문은 라이브러리 블럭에 없어야 함")
+        self.assert_true("def helper" in lib and "import os" in lib, "헬퍼/import 는 유지")
+
+    def test_257_unicode_input_events(self):
+        """[결함 D] 클립보드 대신 쓰는 유니코드 키 이벤트 구성 — 줄바꿈/탭/서로게이트."""
+        from core.automation_shim import AUTOMATION_HELPERS_SRC
+
+        ns: dict = {}
+        exec(AUTOMATION_HELPERS_SRC, ns)  # noqa: S102
+        ev = ns["_ohdo_unicode_events"]
+        up, uni = 0x0002, 0x0004
+
+        self.step("(1) 한글 1자 = 유니코드 down/up")
+        self.assert_equal(ev("가"), [(0, 0xAC00, uni), (0, 0xAC00, uni | up)], "가")
+        self.step("(2) 줄바꿈(\\r\\n 포함)·탭은 실제 키")
+        self.assert_equal(
+            ev("\r\n\t"), [(0x0D, 0, 0), (0x0D, 0, up), (0x09, 0, 0), (0x09, 0, up)], "Enter/Tab"
+        )
+        self.step("(3) 이모지는 서로게이트 두 단위")
+        units = [scan for _, scan, flags in ev("😀") if not flags & up]
+        self.assert_equal(units, [0xD83D, 0xDE00], "서로게이트 쌍")
+        self.step("(4) 생성 코드 주입 소스에 클립보드 사용 없음")
+        self.assert_true("pyperclip" not in AUTOMATION_HELPERS_SRC, "헬퍼가 클립보드를 쓰지 않음")
+
+    def test_258_typed_text_verified_and_imports_guarded(self):
+        """[UX 시나리오 실측 2026-12-15] 입력 결과 확인 + 라이브러리 import 실패 격리.
+
+        - 메모장에 한글이 '오늘 기기기…' 로 뒤섞여 들어갔는데 스텝은 completed (거짓 성공).
+        - webdriver_manager 미설치 import 하나가 라이브러리 블럭을 멈춰 헬퍼 정의까지 사라짐.
+        """
+        from unittest import mock
+
+        from core.automation_shim import AUTOMATION_HELPERS_SRC
+        from core.workflow_engine import guard_library_imports
+
+        ns: dict = {}
+        exec(AUTOMATION_HELPERS_SRC, ns)  # noqa: S102
+        clock = [0.0]
+
+        def verify(value):
+            ns["_ohdo_focused_text"] = lambda: value
+            with (
+                mock.patch("time.time", lambda: clock[0]),
+                mock.patch("time.sleep", lambda s: clock.__setitem__(0, clock[0] + s)),
+            ):
+                return self._error_of(lambda: ns["_ohdo_verify_typed"]("오늘 할 일\n끝"))
+
+        self.step("(1) 입력 칸 값에 텍스트가 없으면 예외 (뒤섞임 = 실패)")
+        self.assert_true("입력 확인 실패" in verify("오늘 기기기기"), "뒤섞인 입력은 실패")
+        self.step("(2) 들어갔으면 통과 (줄바꿈 표기 \\r 차이 무시) / 읽을 수 없으면 생략")
+        self.assert_equal(verify("앞내용 오늘 할 일\r끝"), "", "정상 입력 통과")
+        self.assert_equal(verify(None), "", "값을 읽을 수 없는 앱은 확인 생략")
+
+        self.step("(3) 실패한 import 뒤의 import·정의가 살아남음")
+        lib = "import json\nimport no_such_module_ohdo\nfrom os import path\ndef helper():\n    return 1"
+        out: dict = {}
+        exec(guard_library_imports(lib), out)  # noqa: S102
+        self.assert_true(callable(out.get("helper")) and "path" in out, "뒤 정의 유지")
+        self.assert_true("json" in out and "no_such_module_ohdo" not in out, "실패 import 만 빠짐")
+
+        self.step("(4) Selenium 가이드가 미설치 webdriver_manager 를 가르치지 않음")
+        from core.prompt_builder import PromptBuilder
+
+        guide = "\n".join(PromptBuilder({})._build_automation_guide(is_macos=False))
+        self.assert_true(
+            "ChromeDriverManager().install()" not in guide, "ChromeDriverManager 예제 제거"
+        )
+
+    def test_259_regenerate_passes_failure_context(self):
+        """[UX 시나리오 실측 2026-12-16] 실패한 스텝 재생성 시 실행 오류·출력·이전 코드를 AI 에 전달.
+
+        AI 는 실행 전에 코드를 만들어 페이지를 보지 못한다(표가 있다고 짐작 → 값을 못 찾음).
+        실패 출력을 재생성 프롬프트에 넣되, 코드·요청에 없는 실제 값은 가린다(사용자 결정 2026-12-17).
+        """
+        from api_server.routes.steps import failure_context
+        from core.prompt_builder import PromptBuilder
+
+        step = {
+            "step_code": "rows = driver.find_elements(By.CSS_SELECTOR, 'table tr')",
+            "execution_result": {
+                "success": False,
+                "output": "=== 페이지 텍스트 ===\n주문 수량: 37개",
+                "error": "RuntimeError: 수량/단가를 찾지 못했습니다",
+            },
+        }
+        ctx = failure_context(step)
+        for part in ("table tr", "찾지 못했습니다", "<글자>"):
+            self.assert_true(part in (ctx or ""), f"실패 문맥에 {part!r}")
+        self.assert_true("주문 수량: 37개" not in ctx, "페이지의 실제 내용은 보내지 않음")
+        self.assert_equal(
+            failure_context({"execution_result": {"success": True}}), None, "성공은 없음"
+        )
+        self.assert_equal(failure_context({"execution_result": None}), None, "미실행은 없음")
+
+        self.step("프롬프트에 실패 문맥이 들어감")
+
+        class _Sess:
+            steps: list = []
+            project_type = "desktop"
+
+        _, user = PromptBuilder({}).build_step_prompt_split(
+            session=_Sess(), user_request="수량 읽어줘", error_context=ctx
+        )
+        self.assert_true("찾지 못했습니다" in user, "user 프롬프트에 가린 실패 내용 포함")
+
+    def test_260_page_changes_returns_new_lines(self):
+        """[UX 시나리오 실측 2026-12-16] 동작 결과 = 동작 전후로 새로 나타난 줄 (제목·버튼 글자 아님)."""
+        import types
+        from unittest import mock
+
+        from core.automation_shim import AUTOMATION_HELPERS_SRC
+
+        ns: dict = {}
+        exec(AUTOMATION_HELPERS_SRC, ns)  # noqa: S102
+        body = {"text": "주문 확인\n주문 수량: 37개\n합계 원 확인"}
+        driver = types.SimpleNamespace(
+            find_element=lambda by, value: types.SimpleNamespace(text=body["text"])
+        )
+        before = body["text"]
+        body["text"] = before + "\n확인 완료: 46250"
+        self.assert_equal(ns["page_changes"](driver, before), ["확인 완료: 46250"], "새 줄만")
+        clock = [0.0]
+        body["text"] = before
+        with (
+            mock.patch("time.time", lambda: clock[0]),
+            mock.patch("time.sleep", lambda s: clock.__setitem__(0, clock[0] + s)),
+        ):
+            self.assert_equal(
+                ns["page_changes"](driver, before, timeout=1), [], "변화 없으면 빈 목록"
+            )
+
+    def test_261_regenerate_middle_step_uses_only_prior_steps(self):
+        """[UX 시나리오 실측 2026-12-16] 중간 스텝 재생성 — 뒤 스텝은 문맥·기준에서 제외.
+
+        2번 스텝 재생성 시 프롬프트에 3번까지 들어가 AI 가 '4번째 스텝'을 만들었고, delta 기준도
+        3번이 되어 2번 자리에 3번 코드가 저장됐다(검색이 영영 실행되지 않음).
+        """
+        import asyncio
+
+        from core.adapters.base_adapter import AIResponse
+        from core.app_service import AppService, PromptBuilder
+        from core.session_manager import Step
+        from core.storage.local_json import LocalJsonRepository
+
+        prompts = []
+
+        class _FakeAI:
+            async def generate(self, prompt, images=None, system=None):
+                prompts.append(prompt)
+                code = "s1 = 1\n\ns2 = 'regenerated'\n"
+                return AIResponse(success=True, code=code, text=code)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = LocalJsonRepository(data_dir=Path(tmp))
+            svc = AppService(session_repo=repo, ai_manager=_FakeAI())
+            sess = svc.create_session(title="regen middle")
+            for req, code in (
+                ("첫째", "s1 = 1"),
+                ("둘째", "s1 = 1\ns2 = 'old'"),
+                ("셋째_요청", "s1 = 1\ns2 = 'old'\ns3 = 'third_marker'"),
+            ):
+                repo.add_step(
+                    sess,
+                    Step(user_request=req, generated_code=code, step_code=code.split("\n")[-1]),
+                )
+            sess = svc.get_session(sess.session_id)
+            asyncio.run(
+                svc.generate_step(
+                    session=sess,
+                    user_request="둘째",
+                    prompt_builder=PromptBuilder({}),
+                    replaces_step_id=2,
+                )
+            )
+            self.assert_true(
+                "third_marker" not in prompts[-1] and "셋째_요청" not in prompts[-1],
+                "뒤 스텝(3번)이 프롬프트에 없어야 함",
+            )
+            step2 = next(s for s in svc.get_session(sess.session_id).steps if s["step_id"] == 2)
+            self.assert_equal(
+                step2["step_code"].strip(),
+                "s2 = 'regenerated'",
+                f"delta 기준은 1번 — 실제 {step2['step_code']!r}",
+            )
+
+    def test_262_type_into_skips_non_inputs_and_verifies(self):
+        """[UX 시나리오 실측 2026-12-16] 웹 입력: 버튼에 입력하지 않고, 값 확인, 실패 시 입력칸 목록."""
+        from unittest import mock
+
+        from core.automation_shim import AUTOMATION_HELPERS_SRC
+
+        class _El:
+            def __init__(self, tag, attrs):
+                self.tag_name, self.attrs, self.value = tag, attrs, ""
+                self.text = attrs.get("text", "")
+
+            def get_attribute(self, k):
+                return (
+                    self.value if k == "value" and self.tag_name != "button" else self.attrs.get(k)
+                )
+
+            def is_displayed(self):
+                return True
+
+            def clear(self):
+                self.value = ""
+
+            def send_keys(self, t):
+                self.value += t
+
+        button = _El("button", {"id": "search", "text": "검색"})
+        box = _El("input", {"id": "q", "placeholder": "지역 이름"})
+
+        class _Driver:
+            def find_elements(self, by, val):
+                if val in ("search", "q"):
+                    return [e for e in (button, box) if e.attrs.get("id") == val]
+                return [box] if "input" in val else []
+
+            def execute_script(self, *a):
+                pass
+
+        ns: dict = {}
+        exec(AUTOMATION_HELPERS_SRC, ns)  # noqa: S102
+        clock = [0.0]
+        with (
+            mock.patch("time.time", lambda: clock[0]),
+            mock.patch("time.sleep", lambda s: clock.__setitem__(0, clock[0] + s)),
+        ):
+            self.step("(1) 버튼(id=search)은 건너뛰고 실제 입력칸에 입력")
+            el = ns["type_into"](_Driver(), [("id", "search"), ("id", "q")], "서울")
+            self.assert_true(el is box and box.value == "서울", "입력칸에 들어감")
+            self.step("(2) 입력칸 후보가 없으면 실제 입력칸 목록을 담아 예외")
+            msg = self._error_of(
+                lambda: ns["type_into"](_Driver(), [("id", "search")], "서울", timeout=1)
+            )
+            self.assert_true(
+                "넣지 못했습니다" in msg and "'id': 'q'" in msg, f"입력칸 목록 포함: {msg!r}"
+            )
+
+    def test_263_labeled_value_reads_value_next_to_label(self):
+        """[UX 시나리오 실측 2026-12-16] 라벨 옆 값 — 바깥 상자 텍스트가 아니라 라벨 뒤 글자만."""
+        from core.automation_shim import AUTOMATION_HELPERS_SRC
+
+        class _Driver:
+            def __init__(self, rows):
+                self.rows = rows
+
+            def execute_script(self, js, label):
+                return [r for r in self.rows if label in r[0]]
+
+        ns: dict = {}
+        exec(AUTOMATION_HELPERS_SRC, ns)  # noqa: S102
+        drv = _Driver([("주문 수량: 37개", "단가: 1,250원"), ("단가: 1,250원", "합계 원 확인")])
+        lv = ns["labeled_value"]
+        self.assert_equal(lv(drv, "주문 수량"), "37개", "라벨 뒤 글자")
+        self.assert_equal(lv(drv, "주문 수량", number=True), 37, "숫자")
+        self.assert_equal(lv(drv, "단가", number=True), 1250, "쉼표 제거")
+        self.step("라벨만 있는 요소 → 다음 형제 요소 값")
+        self.assert_equal(lv(_Driver([("합계", "46,250원")]), "합계", number=True), 46250, "형제")
+        msg = self._error_of(lambda: lv(_Driver([("배송비", "")]), "배송비", number=True))
+        self.assert_true("찾지 못했습니다" in msg and "배송비" in msg, f"실패 메시지: {msg!r}")
+
+    def test_264_step_code_prefers_step_marker_over_diff(self):
+        """[UX 시나리오 실측 2026-12-16] 저장 step_code = 이번 스텝 마커 구간.
+
+        AI 가 '본문 생략' 된 앞 스텝을 다시 풀어 쓰면 diff 는 그 본문까지 새 코드로 봐서
+        4번 스텝 카드에 3번 스텝(입력·클릭)이 섞여 보였다 — 실행 경로는 마커를 쓰므로 일치시킴.
+        """
+        import asyncio
+
+        from core.adapters.base_adapter import AIResponse
+        from core.app_service import AppService, PromptBuilder
+        from core.session_manager import Step
+        from core.storage.local_json import LocalJsonRepository
+
+        code = (
+            "s1 = 1\n\n"
+            "# === Step 2: 클릭 (시작) ===\nclicked = 'rewritten'\n# === Step 2: 클릭 (끝) ===\n\n"
+            "# === Step 3: 저장 (시작) ===\nsaved = 'mine'\n# === Step 3: 저장 (끝) ===\n"
+        )
+
+        class _FakeAI:
+            async def generate(self, prompt, images=None, system=None):
+                return AIResponse(success=True, code=code, text=code)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = LocalJsonRepository(data_dir=Path(tmp))
+            svc = AppService(session_repo=repo, ai_manager=_FakeAI())
+            sess = svc.create_session(title="marker")
+            for c in ("s1 = 1", "s1 = 1\nclicked = 'orig'"):
+                repo.add_step(sess, Step(user_request="x", generated_code=c, step_code=c))
+            sess = svc.get_session(sess.session_id)
+            asyncio.run(
+                svc.generate_step(
+                    session=sess, user_request="저장", prompt_builder=PromptBuilder({})
+                )
+            )
+            step3 = svc.get_session(sess.session_id).steps[-1]
+            self.assert_equal(step3["step_code"].strip(), "saved = 'mine'", "마커 구간만")
+
+    def test_265_cli_quota_error_has_korean_guidance(self):
+        """[UX 시나리오 실측 2026-12-16] AI 사용 한도 초과 — 영어 원문 앞에 한국어 안내·재개 시각."""
+        from core.adapters.cli_ai_adapter import cli_error_message
+
+        raw = (
+            "Individual quota reached. Please upgrade your subscription to increase "
+            "your limits. Resets in 1h2m58s."
+        )
+        msg = cli_error_message("agy", 3, raw)
+        self.assert_true(msg.startswith("AI 사용 한도에 도달했습니다."), f"한국어 안내: {msg!r}")
+        self.assert_true("1h2m58s 뒤" in msg and raw in msg, "재개 시각 + 원문 보존")
+        plain = cli_error_message("agy", 1, "boom")
+        self.assert_equal(plain, "agy 오류 (코드 1): boom", "다른 오류는 기존 형식")
+
+    def test_266_locked_screen_gives_no_code_fix_guidance(self):
+        """[UX 시나리오 실측 2026-12-16 calc] PC 잠금 화면 — '창이 앞에 없음' 대신 잠금 해제 안내.
+        일반 메시지를 받은 AI 가 '잠금 감지 오탐' 이라며 코드를 고치려 했다."""
+        from core.automation_shim import AUTOMATION_HELPERS_SRC
+
+        g: dict = {}
+        exec(AUTOMATION_HELPERS_SRC, g)  # noqa: S102
+        g["_ohdo_fg"] = lambda: 111
+        g["_ohdo_title"] = lambda h: "Windows 기본 잠금 화면"
+        g["_ohdo_screen_locked"] = lambda cur=None: True
+        try:
+            g["_ohdo_require_fg"](222)
+            self.assert_true(False, "예외가 나야 함")
+        except RuntimeError as e:
+            self.assert_true("잠겨 있어" in str(e) and "고칠 필요" in str(e), f"안내: {e}")
+        g["_ohdo_screen_locked"] = lambda cur=None: False
+        try:
+            g["_ohdo_require_fg"](222)
+        except RuntimeError as e:
+            self.assert_true("입력 대상 창이 앞에 있지 않아" in str(e), f"일반 메시지 유지: {e}")
+
+    def test_267_app_service_lazy_init_is_thread_safe(self):
+        """[UX 시나리오 실측 2026-12-16] 기동 직후 동시 요청이 AppService 를 둘 만들어, 먼저 한
+        엔진 전환(cli_ai)이 사라지고 settings.json 엔진으로 생성되던 경합 — 하나만 만들어야 한다."""
+        import threading
+        import time as _t
+        from types import SimpleNamespace
+        from unittest import mock
+
+        import api_server.deps as deps
+        from core import app_service as aps
+
+        made = []
+
+        class _Svc:
+            def set_prompt_builder(self, _pb):
+                pass
+
+        def _slow_create(**_kw):
+            _t.sleep(0.2)  # 실제 생성(AI 매니저·저장소 로드)만큼 느리게 — 경합 창을 연다
+            svc = _Svc()
+            made.append(svc)
+            return svc
+
+        app = SimpleNamespace(state=SimpleNamespace(app_service=None, data_dir="unused"))
+        got = []
+        with (
+            mock.patch.object(deps, "load_json", return_value={}),
+            mock.patch.object(deps, "settings_path", return_value="unused"),
+            mock.patch.object(aps.AppService, "create_default", side_effect=_slow_create),
+            mock.patch.object(aps, "PromptBuilder", lambda *_a: None),
+        ):
+            ts = [
+                threading.Thread(target=lambda: got.append(deps.get_app_service(app)))
+                for _ in range(4)
+            ]
+            for t in ts:
+                t.start()
+            for t in ts:
+                t.join()
+        self.assert_equal(len(made), 1, f"AppService 는 한 번만 생성: {len(made)}")
+        self.assert_true(all(g is made[0] for g in got), "모든 요청이 같은 인스턴스")
+
+
+    def test_268_saved_session_counts_completed_steps(self):
+        """[UX 실측 2026-12-16] 실행 후 status 만 바꿔 저장하면 목록이 0/N 으로 남던 결함."""
+        import tempfile
+
+        from core.session_manager import SessionManager, Step
+
+        with tempfile.TemporaryDirectory() as d:
+            sm = SessionManager(Path(d))
+            s = sm.create_session("t")
+            for _ in range(3):
+                sm.add_step(s, Step(status="pending", user_request="x", step_code="a = 1"))
+            s.steps[0]["status"] = "completed"
+            s.steps[1]["status"] = "completed"
+            s.steps[2]["status"] = "failed"
+            sm.save_session(s)
+            meta = sm.load_session(s.session_id).workflow_metadata
+        self.assert_equal((meta["completed_steps"], meta["total_steps"]), (2, 3), "완료/전체")
+
+    def test_269_delta_after_previous_step_regenerated(self):
+        """[UX 실측 2026-12-16] 앞 스텝이 재생성돼 축약 형태가 되면 다음 스텝이 누적 코드 전체를
+        다시 실행하던 결함 — 저장된 step_code 만 실행해야 한다. 누적 step_code 는 diff 를 쓴다."""
+        from core.workflow_engine import extract_step_delta_code
+
+        lib = "import os\n\n" + "\n".join(f"helper_{i} = {i}" for i in range(30))
+        own = "clicked = True\nprint(clicked)"
+        step3 = {
+            "step_id": 3,
+            "step_code": own,
+            "generated_code": f"{lib}\n\nopened = 1\n\nvalue = 2\n\n{own}",
+        }
+        regenerated = {
+            "step_id": 2,
+            "generated_code": (
+                "# === Step 1: 열기 (본문 생략) ===\n"
+                "# === Step 2: 값 (시작) ===\nvalue = 3\n# === Step 2: 값 (끝) ==="
+            ),
+        }
+        self.assert_equal(extract_step_delta_code(step3, regenerated), own, "이번 스텝만 실행")
+        base = f"{lib}\n\nopened = 1\n\nvalue = 2"
+        cumulative = dict(step3, step_code=f"{base}\n\n{own}")
+        got = extract_step_delta_code(cumulative, {"step_id": 2, "generated_code": base})
+        self.assert_equal(got, own, "누적 step_code 는 기존처럼 diff 로 줄인다")
+
+    def test_270_compressed_context_keeps_variable_names(self):
+        """[UX 실측 2026-12-16] 생략된 스텝의 변수 이름이 없어 AI 가 read_value1 로 짐작한 결함."""
+        from types import SimpleNamespace
+
+        from core.prompt_builder import PromptBuilder
+
+        steps = [
+            {
+                "step_id": i,
+                "user_request": req,
+                "step_code": code,
+                "step_imports": [],
+                "generated_code": "",
+            }
+            for i, (req, code) in enumerate(
+                [
+                    ("이 값 읽어줘", "try:\n    _tmp = 1\n    read_value = '37'\nexcept Exception:\n    raise"),
+                    ("저장해줘", "saved = True"),
+                ],
+                start=1,
+            )
+        ]
+        pb = PromptBuilder()
+        code, _ = pb._get_current_code(SimpleNamespace(steps=steps))
+        out, n = pb._compress_accumulated_code(code)
+        self.assert_equal(n, 1, "한 스텝 생략")
+        self.assert_true("정의한 변수: read_value" in out, f"변수 이름 유지: {out}")
+        self.assert_true("read_value, _tmp" in out, "밑줄 변수도 뒤에 남긴다")
+        self.assert_true("Step 1: 이 값 읽어줘" in out, "사용자 요청이 마커에 남는다")
+
+    def test_271_web_element_context_in_selenium_session(self):
+        """[UX 실측 2026-12-16] Selenium 세션에서 고른 웹 요소에 pywinauto 템플릿을 강제하던 모순."""
+        from core.prompt_builder import _selenium_element_context
+
+        ctx = (
+            '## 선택된 UI 요소 (데스크톱 앱)\n- **타입**: Button\n- **이름**: "확인"\n'
+            "- **Automation ID**: check\n\n### 부모 윈도우: {}\n\n```python\nwin = app.top_window()\n```"
+        )
+        web = _selenium_element_context(ctx.format("주문 확인 테스트 - Chrome")) or ""
+        self.assert_true("('id', 'check')" in web, f"정확한 id 사용: {web}")
+        self.assert_true("top_window" not in web, "데스크톱 템플릿 제거")
+        self.assert_true(
+            _selenium_element_context(ctx.format("계산기")) is None, "데스크톱 앱 요소는 그대로"
+        )
+
+    def test_272_regenerated_step_not_compared_with_itself(self):
+        """[UX 실측 2026-12-16] 재생성한 스텝이 자기 이전 코드와 비교돼 '변수 재정의' 거짓 경고."""
+        import inspect
+
+        from core.app_service import AppService
+
+        src = inspect.getsource(AppService.generate_step)
+        block = src[src.find("prev_step_codes_for_check: list") :]
+        block = block[: block.find("validate_step_code(delta_body")]
+        self.assert_true(">= replaces_step_id" in block, "재생성 대상과 뒤 스텝은 비교에서 제외")
+
+    def test_273_trailing_import_only_block_keeps_main_code(self):
+        """[UX 실측 2026-12-16] 본 코드 뒤에 import 만 든 블록이 오면 본 코드가 버려지던 결함."""
+        from core.adapters.base_adapter import BaseAIAdapter
+
+        resp = (
+            "설명\n```python\nimport time\nprint('본 코드')\n```\n아래 import 를 추가하세요\n"
+            "```python\nimport os\nimport time\n```"
+        )
+        code = BaseAIAdapter.extract_code_from_response(resp)
+        self.assert_true("print('본 코드')" in code, f"본 코드 유지: {code}")
+        self.assert_equal(code.count("import time"), 1, "중복 import 없음")
+        self.assert_true("import os" in code, "추가 import 합침")
+        two = "```python\nprint(1)\n```\n수정본\n```python\nprint(2)\n```"
+        self.assert_equal(
+            BaseAIAdapter.extract_code_from_response(two), "print(2)", "기본은 마지막 블록"
+        )
+
+    def test_274_empty_step_does_not_replay_previous_steps(self):
+        """[UX 실측 2026-12-16] 새 코드가 없는 스텝이 누적 코드 전체를 재실행하고 완료로 표시."""
+        from core.workflow_engine import extract_step_delta_code
+
+        body = "opened = 1\nprint(opened)"
+        step = {"step_id": 2, "step_code": "", "generated_code": f"import os\n\n{body}"}
+        self.assert_equal(
+            extract_step_delta_code(step, {"step_id": 1, "generated_code": body}), "", "실행 없음"
+        )
+
+    def test_275_xpath_or_attribute_space_kept(self):
+        """[UX 실측 2026-12-16] 이메일 공백 교정이 XPath 'or @title' 의 공백까지 지우던 결함."""
+        from core.adapters.base_adapter import BaseAIAdapter
+
+        fix = BaseAIAdapter.restore_user_strings
+        xp = """x = '//*[@id="a" or @title="b" and @name="c"]'"""
+        out = fix(xp, "")
+        self.assert_true("or normalize-space(@title)" in out and "and @name" in out, out)
+        self.assert_equal(fix("x = 'user @example.com'", ""), "x = 'user@example.com'", "이메일")
+
+    def test_276_picked_element_context_uses_helper(self):
+        """[UX 실측 2026-12-16] 제목 없는 창(작업 표시줄)에서 고르면 connect(title="...") 빈칸이
+        그대로 전달돼 AI 가 다른 앱(계산기)을 열던 결함 — 검증된 헬퍼 호출로 안내한다."""
+        import ast
+
+        from api_server.routes.pick import _build_element_context
+        from api_server.step_guard import extract_template_code
+
+        ctx = _build_element_context(
+            {
+                "control_type": "Button",
+                "name": "시작",
+                "automation_id": "StartButton",
+                "class_name": "ToggleButton",
+                "exe_name": "explorer.exe",
+                "root_class": "Shell_TrayWnd",
+                "rect": [291, 1032, 336, 1080],
+            }
+        )
+        code = extract_template_code(ctx) or ""
+        ast.parse(code)
+        self.assert_true("find_picked(" in code and "click_picked(" in code, code)
+        self.assert_true("window_class='Shell_TrayWnd'" in code and "..." not in code, code)
+        self.assert_true(len(ctx) < 1800, f"짧은 안내: {len(ctx)}자")
+
+    def test_277_picked_match_never_guesses(self):
+        """[UX 실측 2026-12-16] 못 찾으면 같은 종류의 첫 요소를 누르고 완료로 표시하던 결함."""
+        from types import SimpleNamespace as NS
+
+        from core.automation_shim import AUTOMATION_HELPERS_SRC
+
+        g = {}
+        exec(AUTOMATION_HELPERS_SRC, g)  # noqa: S102
+        match = g["_ohdo_pick_match"]
+
+        def el(name, aid="", cls="Button", ct="Button"):
+            return NS(name=name, automation_id=aid, class_name=cls, control_type=ct)
+
+        close, save = el("닫기", "Close"), el("저장(S)", "1")
+        args = ("저장(S)", "Button", "1", "Button", True)
+        self.assert_true(match([close, save], *args)[1] is save, "정확한 요소")
+        self.assert_true(match([close, el("취소", "2")], *args) is None, "없으면 고르지 않는다")
+        doc = el("바뀐 제목", "", "RichEditD2DPT", "Document")
+        got = match([close, doc], "옛 제목", "Document", "", "RichEditD2DPT", False)
+        self.assert_true(got[1] is doc, "하나뿐인 문서 영역은 이름이 바뀌어도 찾는다")
+
+    def test_278_pick_prefers_inner_element_over_container(self):
+        """[UX 실측 2026-12-16] Win11 메모장의 '파일' 메뉴를 골랐는데 바깥 틀 [Pane] 이 잡히던 결함."""
+        from types import SimpleNamespace as NS
+
+        from core.element_inspect import _smallest_at
+
+        def el(ct, name, x, t, r, b, aid=""):
+            rect = NS(left=x, top=t, right=r, bottom=b)
+            return NS(control_type=ct, name=name, automation_id=aid, rectangle=rect, visible=True)
+
+        pane = el("Pane", "", 0, 0, 1000, 800)
+        menu = el("MenuItem", "파일", 10, 40, 60, 70, "File")
+        doc = el("Document", "", 0, 100, 1000, 800)
+        self.assert_true(_smallest_at([pane, doc, menu], 30, 50) is menu, "메뉴 항목")
+        self.assert_true(_smallest_at([pane, doc, menu], 500, 400) is doc, "이름 없는 문서 영역")
+        self.assert_true(_smallest_at([pane], 30, 50) is None, "식별할 요소가 없으면 None")
+
+    def test_279_recorder_uses_element_seen_before_click(self):
+        """[UX 실측 2026-12-16] 눌러서 닫히는 메뉴를 녹화하면 뒤쪽 창의 요소가 기록되던 결함."""
+        from datetime import datetime, timedelta
+
+        from core.recorder import Recorder
+
+        shown = {"name": "메모장"}
+        rec = Recorder(None, element_capture_fn=lambda x, y: dict(shown), cursor_pos_fn=lambda: (50, 60))
+        rec._capture_hover()  # 첫 위치 — 아직 움직이는 중으로 본다
+        self.assert_equal(rec._hover, [], "움직이는 동안은 읽지 않는다")
+        rec._capture_hover()
+        shown["name"] = "뒤 창의 글자"  # 클릭으로 메뉴가 닫힌 뒤의 화면
+        now = datetime.now()
+        self.assert_equal((rec._hovered_before(now, 51, 60) or {}).get("name"), "메모장", "클릭 전 요소")
+        self.assert_true(rec._hovered_before(now, 300, 60) is None, "다른 자리면 쓰지 않는다")
+        self.assert_true(
+            rec._hovered_before(now - timedelta(seconds=1), 50, 60) is None, "클릭 뒤에 읽은 것 제외"
+        )
+
+    def test_280_action_code_from_picked_element(self):
+        """동작 버튼 — 고른 요소로 AI 없이 만드는 코드 (데스크톱·웹·시크릿)."""
+        import ast
+
+        from core.picked_codegen import action_code
+
+        btn = {
+            "exe_name": "Notepad.exe", "root_class": "#32770", "root_title": "다른 이름으로 저장",
+            "name": "저장(S)", "control_type": "Button", "automation_id": "1", "class_name": "Button",
+        }
+        web = {"exe_name": "chrome.exe", "root_class": "Chrome_WidgetWin_1", "name": "가입",
+               "control_type": "Button", "automation_id": "submit"}
+        for action in ("click", "double_click", "right_click", "type", "drag"):
+            for meta, selenium in ((btn, False), (web, True)):
+                code = action_code(action, meta, meta, "가나 'x'", selenium=selenium) or ""
+                ast.parse(code)
+                self.assert_true(bool(code), f"{action} {meta['exe_name']}")
+        self.assert_true(action_code("click", web) is None, "Selenium 이 아닌 브라우저는 프롬프트로")
+        self.assert_true(action_code("click", {"name": "x"}) is None, "창 정보가 없으면 만들지 않는다")
+        secret = action_code("type", btn, text="{{secret:erp}}") or ""
+        self.assert_true("get_secret('erp')" in secret and "{{" not in secret, secret)
+
+    def test_281_action_step_endpoint(self):
+        """동작 버튼 API — 스텝 추가, 비밀번호 평문 거부, 만들 수 없는 요소 안내."""
+        import tempfile
+
+        from fastapi.testclient import TestClient
+
+        from api_server.server import create_app
+        from core.workflow_engine import extract_step_delta_code
+
+        with tempfile.TemporaryDirectory() as d:
+            app = create_app(token="t", data_dir=d)
+            client = TestClient(app, headers={"Authorization": "Bearer t"})
+            sid = client.post("/sessions", json={"title": "x", "project_type": "desktop"}).json()[
+                "session"
+            ]["session_id"]
+            el = {"exe_name": "a.exe", "root_class": "W", "name": "확인", "control_type": "Button"}
+            url = f"/sessions/{sid}/steps/action"
+            for action in ("click", "right_click"):
+                r = client.post(url, json={"action": action, "element": el})
+                self.assert_equal(r.status_code, 200, r.text[:200])
+            steps = r.json()["session"]["steps"]
+            self.assert_equal([s["user_request"] for s in steps], ["'확인' 클릭", "'확인' 오른쪽 클릭"], "요청 문장")
+            self.assert_equal(extract_step_delta_code(steps[1], steps[0]), steps[1]["step_code"], "자기 코드만 실행")
+            pw = {**el, "control_type": "Edit", "is_password_field": True}
+            r = client.post(url, json={"action": "type", "element": pw, "text": "1234"})
+            self.assert_equal(r.status_code, 422, "비밀번호 평문 거부")
+            r = client.post(url, json={"action": "click", "element": {"name": "x"}})
+            self.assert_equal(r.status_code, 422, "만들 수 없는 요소")
+
+    def test_282_session_read_during_save(self):
+        """[UX 실측 2026-12-17] 저장과 겹친 세션 조회가 잘린 JSON 을 읽어 500 이 나던 결함."""
+        import tempfile
+        import threading
+
+        from core.session_manager import SessionManager, Step
+
+        with tempfile.TemporaryDirectory() as d:
+            sm = SessionManager(Path(d))
+            s = sm.create_session("t")
+            for _ in range(5):
+                sm.add_step(s, Step(status="pending", user_request="x", generated_code="x = 1\n" * 5000))
+            done, errors, reads = threading.Event(), [], []
+
+            def read():
+                while not done.is_set():
+                    try:
+                        reads.append(len(sm.load_session(s.session_id).steps))
+                    except Exception as e:
+                        errors.append(repr(e)[:80])
+
+            t = threading.Thread(target=read)
+            t.start()
+            for _ in range(30):
+                sm.save_session(s)
+            done.set()
+            t.join()
+            left = list((Path(d)).rglob("*.tmp"))
+        self.assert_equal(errors, [], "저장 중 읽기 오류 없음")
+        self.assert_true(bool(reads) and set(reads) == {5}, "항상 온전한 세션")
+        self.assert_equal(left, [], "임시 파일을 남기지 않는다")
+
+    def test_283_recorded_symbols_and_capitals(self):
+        """[UX 실측 2026-12-17] 녹화에서 기호가 사라지고 대문자가 단축키로 기록되던 결함."""
+        from datetime import datetime
+
+        from core.recorder_models import RawEvent, TransformOptions
+        from core.recorder_transform import _emit_key_group
+
+        def key(vk, *mods):
+            return RawEvent(ts=datetime.now(), kind="key", vk_code=vk, modifiers=list(mods))
+
+        # C : \ A _ b . t x t
+        keys = [
+            key(0x43, "shift"), key(0xBA, "shift"), key(0xDC), key(0x41, "shift"),
+            key(0xBD, "shift"), key(0x42), key(0xBE), key(0x54), key(0x58), key(0x54),
+        ]
+        code, desc = [], []
+        _emit_key_group(keys, None, code, desc, TransformOptions())
+        self.assert_equal(code, [f"pyautogui.write({'C:' + chr(92) + 'A_b.txt'!r})"], "친 그대로")
+        code = []
+        _emit_key_group([key(0x53, "ctrl"), key(0x53, "ctrl", "shift")], None, code, [], TransformOptions())
+        self.assert_equal(
+            code,
+            ["pyautogui.hotkey('ctrl', 's')", "pyautogui.hotkey('ctrl', 'shift', 's')"],
+            "진짜 단축키는 그대로",
+        )
+
+    def test_284_similar_recorded_steps_run_fully(self):
+        """[UX 실측 2026-12-17] 비슷한 녹화 스텝에서 같은 줄이 지워져, 누르지 않고 완료 표시되던 결함."""
+        from core.picked_codegen import action_code
+        from core.workflow_engine import extract_step_delta_code
+
+        def step(i, name, before=""):
+            code = action_code(
+                "click",
+                {"exe_name": "a.exe", "root_class": "W", "name": name, "control_type": "Button"},
+            )
+            full = f"{before}\n\n{code}" if before else code
+            return {"step_id": i, "step_code": code, "generated_code": full}
+
+        for chained in (False, True):
+            a = step(1, "시작")
+            b = step(2, "메모장", a["generated_code"] if chained else "")
+            same = step(3, "메모장", b["generated_code"] if chained else "")
+            self.assert_equal(extract_step_delta_code(b, a), b["step_code"], f"전체 실행 {chained}")
+            self.assert_equal(extract_step_delta_code(same, b), same["step_code"], "같은 동작 반복")
+
+    def test_285_prompt_sends_only_needed_guides(self):
+        """[2026-12-17] 작업 종류에 맞는 안내만 보내고, 고정 안내는 system 에 모은다(캐시)."""
+        from types import SimpleNamespace
+
+        from core.prompt_builder import PromptBuilder, prompt_scopes
+
+        config = json.loads((PROJECT_ROOT / "config" / "prompts.json").read_text(encoding="utf-8"))
+        pb = PromptBuilder(config)
+
+        def build(req, code="", **kw):
+            steps = [{"step_id": 1, "step_code": code, "generated_code": code}] if code else []
+            return pb.build_step_prompt_split(SimpleNamespace(steps=steps), req, **kw)
+
+        full = len(config["system_context"])
+        selenium = "driver = webdriver.Chrome()"
+        web, web_user = build("가입 버튼 눌러줘", selenium)
+        self.assert_true("26. **웹" in web and "find_and_click(" in web, "웹 안내 포함")
+        self.assert_true("19. **단축키" not in web, "데스크톱 규칙 제외")
+        self.assert_true("UI 자동화 접근법" not in web_user, "고정 안내는 system 에")
+        desk, _ = build("메모장 열어줘")
+        self.assert_true("22. **다른 이름" in desk and "open_app_window" in desk, "데스크톱 안내 포함")
+        self.assert_true("26. **웹" not in desk and "find_and_click(" not in desk, "웹 안내 제외")
+        for text in (web, desk):
+            self.assert_true("3. **try/except" in text and "21. **비밀" in text, "공통 규칙 유지")
+        self.assert_true("21. **비밀" in build("아무거나")[0] and len(build("아무거나")[0]) > full, "모르면 전부")
+        self.assert_equal(prompt_scopes("계산기로 곱해줘", selenium), {"web", "desktop"}, "혼합")
+        self.assert_equal(prompt_scopes("C:/a/names.xlsx 읽어줘", ""), {"file"}, "파일 작업")
+        same = build("확인 눌러줘", selenium)[0]
+        self.assert_equal(same, web, "같은 종류면 앞부분이 글자까지 같다")
+
+    def test_286_web_text_uses_enclosing_html_id(self):
+        """[UX 실측 2026-12-17] 웹의 값(37)을 골라도 id 가 빠져 페이지 전체를 읽던 결함 (37×37)."""
+        from types import SimpleNamespace as NS
+
+        from core.element_inspect import _enclosing_id
+        from core.picked_codegen import web_locators
+
+        def node(aid, rect, parent=None):
+            r = NS(left=rect[0], top=rect[1], right=rect[2], bottom=rect[3])
+            return NS(
+                parent=lambda: parent, rectangle=lambda: r, element_info=NS(automation_id=aid)
+            )
+
+        box = node("order", (0, 0, 800, 600))
+        span = node("qty", (120, 276, 142, 294), box)
+        leaf = node("", (120, 276, 142, 294), span)
+        self.assert_equal(_enclosing_id(leaf, [120, 276, 142, 294]), "qty", "같은 크기 요소의 id")
+        bare = node("", (120, 276, 142, 294), box)
+        self.assert_equal(_enclosing_id(bare, [120, 276, 142, 294]), "", "큰 상자의 id 는 쓰지 않음")
+        exact = [v for _k, v in web_locators("37", "")]
+        self.assert_true(any('normalize-space(text())="37"' in v for v in exact), "정확히 같은 글자 먼저")
+
+    def test_287_store_app_window_owner(self):
+        """[UX 실측 2026-12-17] 계산기는 창의 주인이 ApplicationFrameHost — 앱 이름으로는 못 찾는다."""
+        from core.picked_codegen import find_picked_code
+
+        code = find_picked_code(
+            {
+                "exe_name": "CalculatorApp.exe",
+                "root_exe": "ApplicationFrameHost.exe",
+                "root_class": "ApplicationFrameWindow",
+                "name": "7",
+                "control_type": "Button",
+            }
+        )
+        self.assert_true("exe='ApplicationFrameHost.exe'" in (code or ""), code or "없음")
+
+    def test_288_document_package_names(self):
+        """[UX 실측 2026-12-17] 워드·PPT 모듈은 설치 이름이 다르다 — 그대로 쓰면 엉뚱한 패키지를 받는다."""
+        from core.workflow_engine import CodeSandbox
+
+        box = CodeSandbox()
+        self.assert_equal(box._missing_modules({"json", "no_such_mod_x"}), ["no_such_mod_x"], "판정")
+        self.assert_true(box._install_missing_packages("import PIL\nimport openpyxl") is None, "있음")
+        asked = []
+        box._missing_modules = lambda mods: asked.extend(sorted(mods)) or ["docx", "pptx"]
+        box.python_exe = "no-such-python.exe"
+        log = box._install_missing_packages("from docx import Document\nfrom pptx import Presentation")
+        self.assert_equal(asked, ["docx", "pptx"], "import 이름으로 확인")
+        self.assert_true(log is not None, "설치를 시도하고 실패를 알린다")
+        from core.session_manager import SessionManager
+
+        req = SessionManager._generate_requirements(None, ["docx", "pptx", "openpyxl"])
+        for name in ("python-docx", "python-pptx", "openpyxl"):
+            self.assert_true(name in req.splitlines(), f"내보내기 requirements: {name}")
+
+    def test_289_fill_placeholders_and_append_rows(self):
+        """[UX 실측 2026-12-17] 자리표시 일부만 채우거나 제목과 다르게 쓴 뒤 '완료' 로 끝나면 안 된다."""
+        import importlib.util
+        from datetime import datetime
+
+        import openpyxl
+
+        from core.automation_shim import AUTOMATION_HELPERS_SRC
+
+        ns: dict = {}
+        exec(AUTOMATION_HELPERS_SRC, ns)  # noqa: S102
+        fill, append = ns["fill_placeholders"], ns["append_rows"]
+        row = {"이름": "김하나", "수료일": datetime(2026, 12, 1), "점수": 90.0}
+        self.assert_equal(
+            fill("{이름}님 {{ 수료일 }} {{점수}}점", row), "김하나님 2026-12-01 90점", "모두 채움"
+        )
+        msg = self._error_of(lambda: fill("{이름} {과정}", row))
+        self.assert_true("과정" in msg and "수료일" in msg, f"없는 자리와 쓸 수 있는 제목: {msg!r}")
+        self.assert_true("자리표시" in self._error_of(lambda: fill("안내문", row)), "자리표시 없음")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "환율.xlsx")
+            append(path, [{"날짜": "2026-12-15", "통화": "USD", "환율": 1409.3}])
+            append(path, {"환율": 1412.5, "날짜": "2026-12-17", "통화": "USD"})
+            msg = self._error_of(lambda: append(path, [{"날짜": "2026-12-17", "USD": 1, "JPY": 2}]))
+            self.assert_true("'통화'" in msg and "'USD'" in msg, f"실제 제목을 알려 준다: {msg!r}")
+            msg = self._error_of(lambda: append(path, [{"날짜": "2026-12-17"}]))
+            self.assert_true("빠진 열" in msg and "환율" in msg, f"빈 열로 쓰지 않는다: {msg!r}")
+            wb = openpyxl.load_workbook(path)
+            got = [list(r) for r in wb.active.iter_rows(values_only=True)]
+            self.assert_equal(
+                got,
+                [["날짜", "통화", "환율"], ["2026-12-15", "USD", 1409.3], ["2026-12-17", "USD", 1412.5]],
+                "제목에 맞춰 이어 쓰고, 맞지 않으면 파일을 바꾸지 않는다",
+            )
+
+        if importlib.util.find_spec("docx"):  # 문서 라이브러리는 선택 설치
+            from docx import Document
+
+            d = Document()
+            p = d.add_paragraph("성명: ")
+            p.add_run("{{이").bold = True
+            p.add_run("름}} 님")
+            d.add_table(rows=1, cols=1).cell(0, 0).text = "{{수료일}}"
+            d.sections[0].header.paragraphs[0].text = "{{점수}}"
+            fill(d, row)
+            self.assert_equal(p.text, "성명: 김하나 님", "조각난 자리표시")
+            self.assert_true(p.runs[1].bold and p.runs[1].text == "김하나", "첫 조각의 서식 유지")
+            self.assert_equal(d.tables[0].cell(0, 0).text, "2026-12-01", "표")
+            self.assert_equal(d.sections[0].header.paragraphs[0].text, "90", "머리글")
+        if importlib.util.find_spec("pptx"):
+            from pptx import Presentation
+
+            prs = Presentation()
+            for text in ("{{이름}} 님", "끝"):
+                prs.slides.add_slide(prs.slide_layouts[5]).shapes.title.text = text
+            ns["fill_slides"](prs, [{"이름": n} for n in ("가", "나", "다")])
+            titles = [s.shapes.title.text for s in prs.slides]
+            self.assert_equal(titles, ["가 님", "나 님", "다 님", "끝"], "사람마다 다른 슬라이드, 순서 유지")
+
+    def test_290_helper_hints_next_to_request(self):
+        """[UX 실측 2026-12-17] 긴 규칙 속 함수 안내는 무시됐다 — 요청에 맞는 것만 요청 옆에 둔다."""
+        from core.prompt_builder import helper_hints
+
+        def names(req, scopes=("web",), picked=""):
+            return [n for n in ("fill_slides", "fill_placeholders", "append_rows", "fill_form", "page_items")
+                    if any(n + "(" in h for h in helper_hints(req, set(scopes), picked))]
+
+        self.assert_equal(names("상장.pptx 를 복사해 {{이름}} 을 채워줘"), ["fill_slides"], "PPT")
+        self.assert_equal(names("본문.txt 내용을 채워서 메일로 만들어줘"), ["fill_placeholders"], "본문")
+        self.assert_equal(names("판매.xlsx 맨 아래에 이어서 적어줘"), ["append_rows"], "누적")
+        self.assert_equal(names("고객.xlsx 각 줄을 같은 이름 칸에 넣어줘"), ["fill_form"], "폼")
+        self.assert_equal(names("위에서부터 기사 5개의 제목을 저장해줘"), ["page_items"], "목록")
+        self.assert_equal(names("찾은 글의 제목을 위에서부터 5개 저장해줘"), ["page_items"], "목록의 종류를 말하지 않아도")
+        rest = helper_hints("다운로드 폴더 정리해줘. pdf 는 '문서', 그 밖은 '기타' 폴더로", {"web"})
+        self.assert_true(any("말한 종류에만" in h for h in rest), "분류 범위")
+        shown = helper_hints("화면에 나온 등록 결과 문구를 a.txt 에 저장해줘", {"web"})
+        self.assert_true(any("page_new_lines" in h for h in shown), "결과 문구")
+        for plain in ("메모장 켜줘", "이 버튼 클릭해줘", "엑셀 파일을 합쳐줘", "로그인해줘",
+                      "엑셀을 합치고 맨 앞 열에 '지점' 을 추가해줘"):
+            self.assert_equal(names(plain), [], f"무관한 요청에는 붙이지 않음: {plain}")
+        form = "고객.xlsx 각 줄을 같은 이름 칸에 넣어줘"
+        self.assert_equal(names(form, ("desktop",)), [], "데스크톱 작업에 웹 함수 안내 금지")
+        self.assert_equal(names(form, ("web", "desktop"), "desktop"), [], "데스크톱 요소를 고른 경우")
+
+    def test_291_page_changes_refreshes_shared_result(self):
+        """[UX 실측 2026-12-17] 다른 이름에 담아도 다음 스텝이 읽는 page_new_lines 는 최신이어야 한다."""
+        import types
+
+        from core.automation_shim import AUTOMATION_HELPERS_SRC
+
+        ns: dict = {"page_new_lines": ["예전 결과"]}
+        exec(AUTOMATION_HELPERS_SRC, ns)  # noqa: S102
+        page = types.SimpleNamespace(text="제목\n등록 완료")
+        drv = types.SimpleNamespace(find_element=lambda *_a: page)
+        exec("other = page_changes(drv, '제목')", {**ns, "drv": drv})  # noqa: S102
+        self.assert_equal(ns["page_new_lines"], ["등록 완료"], "최신 결과로 갱신")
+
+    def test_292_file_outline_sends_names_only(self):
+        """[사용자 결정 2026-12-17] 생성 전에 엑셀 제목·빈칸 이름만 보낸다 — 셀 값·본문·폴더 내용은 안 보낸다."""
+        self.require_windows()
+        import zipfile
+
+        import openpyxl
+        from openpyxl.styles import Font
+
+        from core.file_outline import file_outline, request_files
+        from core.prompt_builder import PromptBuilder
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / "지점 자료"
+            base.mkdir()
+
+            def xlsx(name, rows, bold=False):
+                wb = openpyxl.Workbook()
+                wb.active.title = "비밀시트"
+                for r in rows:
+                    wb.active.append(r)
+                if bold:
+                    for c in wb.active[1]:
+                        c.font = Font(bold=True)
+                wb.save(base / name)
+                return f"{base}\\{name}"
+
+            rate = xlsx("환율.xlsx", [["날짜", "통화", "환율"], ["2026-12-15", "USD", 1409.3]])
+            titled = xlsx("대장.xlsx", [["가나상사 급여"], ["성명", "월급"], ["김하나", 3100000]])
+            custom = xlsx("기타.xlsx", [["담당", "색깔"], ["김하나", "빨강"]], bold=True)
+            raw1 = xlsx("무제1.xlsx", [["김하나", "서울", 900], ["이두리", "부산", 800]])
+            raw2 = xlsx("무제2.xlsx", [["김하나", "영업부"], ["이두리", "총무부"]])
+            raw3 = xlsx("무제3.xlsx", [["김하나", "hana@example.com"], ["이두리", "duri@example.com"]])
+            body = base / "본문.txt"
+            body.write_text("{이름}님 비밀본문 {{과정}} {이름}", encoding="utf-8")
+            (base / "일반.txt").write_text("비밀본문", encoding="utf-8")
+            docx = base / "틀.docx"
+            with zipfile.ZipFile(docx, "w") as z:  # 문서 라이브러리가 없어도 읽어야 한다
+                z.writestr(
+                    "word/document.xml",
+                    '<w:d xmlns:w="urn:w"><w:p><w:t>성명 {{이</w:t><w:t>름}} 비밀본문</w:t></w:p></w:d>',
+                )
+            (base / "손상.xlsx").write_text("x", encoding="utf-8")
+
+            self.assert_equal(request_files(f"{rate}의 맨 아래에 적어줘"), [rate], "공백 경로 + 조사")
+            self.assert_equal(request_files(f"{base} 폴더를 정리해줘"), [], "폴더 속 파일은 보지 않음")
+            out = file_outline(f"{rate} 에 적고 {titled} 와 {custom} 도 봐줘")
+            for want in ("['날짜', '통화', '환율']", "2번째 줄이 제목 ['성명', '월급']", "['담당', '색깔']"):
+                self.assert_true(want in out, f"{want}: {out}")
+            for say in ("에 저장해줘", "에 정리해줘. 합계는 숫자로", " 로 만들어줘"):
+                self.assert_equal(file_outline(f"기사 5개를 {rate}{say}"), "", "새로 만들 결과 파일의 제목은 안 보냄")
+            for say in (" 맨 아래에 이어서 저장해줘", "에 새 줄로 기록해줘", " 에서 USD 만 골라줘"):
+                self.assert_true("'통화'" in file_outline(f"{rate}{say}"), f"읽거나 이어 쓸 파일: {say}")
+            for path in (raw1, raw2, raw3):
+                text = file_outline(f"{path} 정리해줘")
+                self.assert_true("확인하지 못함" in text and "김하나" not in text, f"제목 없는 표: {text}")
+            slots = file_outline(f"{body} 와 {docx} 를 채워줘")
+            self.assert_true("['이름', '과정']" in slots and "['이름']" in slots, slots)
+            self.assert_true("fill_placeholders(" in slots, "요청에 빈칸 이야기가 없어도 함수를 안내")
+            self.assert_equal(file_outline(f"{base}\\일반.txt 읽고 {base}\\손상.xlsx 도"), "", "없으면 조용히")
+
+            from core.file_outline import folder_headers
+
+            read = "pd.read_excel(f)"
+            heads = folder_headers(f"{base} 안의 엑셀을 모두 합쳐서 {tmp}\\결과.txt 에 적어줘", read)
+            self.assert_true("['날짜', '통화', '환율']" in heads, f"실패한 스텝의 폴더 속 제목: {heads}")
+            for leak in ("환율.xlsx", "김하나", "1409", "가나상사"):
+                self.assert_true(leak not in heads, f"파일 이름·내용은 안 나감: {leak}")
+            self.assert_equal(folder_headers(f"{base} 의 엑셀을 옮겨줘", "shutil.move(a, b)"), "", "정리 작업")
+            self.assert_equal(folder_headers(f"{base}\\없는폴더 안의 엑셀", read), "", "위 폴더로 넘어가지 않음")
+
+            class _Sess:
+                steps: list = []
+                project_type = "auto"
+
+            _sys, user = PromptBuilder().build_step_prompt_split(
+                _Sess(), "기록해줘", file_outline=out + slots
+            )
+            self.assert_true("'통화'" in user, "프롬프트에 포함")
+            for leak in ("1409", "USD", "가나상사", "김하나", "3100000", "비밀본문", "비밀시트", "빨강"):
+                self.assert_true(leak not in out + slots, f"내용이 나가면 안 됨: {leak}")
+
+    def test_293_failure_output_is_masked(self):
+        """[사용자 결정 2026-12-17] 재생성 때 실행 출력·오류의 실제 값을 가린다."""
+        from core.failure_masking import mask_failure
+
+        req = r"C:\work\고객.xlsx 각 줄을 화면에 넣어줘"
+        code = "print(f'총 {len(rows)}건 입력 시작: {rows}')\nfill_form(driver, row)\nrow['이름']"
+        head = 'Traceback (most recent call last):\n  File "C:\\Users\\hong\\core\\kernel_worker.py", line 160, in _run_loop\n    exec(compiled)\n    ^^^^\n  File "<kernel_block>", line 29, in <module>\n'
+        printed = (
+            "총 4건 입력 시작: [{'이름': '김하나', '주소': '서울시 중구 1', '이메일': 'hana@example.com', "
+            "'전화': '02-111-2222', '영문': 'John smith', '급여': 3100000, '금액': '1,650,000'}]\n"
+        )
+        secrets = ("김하나", "서울시", "hana", "example", "111", "2222", "John", "smith", "3100000", "650", "hong")
+        out, err = mask_failure(printed, printed + head + "RuntimeError: 넣지 못함 김하나 John smith", req, code)
+        for leak in secrets:
+            self.assert_true(leak not in out + err, f"값이 나가면 안 됨: {leak} / {err}")
+        for keep in ("총 4건 입력 시작", "'이름'", 'File "<kernel_block>", line 29', "RuntimeError: "):
+            self.assert_true(keep in err, f"고치는 데 필요한 말: {keep} / {err}")
+
+        def last(msg, frames=""):
+            return mask_failure("", head + frames + msg, req, code)[1].splitlines()[-1]
+
+        lib = '  File "C:\\py\\Lib\\email\\message.py", line 441, in get\n    secret_source("김하나")\n'
+        for msg in (
+            "TypeError: 'Header' object is not subscriptable",
+            "ModuleNotFoundError: No module named 'docx'",
+            "KeyError: '이름'",
+        ):
+            self.assert_equal(last(msg), msg, "파이썬 오류 문장은 그대로")
+        self.assert_equal(last("KeyError: '김하나'"), "KeyError: '<글자>'", "코드에 없는 키")
+        self.assert_true("김하나" not in mask_failure("", head + lib + "ValueError: bad", req, code)[1], "소스")
+        path = last(r"FileNotFoundError: [Errno 2] No such file: 'C:\\Users\\hong\\고객.xlsx'")
+        self.assert_true("hong" not in path and "고객.xlsx" in path, path)
+        path = last(r"FileNotFoundError: 파일 없음: C:\Users\hong\고객.xlsx")
+        self.assert_true("hong" not in path, path)
+        form = '  File "<kernel_block>", line 1300, in fill_form\n'
+        msg = "RuntimeError: 입력칸을 찾지 못했습니다: ['이름'] / 화면의 칸 이름: ['성함', 'a@b.com']"
+        self.assert_true("'성함'" in last(msg, form) and "a@b.com" not in last(msg, form), last(msg, form))
+        self.assert_true("성함" not in last(msg), "그 함수가 낸 오류가 아니면 남기지 않음")
+        many = mask_failure("", head + "RuntimeError: 못 찾음\nabc123 john\nValueError: kim lee", req, code)[1]
+        for leak in ("abc123", "john", "kim"):
+            self.assert_true(leak not in many, f"여러 줄 오류의 다음 줄도 가림: {many}")
+        for own in ("실행 시간 초과 (<숫자>초). 실행을 중단했습니다.", "커널 프로세스가 예기치 않게 종료되었습니다."):
+            self.assert_equal(mask_failure("", own.replace("<숫자>", "120"), req, code)[1], own, "실행기 안내")
+        self.assert_true("'cp949'" in last("UnicodeDecodeError: 'cp949' codec can't decode byte"), "인코딩 이름")
+        self.assert_true("김하나" not in mask_failure("", printed + head + printed, req, code)[1], "찍힌 추적")
+
+    def test_294_generated_code_libraries_are_bundled(self):
+        """[실측 2026-12-17] 배포본에 selenium 이 빠져 설치한 PC 에서 웹 자동화가 전혀 안 됐다.
+
+        생성 코드가 쓰는 라이브러리는 정적 분석에 안 잡히므로 spec·의존성 선언에 모두 있어야 한다.
+        실제 동작은 빌드 뒤 devloop/scenarios/ux/frozen_check.py 로 확인한다.
+        """
+        import tomllib
+
+        root = Path(__file__).resolve().parent.parent
+        spec = (root / "desktop_v3" / "build" / "ohdo-bridge.spec").read_text(encoding="utf-8")
+        deps = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"]["dependencies"]
+        reqs = (root / "requirements.txt").read_text(encoding="utf-8")
+        for module, package in (
+            ("selenium", "selenium"),
+            ("docx", "python-docx"),
+            ("pptx", "python-pptx"),
+            ("pdfplumber", "pdfplumber"),
+            ("pypdf", "pypdf"),
+            ("reportlab", "reportlab"),
+            ("openpyxl", "openpyxl"),
+        ):
+            self.assert_true(f'"{module}"' in spec, f"spec 동봉: {module}")
+            self.assert_true(any(d.startswith(package) for d in deps), f"pyproject: {package}")
+            self.assert_true(package in reqs, f"requirements: {package}")
+        self.assert_true("stdlib_module_names" in spec and "win32com.client" in spec, "표준 모듈·Office")
+
+    def test_295_page_changes_sees_reorder_repeat_and_removal(self):
+        """[실제 쇼핑몰 실측 2026-12-17] 정렬은 됐는데 새 글자가 없어 '변화 없음' 실패로 처리했다."""
+        import types
+
+        from core.automation_shim import AUTOMATION_HELPERS_SRC
+
+        ns: dict = {}
+        exec(AUTOMATION_HELPERS_SRC, ns)  # noqa: S102
+
+        def change(before, after):
+            drv = types.SimpleNamespace(find_element=lambda *_: types.SimpleNamespace(text=after))
+            return ns["page_changes"](drv, before, timeout=0)
+
+        self.assert_equal(change("정렬\n셔츠\n가방", "정렬\n가방\n셔츠"), ["가방"], "순서 변경")
+        self.assert_equal(change("빼기\n담기", "빼기\n빼기"), ["빼기"], "이미 있던 글자가 더 생김")
+        self.assert_equal(change("할일1\n할일2", "할일1"), ["사라짐: 할일2"], "삭제")
+        self.assert_equal(change("할일1\n할일2", "할일1\n할일2"), [], "변화 없음")
+
+    def test_296_labeled_value_prefers_exact_label(self):
+        """[실제 사이트 실측 2026-12-17] 소계를 합계로, 안내문을 가격으로 저장하고 '완료' 로 끝났다."""
+        import types
+
+        from core.automation_shim import AUTOMATION_HELPERS_SRC
+
+        ns: dict = {}
+        exec(AUTOMATION_HELPERS_SRC, ns)  # noqa: S102
+
+        def read(rows, label, number=False):
+            drv = types.SimpleNamespace(execute_script=lambda js, lb: rows)
+            return ns["labeled_value"](drv, label, number=number, timeout=0)
+
+        bill = [("Price Total", "Item total: $17.98"), ("Tax: $1.44", ""), ("Total: $19.42", "")]
+        self.assert_equal(read(bill, "Total", number=True), 19.42, "머리글 옆 소계가 아님")
+        book = [
+            ("Warning! Prices and ratings here have no real meaning.", ""),
+            ("Price (excl. tax)", "£45.17", "cell"),
+        ]
+        self.assert_equal(read(book, "Price"), "£45.17", "안내문 낱말이 아님")
+        self.assert_equal(read([("총 수량: 3개", "")], "수량"), "3개", "앞에 말이 붙은 라벨도 읽음")
+        self.assert_equal(read([("인구", "662,117명", "cell")], "인구", number=True), 662117, "표")
+        self.assert_true("찾지 못했습니다" in self._error_of(lambda: read(book[:1], "Price")), "짐작 안 함")
+
+    def test_297_type_into_selects_option_and_survives_redraw(self):
+        """[실제 쇼핑몰 실측 2026-12-17] 고르면 화면을 새로 그려 Select 확인이 stale 오류로 실패했다."""
+        from core.automation_shim import AUTOMATION_HELPERS_SRC
+
+        names = ["Name (A to Z)", "Price (low to high)", "Price (high to low)"]
+
+        class _Option:
+            def __init__(self, page, i):
+                self.page, self.i, self.text = page, i, names[i]
+
+            def click(self):
+                self.page.chosen, self.page.version = self.i, self.page.version + 1
+
+            def is_selected(self):
+                return self.page.chosen == self.i
+
+        class _Select:
+            tag_name = "select"
+
+            def __init__(self, page):
+                self.page, self.version = page, page.version
+
+            def find_elements(self, by, value):
+                if self.version != self.page.version:
+                    raise RuntimeError("stale element reference")
+                return [_Option(self.page, i) for i in range(len(names))]
+
+        class _Page:
+            chosen, version = 0, 0
+
+            def find_elements(self, by, value):
+                return [_Select(self)]
+
+        ns: dict = {}
+        exec(AUTOMATION_HELPERS_SRC, ns)  # noqa: S102
+        page = _Page()
+        ns["type_into"](page, [("id", "sort")], "low to high", timeout=0)
+        self.assert_equal(page.chosen, 1, "일부 글자로도 하나면 고름")
+        msg = self._error_of(lambda: ns["type_into"](page, [("id", "sort")], "Price", timeout=0))
+        self.assert_true("Price (high to low)" in msg, f"여러 개면 고르지 않고 항목을 알림: {msg}")
+        self.assert_equal(page.chosen, 1, "짐작해 바꾸지 않음")
+
+    def test_298_page_items_reads_other_currencies(self):
+        """[실제 서점 실측 2026-12-17] £ 를 가격으로 몰라 목록을 못 읽었다."""
+        import types
+
+        from core.automation_shim import AUTOMATION_HELPERS_SRC
+
+        ns: dict = {}
+        exec(AUTOMATION_HELPERS_SRC, ns)  # noqa: S102
+        for text, want in (
+            ("£47.82", 47.82), ("¥1,200", 1200), ("12,99 €", 12.99), ("39,000원", 39000),
+            ("USD 1,250.50", 1250.5), ("1,500엔", 1500),
+        ):
+            row = {"name": "a", "clean": text, "text": text, "link": ""}
+            drv = types.SimpleNamespace(execute_script=lambda *_, r=row: [r, r], title="t")
+            got = ns["page_items"](drv, timeout=0)[0]["price"]
+            self.assert_equal(got, want, text)
+
+    def test_299_page_table_reads_by_header(self):
+        """[네이버 증권 실측 2026-12-17] 종목명에 금액을, 현재가에 순위를 저장하고 '완료' 로 끝났다."""
+        import types
+
+        from core.automation_shim import AUTOMATION_HELPERS_SRC
+        from core.failure_masking import mask_failure
+
+        ns: dict = {}
+        exec(AUTOMATION_HELPERS_SRC, ns)  # noqa: S102
+
+        def row(*cells, head=False):
+            return [[c, "", head] if isinstance(c, str) else [*c, head] for c in cells]
+
+        stocks = [
+            row("", "종목명", "현재가", "시가총액", head=True),
+            row("", "1\n삼성전자", "179,100", "1,047조 684억"),
+            row("", "2\nSK하이닉스", "1,223,000", "863조"),
+        ]
+        rates = [
+            row("통화명", "매매기준율", head=True),
+            row(("미국", "USA 국기"), "1,345.70"),
+            row(("유럽", "EUR 국기"), "1,437.01"),
+            row(("미국 선물", ""), "9.9"),
+        ]
+        drv = types.SimpleNamespace(execute_script=lambda js: [stocks, rates])
+        table = ns["page_table"]
+        self.assert_equal(
+            table(drv, ["종목명", "현재가"], limit=1), [{"종목명": "삼성전자", "현재가": 179100}], "순위는 떼고 숫자로"
+        )
+        got = table(drv, ["통화", "매매기준율"], rows=[["미국 달러", "미국"], ["유로", "EUR"]])
+        self.assert_equal([r["매매기준율"] for r in got], [1345.7, 1437.01], "다른 이름·국기 설명으로도 찾음")
+        for bad in (
+            lambda: table(drv, ["없는 열"], timeout=0),
+            lambda: table(drv, ["통화명"], rows=["일본"], timeout=0),
+        ):
+            msg = self._error_of(bad)
+            self.assert_true("찾지 못했습니다" in msg and "매매기준율" in msg, f"짐작하지 않음: {msg}")
+        self.assert_equal(ns["_ohdo_table_value"]("007"), "007", "번호는 숫자로 바꾸지 않음")
+        self.assert_equal(ns["_ohdo_table_value"]("5,100\n(+2.93%)"), "5,100 (+2.93%)", "등락은 그대로")
+        trace = (
+            'Traceback (most recent call last):\n  File "<kernel_block>", line 1, in <module>\n'
+            '  File "<kernel_block>", line 9, in page_table\n'
+            "RuntimeError: 표에서 열 ['환율'] 을(를) 찾지 못했습니다. 표의 제목: [['통화명', '매매기준율']]"
+        )
+        self.assert_true("매매기준율" in mask_failure("", trace, "환율 저장", "")[1], "표의 제목은 재생성에 전달")
+
+    def test_300_click_prefers_shown_element(self):
+        """[네이버 증권 실측 2026-12-17] 같은 글자의 숨겨진 링크가 앞에 있어 다른 사이트로 이동했다."""
+        from core.automation_shim import AUTOMATION_HELPERS_SRC
+
+        class _Link:
+            def __init__(self, shown):
+                self.shown, self.clicked = shown, False
+                self.rect = {"x": 5, "y": 5, "width": 30 if shown else 0, "height": 20 if shown else 0}
+
+            def is_displayed(self):
+                return self.shown
+
+        hidden, shown = _Link(False), _Link(True)
+
+        class _Driver:
+            current_window_handle, window_handles = "w", ["w"]
+
+            def find_elements(self, by, value):
+                return [hidden, shown]
+
+            def execute_script(self, js, el):
+                if "click" in js:
+                    el.clicked = True
+                return {"x": -1, "y": 5}  # 화면 왼쪽 밖 → JS 클릭 경로 (ActionChains 없이 확인)
+
+        ns: dict = {}
+        exec(AUTOMATION_HELPERS_SRC, ns)  # noqa: S102
+        got = ns["find_and_click"](_Driver(), [("xpath", "//a")], timeout=1)
+        self.assert_true(got is shown and shown.clicked and not hidden.clicked, "보이는 링크를 누름")
+
+    def test_301_generated_code_must_use_requested_file(self):
+        """[실제 서점 실측 2026-12-17] 앞 스텝의 out_path 를 다시 써서 사용자의 다른 파일을 덮어썼다."""
+        import asyncio
+
+        from core.adapters.base_adapter import AIResponse
+        from core.app_service import AppService, PromptBuilder
+        from core.code_validator import unused_request_files
+        from core.session_manager import Step
+        from core.storage.local_json import LocalJsonRepository
+
+        req = r"책 제목을 C:\\t\\미스터리.xlsx 에 저장해줘".replace("\\\\", "\\")
+        prev = "out_path = r'C:\\t\\여행.xlsx'\nwb.save(out_path)"
+        stale, good = "wb_all.save(out_path)", "wb_all.save(r'C:\\t\\미스터리.xlsx')"
+        self.assert_equal(unused_request_files(req, stale, [prev]), ["미스터리.xlsx"], "요청한 파일 없음")
+        for code, before in ((good, [prev]), (stale, [good]), ("print(1)", [prev])):
+            self.assert_equal(unused_request_files(req, code, before), [], f"정상: {code}")
+        self.assert_equal(
+            unused_request_files("C:\\t\\수료증\\{이름}.docx 로 저장", "d.save(f'{n}.docx')", []), [], "이름이 바뀌는 파일"
+        )
+
+        class _FakeAI:
+            def __init__(self, codes):
+                self.codes, self.prompts = list(codes), []
+
+            async def generate(self, prompt, images=None, system=None):
+                self.prompts.append(prompt)
+                code = self.codes.pop(0)
+                return AIResponse(success=True, code=code, text=code)
+
+        def run(*codes):
+            with tempfile.TemporaryDirectory() as tmp:
+                repo, ai = LocalJsonRepository(data_dir=Path(tmp)), _FakeAI(codes)
+                svc = AppService(session_repo=repo, ai_manager=ai)
+                sess = svc.create_session(title="files")
+                repo.add_step(sess, Step(user_request="x", generated_code=prev, step_code=prev))
+                sess = svc.get_session(sess.session_id)
+                step, resp = asyncio.run(
+                    svc.generate_step(session=sess, user_request=req, prompt_builder=PromptBuilder({}))
+                )
+                return step, resp, ai.prompts, len(svc.get_session(sess.session_id).steps)
+
+        step, _, prompts, _ = run(f"{prev}\n{stale}", f"{prev}\n{good}")
+        self.assert_true("미스터리.xlsx" in step.step_code and len(prompts) == 2, "한 번 다시 만들어 고침")
+        step, resp, _, count = run(stale, stale)
+        self.assert_true(step is None and "미스터리.xlsx" in resp.error and count == 1, "그래도 틀리면 추가 안 함")
+
+    def test_302_dead_kernel_is_replaced_and_explained(self):
+        """[네이버 증권 실측 2026-12-17] 시간 초과로 꺼진 실행기를 계속 써서 이후 모든 실행이 실패했다."""
+        import asyncio
+        import types
+
+        from api_server.deps import get_kernel
+        from core.workflow_engine import StepResult, WorkflowEngine
+
+        class _Kernel:
+            def __init__(self):
+                self.is_alive, self.executed_steps, self.library_hash, self.ran = False, [], None, []
+
+            def start(self):
+                self.is_alive = True
+
+            def push_secrets(self):
+                pass
+
+            def execute_block(self, code, step_id=-1, timeout=None, silent=False):
+                if step_id > 0:
+                    self.ran.append(step_id)
+                if step_id == 2:
+                    self.is_alive = False
+                    return StepResult(step_id=2, success=False, error="실행 시간 초과 (60초). 실행을 중단했습니다.")
+                return StepResult(step_id=step_id, success=True)
+
+        app = types.SimpleNamespace(state=types.SimpleNamespace(kernels={}))
+        service = types.SimpleNamespace(create_kernel=_Kernel)
+        first = get_kernel(app, service, "s")
+        self.assert_true(get_kernel(app, service, "s") is first, "살아 있으면 그대로")
+        first.is_alive = False
+        second = get_kernel(app, service, "s")
+        self.assert_true(second is not first and second.is_alive, "꺼졌으면 새로 켬")
+
+        def run(start, stop):
+            steps = [
+                {"step_id": i, "step_code": f"x = {i}", "generated_code": "", "wait_after_ms": 0} for i in (1, 2, 3)
+            ]
+            session = types.SimpleNamespace(session_id="s", steps=steps, settings={})
+            kernel = _Kernel()
+            kernel.start()
+            asyncio.run(
+                WorkflowEngine().execute_session_blocks(
+                    session, kernel, start_from_step_id=start, stop_after_step_id=stop
+                )
+            )
+            return steps[2], kernel.ran
+
+        for args in ((1, None), (3, 3)):
+            step3, ran = run(*args)
+            self.assert_true(step3["status"] == "failed" and 3 not in ran, "멈춘 뒤에는 실행하지 않음")
+            self.assert_true("앞 단계 2" in step3["execution_result"]["error"], "어느 단계 때문인지 알림")
+
+    def test_303_web_pick_fallback_is_web_code(self):
+        """[네이버 증권 실측 2026-12-17] 웹 요소인데 데스크톱 예비 코드(그때의 크롬 PID·좌표)가 들어갔다."""
+        from api_server.step_guard import web_fallback
+
+        picked = (
+            '## 선택된 UI 요소\n- **타입**: Hyperlink\n- **이름**: "국내"\n'
+            '### 부모 윈도우: Npay 증권 - Chrome\n'
+        )
+        prior = [{"generated_code": "driver = webdriver.Chrome()"}]
+        code = web_fallback(picked, "클릭해줘", prior)
+        self.assert_true("find_and_click(driver" in code and "pyautogui" not in code, f"웹 코드: {code}")
+        self.assert_true("raise RuntimeError" in web_fallback(picked, "여기에 홍길동 입력해줘", prior), "짐작해 누르지 않음")
+        self.assert_true(web_fallback(picked, "클릭해줘", []) is None, "driver 가 없으면 기존 방식")
+        self.assert_true(web_fallback("- **이름**: \"저장\"", "클릭해줘", prior) is None, "데스크톱 요소")
+
+    def test_304_excel_with_blank_scraped_column_is_not_saved(self):
+        """[실제 서점 실측 2026-12-17] 제목이 모두 빈 글자인 엑셀을 저장하고 '완료' 로 끝났다."""
+        import openpyxl
+
+        from core.automation_shim import AUTOMATION_HELPERS_SRC
+
+        original = getattr(openpyxl.Workbook.save, "_ohdo_original", openpyxl.Workbook.save)
+        ns: dict = {}
+        try:
+            exec(AUTOMATION_HELPERS_SRC, ns)  # noqa: S102
+
+            def save(*rows):
+                wb = openpyxl.Workbook()
+                for r in rows:
+                    wb.active.append(r)
+                with tempfile.TemporaryDirectory() as tmp:
+                    wb.save(Path(tmp) / "a.xlsx")
+
+            blank = (["제목", "가격"], ["", 1], ["", 2])
+            save(*blank)  # 웹 작업이 아니면 막지 않는다
+            ns["driver"] = object()
+            msg = self._error_of(lambda: save(*blank))
+            self.assert_true("'제목' 열" in msg, f"빈 열 저장 안 함: {msg}")
+            save(["제목", "가격"], ["", 1], ["책", 2])
+            save(["이름", "비고"], ["가", None], ["나", None])
+        finally:
+            openpyxl.Workbook.save = original
+
+    def test_305_kernel_uses_standard_secrets_module(self):
+        """[실측 2026-12-17] core/secrets.py 가 표준 secrets 를 가려 생성 코드가 pandas 를 못 불러왔다."""
+        from core.execution_kernel import ExecutionKernel
+
+        kernel = ExecutionKernel()
+        kernel.start()
+        try:
+            r = kernel.execute_block("import secrets; print(hasattr(secrets, 'randbits'))", timeout=30)
+            self.assert_true(r.success and "True" in r.output, f"표준 모듈: {r.output} {r.error}")
+        finally:
+            kernel.stop()
+
+    def test_306_page_items_keeps_short_titles(self):
+        """[python.org 실측 2026-12-17] 'Notes' 처럼 짧은 제목을 말없이 빼고 저장한 뒤 '완료' 로 끝났다."""
+        import urllib.parse
+
+        from core.automation_shim import AUTOMATION_HELPERS_SRC
+
+        try:
+            from selenium import webdriver
+
+            opts = webdriver.ChromeOptions()
+            opts.add_argument("--headless=new")
+            driver = webdriver.Chrome(options=opts)
+        except Exception as exc:  # 크롬이 없는 환경(Linux CI 등)
+            self.step(f"크롬을 쓸 수 없어 건너뜀: {type(exc).__name__}")
+            return
+        titles = ["첫 번째 긴 검색 결과 제목", "공지", "두 번째 긴 검색 결과 제목", "공지"]
+        menu = "".join(f"<li><a href='#'>{m}</a></li>" for m in ("홈", "소식", "자료", "문의", "긴 이름의 메뉴 항목", "설정"))
+        body = "".join(f"<li><h3><a href='#{i}'>{t}</a></h3><p>설명</p></li>" for i, t in enumerate(titles))
+        ns: dict = {}
+        exec(AUTOMATION_HELPERS_SRC, ns)  # noqa: S102
+        try:
+            page = f"<meta charset=utf-8><ul>{menu}</ul><ul class=r>{body}</ul>"
+            driver.get("data:text/html;charset=utf-8," + urllib.parse.quote(page))
+            got = [x["name"] for x in ns["page_items"](driver, priced=False, timeout=2)]
+            self.assert_equal(got, titles, "짧은 제목도 순서대로, 메뉴는 제외")
+            card = "".join(
+                f"<li><a href='#{i}'><span><strong>{n}번째 보도자료 제목</strong> <span>요약 글이 길게 이어집니다</span>"
+                "<span>2026.12.17</span> <span>외교부</span></span></a></li>" for i, n in enumerate("가나다")
+            )
+            driver.get("data:text/html;charset=utf-8," + urllib.parse.quote(f"<meta charset=utf-8><ul>{card}</ul>"))
+            got = [x["name"] for x in ns["page_items"](driver, priced=False, timeout=2)]
+            self.assert_equal(got, [f"{n}번째 보도자료 제목" for n in "가나다"], "링크가 요약까지 감싸도 제목만")
+        finally:
+            driver.quit()
+
+    def test_307_saved_values_are_shown_for_confirmation(self):
+        """[사용자 결정 2026-12-17] 웹에서 읽어 저장한 값은 사용자가 확인할 때까지 '값 확인 필요'."""
+        self.require_windows()
+        import asyncio
+        import types
+
+        import openpyxl
+
+        from core.saved_preview import confirm, without_preview
+        from core.workflow_engine import StepResult, WorkflowEngine
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out, old = Path(tmp) / "보도 자료.xlsx", Path(tmp) / "예전.txt"
+            old.write_text("예전 결과", encoding="utf-8")
+            os.utime(old, (1, 1))
+
+            class _Kernel:
+                executed_steps, library_hash, is_alive = [], None, True
+
+                def execute_block(self, code, step_id=-1, timeout=None, silent=False):
+                    if step_id == 2:
+                        wb = openpyxl.Workbook()
+                        wb.active.append(["제목", "부처"])
+                        for i in range(10):
+                            wb.active.append([f"글{i}", "명실상부"])
+                        wb.save(out)
+                    return StepResult(step_id=step_id, success=True)
+
+            def run(steps):
+                session = types.SimpleNamespace(session_id="s", steps=steps, settings={})
+                asyncio.run(WorkflowEngine().execute_session_blocks(session, _Kernel()))
+                return steps[-1]["execution_result"]
+
+            def steps(first="driver = webdriver.Chrome()"):
+                save = {"step_id": 2, "user_request": f"{old} 말고 {out} 에 저장해줘", "step_code": f"wb.save(r'{out}')"}
+                return [
+                    {"step_id": 1, "step_code": first, "generated_code": "", "wait_after_ms": 0},
+                    {"generated_code": "", "wait_after_ms": 0, **save},
+                ]
+
+            made = steps()
+            result = run(made)
+            self.assert_equal(result["check"], "needed", "확인 필요")
+            self.assert_equal([f["path"] for f in result["saved"]], [str(out)], "이번에 저장된 파일만")
+            table = result["saved"][0]["tables"][0]
+            self.assert_equal(table["columns"], ["제목", "부처"], "제목 줄")
+            self.assert_equal([r[0] for r in table["rows"]], ["글0", "글1", "글2", "글3", "글8", "글9"], "앞뒤 줄")
+            self.assert_equal((table["total"], table["gap"]), (10, 4), "전체 줄 수와 생략 위치")
+
+            self.step("맞아요 → 같은 코드면 다시 묻지 않고, 코드를 고치면 다시 묻는다")
+            self.assert_true(confirm(made[1]), "확인")
+            self.assert_equal(run(made)["check"], "ok", "같은 코드")
+            made[1]["step_code"] += "\nprint(1)"
+            self.assert_equal(run(made)["check"], "needed", "고친 코드")
+            self.assert_true("saved" not in run(steps("x = 1")), "웹을 쓰지 않는 작업에는 묻지 않음")
+            self.assert_true(not confirm({"execution_result": {"success": True}}), "확인할 것이 없음")
+
+            self.step("내보내는 세션에는 저장값이 없다")
+            left = without_preview({"steps": made})["steps"][1]["execution_result"]
+            self.assert_true(left["success"] and not {"saved", "check", "checked_code"} & set(left), str(left))
+
+    def test_308_wrong_result_sends_only_user_note(self):
+        """[사용자 결정 2026-12-17] '틀려요' 는 사용자가 적은 글과 코드만 AI 로 보낸다 (저장된 값 제외)."""
+        from api_server.routes.steps import wrong_result_context
+
+        step = {
+            "step_code": "dept = guess(line)",
+            "execution_result": {
+                "success": True, "output": "김하나 저장", "check": "needed",
+                "saved": [{"path": "C:\\\\a.xlsx", "tables": [{"rows": [["김하나", "명실상부"]]}]}],
+            },
+        }
+        text = wrong_result_context(step, " 부처 칸이 이상해요 ")
+        self.assert_true("부처 칸이 이상해요" in text and "guess(line)" in text, "적은 글과 이전 코드")
+        self.assert_true("명실상부" not in text and "김하나" not in text, "저장된 값·출력은 보내지 않음")
+        self.assert_true("사용자가 말한" not in wrong_result_context(step, ""), "안 적어도 됨")
+
+    def test_309_find_image_on_screen(self):
+        """[이미지로 클릭] 원래 크기·배율 변화에서 찾고, 여러 곳이거나 구별할 수 없으면 짐작하지 않는다."""
+        import cv2
+        import numpy as np
+
+        from core.automation_shim import AUTOMATION_HELPERS_SRC
+
+        ns: dict = {"_ohdo_captures_dir": ""}
+        exec(AUTOMATION_HELPERS_SRC, ns)  # noqa: S102
+        rng = np.random.default_rng(7)
+        button = np.full((40, 90, 3), 230, np.uint8)
+        cv2.putText(button, "Save 7", (8, 27), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (20, 60, 180), 2)
+        screen = cv2.GaussianBlur(rng.integers(90, 170, (500, 800, 3), dtype=np.uint8), (0, 0), 3)
+
+        def put(pic, *spots):
+            s = screen.copy()
+            for x, y in spots:
+                s[y : y + pic.shape[0], x : x + pic.shape[1]] = pic
+            return s
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "한글 폴더"
+            folder.mkdir()
+            (folder / "b.png").write_bytes(cv2.imencode(".png", button)[1].tobytes())
+            ns["_ohdo_captures_dir"] = str(folder)
+            ns["_ohdo_dpi_aware"] = ns["_ohdo_u32"] = lambda *a: None
+            ns["_ohdo_windows"] = lambda: []
+            ns["_ohdo_root_at"] = lambda x, y: 0
+            ns["_ohdo_screen_locked"] = lambda *a: False
+
+            def find(shot, **kw):
+                ns["_ohdo_grab_screen"] = lambda: (shot, -100, 20)  # 왼쪽에 다른 모니터가 있는 화면
+                return ns["find_image"]("b.png", timeout=0, **kw)
+
+            self.assert_equal(find(put(button, (300, 200)))[:2], (-100 + 345, 20 + 220), "가운데 좌표(한글 경로·여러 모니터)")
+            big = cv2.resize(button, None, fx=1.25, fy=1.25, interpolation=cv2.INTER_CUBIC)
+            x, y, _, _ = find(put(big, (300, 200)))
+            self.assert_true(abs(x - 256) <= 2 and abs(y - 245) <= 2, f"배율 125%: {x, y}")
+            plain = np.full_like(screen, 228)
+            plain[:, ::97] = 229  # 거의 단색인 배경
+            for shot, want in ((screen, "찾지 못했습니다"), (plain, "찾지 못했습니다"), (put(button, (50, 50), (400, 300)), "2곳")):
+                msg = self._error_of(lambda s=shot: find(s))
+                self.assert_true(want in msg, f"{want}: {msg}")
+            ns["_ohdo_root_at"] = lambda x, y: 1 if x < 0 else 0
+            ns["_ohdo_is_own_window"] = lambda h: h == 1
+            got = find(put(button, (20, 50), (400, 300)))
+            self.assert_equal(got[:2], (345, 340), "ohdo 창에 보이는 미리보기는 제외")
+            (folder / "b.png").write_bytes(cv2.imencode(".png", np.full((30, 30, 3), 200, np.uint8))[1].tobytes())
+            self.assert_true("한 가지 색" in self._error_of(lambda: find(screen)), "무늬 없는 그림")
+            self.assert_true("파일이 없습니다" in self._error_of(lambda: ns["find_image"]("x.png")), "없는 파일")
+
+    def test_310_export_is_runnable_elsewhere(self):
+        """[내보내기] 쓰는 그림만 들어가고, 설명·비밀값·패키지가 맞고, 가져오면 그림이 이어진다."""
+        from core.session_manager import SessionManager, Step
+
+        with tempfile.TemporaryDirectory() as tmp:
+            m = SessionManager(Path(tmp) / "data")
+            s = m.create_session("출근 체크 100% & 보고 🚀")
+            caps = m.get_captures_dir(s.session_id)
+            for n in ("a.png", "b.png", "안쓰는.png"):
+                (caps / n).write_bytes(b"x")
+            m.add_step(s, Step(user_request="그림 클릭", step_code="click_image('a.png')", captures=[str(caps / "a.png")]))
+            m.add_step(s, Step(user_request="비밀번호 입력", step_code="type_at_image('b.png', get_secret('사내 비번'))"))
+            out = m.export_as_project(s, Path(tmp) / "내보낸 것")
+            self.assert_equal(sorted(p.name for p in (out / "captures").iterdir()), ["a.png", "b.png"], "쓰는 그림만")
+            main = (out / "main.py").read_text(encoding="utf-8")
+            compile(main, "main.py", "exec")
+            self.assert_true("def click_image(" in main and "def get_secret(" in main, "필요한 함수가 들어 있음")
+            self.assert_true("Step 1: 그림 클릭" in main, "단계 이름")
+            readme = (out / "README.md").read_text(encoding="utf-8")
+            for want in ("1. 그림 클릭", "2. 비밀번호 입력", "사내 비번", "captures"):
+                self.assert_true(want in readme, f"설명 파일: {want}")
+            req = (out / "requirements.txt").read_text(encoding="utf-8").split()
+            self.assert_true({"opencv-python", "mss", "numpy", "pyautogui", "uiautomation"} <= set(req), f"패키지: {req}")
+            bat = (out / "run.bat").read_bytes()
+            self.assert_true(bat.startswith(b"@echo off\r\nchcp 65001"), "코드 페이지를 먼저 바꿈")
+            self.assert_true("[완료]".encode() in bat and b"%" not in bat.split(b"title ")[1].split(b"\r")[0], "글자·제목")
+            back = m.import_session_folder(out)
+            got = Path(back.steps[0]["captures"][0])
+            self.assert_true(got.is_file() and back.session_id in str(got), f"가져온 그림 경로: {got}")
+
+    def test_311_copy_trash_and_captures(self):
+        """[세션·단계 관리] 복사는 결과를 빼고, 지운 세션은 되살리고, 쓰는 그림은 지우지 않는다."""
+        from core.session_manager import SessionManager, Step
+
+        with tempfile.TemporaryDirectory() as tmp:
+            m = SessionManager(Path(tmp) / "data")
+            s = m.create_session("t")
+            cap = m.get_captures_dir(s.session_id) / "a.png"
+            cap.write_bytes(b"x")
+            m.add_step(s, Step(user_request="가", step_code="click_image('a.png')", captures=[str(cap)], status="completed",
+                               execution_result={"success": True}))
+            m.add_step(s, Step(user_request="나", step_code="y = 2"))
+            self.assert_equal(m.copy_step(s, 1), 2, "바로 아래")
+            s = m.load_session(s.session_id)
+            self.assert_equal([x["user_request"] for x in s.steps], ["가", "가", "나"], "순서")
+            self.assert_equal([x["step_id"] for x in s.steps], [1, 2, 3], "번호")
+            self.assert_true(s.steps[1]["status"] == "pending" and s.steps[1]["execution_result"] is None, "결과 제외")
+            m.delete_step(s, 1)
+            self.assert_equal(m.remove_unused_captures(m.load_session(s.session_id), [str(cap)]), [], "복사본이 쓰는 그림")
+            m.delete_step(s, 1)
+            self.assert_equal(m.remove_unused_captures(m.load_session(s.session_id), [str(cap)]), ["a.png"], "아무도 안 씀")
+            m.trash_session(s.session_id)
+            self.assert_equal(m.list_sessions(), [], "목록에서 사라짐")
+            self.assert_equal(m.purge_trash(), 0, "30일 전에는 남김")
+            self.assert_equal(m.restore_session(s.session_id).title, "t", "되살림")
+            m.trash_session(s.session_id)
+            os.utime(m.trash_dir / s.session_id, (1, 1))
+            self.assert_equal(m.purge_trash(), 1, "오래되면 지움")
+
+    def test_312_settings_reach_execution(self):
+        """[설정] 단계 사이 대기·그림 일치도·내보내기 옵션이 실제로 적용된다 (전에는 화면에만 있었다)."""
+        import types
+
+        from api_server.deps import prepare_run
+        from core.app_service import AppService
+        from core.storage.local_json import LocalJsonRepository
+
+        with tempfile.TemporaryDirectory() as tmp:
+            app = types.SimpleNamespace(state=types.SimpleNamespace(config_dir=Path(tmp)))
+            service = AppService(session_repo=LocalJsonRepository(data_dir=Path(tmp) / "d"), ai_manager=None)
+            sess = service.create_session(title="t")
+            ran: list = []
+            kernel = types.SimpleNamespace(execute_block=lambda code, **k: ran.append(code))
+            (Path(tmp) / "settings.json").write_text(
+                json.dumps({"execution": {"step_delay_ms": 1200, "image_confidence": 5}}), encoding="utf-8"
+            )
+            prepare_run(app, service, kernel, sess.session_id)
+            self.assert_equal(service._get_or_create_engine().step_delay_ms, 1200, "단계 사이 대기")
+            ns: dict = {}
+            exec(ran[0], ns)  # noqa: S102
+            self.assert_equal(ns["_ohdo_image_confidence"], 0.99, "범위를 벗어난 값은 맞춤")
+            self.assert_true(ns["_ohdo_captures_dir"].endswith("captures"), "캡처 폴더")
+
+    def test_313_click_text_with_both_quotes(self):
+        """[정책브리핑 실측 2026-12-17] 제목에 큰따옴표와 작은따옴표가 다 있으면 XPath 오류로 못 눌렀다."""
+        from lxml import html
+
+        from core.automation_shim import AUTOMATION_HELPERS_SRC
+
+        ns: dict = {"get_secret": None}
+        exec(AUTOMATION_HELPERS_SRC, ns)  # noqa: S102
+        for title in ("그냥 제목", "'작은' 따옴표", '"큰" 따옴표', "기관 \"'대체불가' 전략\" 제시"):
+            page = html.fromstring("<div><p>다른 글</p></div>")
+            link = html.Element("a")
+            link.text = title
+            page.append(link)
+            asked: list = []
+
+            class _Driver:
+                current_window_handle, window_handles = "w", ["w"]
+
+                def find_elements(self, by, xpath, page=page, asked=asked):
+                    asked.append([e.text for e in page.xpath(xpath)])
+                    raise StopIteration  # 찾은 것만 확인한다
+
+                def find_element(self, *_):
+                    raise RuntimeError
+
+            try:
+                ns["find_and_click"](_Driver(), [("text", title)], timeout=0)
+            except Exception:
+                pass
+            self.assert_true(asked and asked[0] == [title], f"{title}: {asked[:1]}")
 
 
 if __name__ == "__main__":

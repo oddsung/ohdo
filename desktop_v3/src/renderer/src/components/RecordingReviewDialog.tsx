@@ -53,9 +53,9 @@ export function RecordingReviewDialog() {
 
   return (
     <div className="fixed inset-0 z-[55] flex items-center justify-center bg-black/60 animate-in fade-in duration-150">
-      <div className="flex max-h-[88vh] w-[min(720px,94vw)] flex-col overflow-hidden rounded-xl border border-zinc-700 bg-zinc-950 shadow-2xl">
-        <div className="flex items-center justify-between border-b border-zinc-800 px-4 py-3">
-          <h2 className="text-sm font-semibold text-zinc-100">
+      <div className="flex max-h-[88vh] w-[min(720px,94vw)] flex-col overflow-hidden rounded-xl border border-black/10 bg-discord-bg shadow-2xl">
+        <div className="flex items-center justify-between border-b border-black/10 px-4 py-3">
+          <h2 className="text-sm font-semibold text-discord-text">
             {t("review.title", { count: steps.length })}
           </h2>
           <Button size="icon" variant="ghost" className="h-7 w-7" title={t("common.close")} onClick={discardReview}>
@@ -64,20 +64,20 @@ export function RecordingReviewDialog() {
         </div>
 
         <div className="flex-1 overflow-y-auto px-4 py-3">
-          <p className="mb-3 text-xs text-zinc-500">{t("review.hint")}</p>
+          <p className="mb-3 text-xs text-discord-muted">{t("review.hint")}</p>
           {steps.length === 0 ? (
-            <p className="py-8 text-center text-sm text-zinc-500">{t("review.allRemoved")}</p>
+            <p className="py-8 text-center text-sm text-discord-muted">{t("review.allRemoved")}</p>
           ) : (
             <ul className="space-y-3">
               {steps.map((s, i) => (
-                <li key={i} className="rounded-lg border border-zinc-800 bg-zinc-900/40 p-3">
+                <li key={i} className="rounded-lg border border-black/10 bg-discord-card/50 p-3">
                   <div className="mb-1.5 flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-zinc-400">STEP {i + 1}</span>
+                    <span className="text-xs font-semibold text-discord-muted">STEP {i + 1}</span>
                     <div className="flex items-center gap-1">
                       <Button
                         size="icon"
                         variant="ghost"
-                        className="h-6 w-6 text-zinc-500 hover:text-zinc-100"
+                        className="h-6 w-6 text-discord-muted hover:text-discord-text"
                         title={t("chat.moveUp")}
                         disabled={i === 0}
                         onClick={() => move(i, -1)}
@@ -87,7 +87,7 @@ export function RecordingReviewDialog() {
                       <Button
                         size="icon"
                         variant="ghost"
-                        className="h-6 w-6 text-zinc-500 hover:text-zinc-100"
+                        className="h-6 w-6 text-discord-muted hover:text-discord-text"
                         title={t("chat.moveDown")}
                         disabled={i === steps.length - 1}
                         onClick={() => move(i, 1)}
@@ -97,7 +97,7 @@ export function RecordingReviewDialog() {
                       <Button
                         size="icon"
                         variant="ghost"
-                        className="h-6 w-6 text-zinc-500 hover:text-red-400"
+                        className="h-6 w-6 text-discord-muted hover:text-red-400"
                         title={t("chat.deleteStep")}
                         onClick={() => remove(i)}
                       >
@@ -109,14 +109,14 @@ export function RecordingReviewDialog() {
                     value={s.user_request ?? ""}
                     onChange={(e) => patch(i, "user_request", e.target.value)}
                     placeholder={t("review.descPlaceholder")}
-                    className="mb-1.5 w-full rounded bg-zinc-800 px-2 py-1 text-xs text-zinc-200 placeholder:text-zinc-600 focus:outline-none"
+                    className="mb-1.5 w-full rounded bg-discord-card px-2 py-1 text-xs text-discord-text placeholder:text-discord-muted focus:outline-none"
                   />
                   <textarea
                     value={s.generated_code ?? ""}
                     onChange={(e) => patch(i, "generated_code", e.target.value)}
                     spellCheck={false}
                     rows={Math.min(12, Math.max(3, (s.generated_code ?? "").split("\n").length))}
-                    className="w-full resize-y rounded bg-black/40 px-2 py-1.5 font-mono text-[11px] leading-relaxed text-zinc-200 focus:outline-none"
+                    className="w-full resize-y rounded bg-black/40 px-2 py-1.5 font-mono text-[11px] leading-relaxed text-discord-text focus:outline-none"
                   />
                 </li>
               ))}
@@ -124,8 +124,8 @@ export function RecordingReviewDialog() {
           )}
         </div>
 
-        <div className="flex items-center justify-between border-t border-zinc-800 px-4 py-3">
-          <Button variant="ghost" size="sm" className="text-zinc-400" onClick={discardReview} disabled={busy}>
+        <div className="flex items-center justify-between border-t border-black/10 px-4 py-3">
+          <Button variant="ghost" size="sm" className="text-discord-muted" onClick={discardReview} disabled={busy}>
             {t("review.discard")}
           </Button>
           <Button size="sm" onClick={confirm} disabled={busy || steps.length === 0}>

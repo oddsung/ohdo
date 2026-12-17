@@ -38,8 +38,7 @@ CI runs lint + ubuntu/windows test suites on every push and PR (see [`.github/wo
 - **Python 3.12+**. Type hints encouraged but not yet enforced repo-wide (mypy is on the roadmap, gated behind Phase 1 type-hint work).
 - **`ruff` is the source of truth** for lint and format. Run `ruff format` before committing; pre-commit will enforce it anyway.
 - **No `em-dash` in test/log/print messages** — Windows `cp949` console encoding can't handle it. Use a hyphen. (Markdown / docstrings are fine.)
-- **One `from core.app_service import …`** in any `ui/` file — direct imports of `core.session_manager`, `core.ai_engine`, `core.execution_kernel`, `core.workflow_engine`, `core.import_manager`, `core.prompt_builder`, `core.win_inspector`, or `core.storage.*` are blocked by tests `test_80` / `test_84` / `test_85`.
-- **`legacy_pyqt6/` is frozen** — the previous PyQt6 codebase is preserved for reference only since 2026-05-12 (PySide6 main switch). Do not mirror new changes there.
+- **`api_server/` talks to `core/` through `AppService`** — keep screen code (`desktop_v3/`) free of automation logic
 
 ## Sign your commits (DCO)
 

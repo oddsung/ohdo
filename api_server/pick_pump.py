@@ -305,7 +305,7 @@ def pick_on_click(timeout_s: float = 60.0) -> dict:
             time.sleep(0.01)
 
         x, y = captured["pt"]
-        element = capture_element_at(x, y)
+        element = capture_element_at(x, y, retries=3)
         if not element:
             return {
                 "success": False,

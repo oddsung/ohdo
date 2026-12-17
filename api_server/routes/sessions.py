@@ -14,11 +14,10 @@ from api_server.deps import (
     ImportRequest,
     RenameSessionRequest,
     drop_kernel,
+    effective_settings,
     get_app_service,
-    load_json,
     require_token,
     session_captures_dir,
-    settings_path,
     to_dict,
 )
 
@@ -140,9 +139,46 @@ def delete_session(session_id: str, request: Request, _: None = Depends(require_
         service.get_session(session_id)
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail=f"session not found: {session_id}")
-    service.delete_session(session_id)
+    manager = getattr(getattr(service, "_repo", None), "manager", None)
+    if manager is not None and hasattr(manager, "trash_session"):
+        manager.trash_session(session_id)  # 30일 동안 되살릴 수 있다
+    else:
+        service.delete_session(session_id)
     drop_kernel(app, session_id)
     return {"success": True, "session_id": session_id}
+
+
+@router.post("/sessions/{session_id}/restore")
+def restore_session(
+    session_id: str, request: Request, _: None = Depends(require_token)
+) -> dict:
+    """방금 지운 세션 되살리기 (휴지통 → 목록)."""
+    manager = getattr(getattr(get_app_service(request.app), "_repo", None), "manager", None)
+    if manager is None:
+        raise HTTPException(status_code=501, detail="되살리기를 지원하지 않는 저장소입니다.")
+    try:
+        return {"success": True, "session": to_dict(manager.restore_session(session_id))}
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+
+
+@router.delete("/sessions/{session_id}/captures/{filename}")
+def delete_capture(
+    session_id: str, filename: str, request: Request, _: None = Depends(require_token)
+) -> dict:
+    """첨부를 취소한 캡처 파일 지우기 — 단계가 쓰고 있으면 지우지 않는다."""
+    if "/" in filename or "\\" in filename or ".." in filename:
+        raise HTTPException(status_code=400, detail="invalid filename")
+    service = get_app_service(request.app)
+    manager = getattr(getattr(service, "_repo", None), "manager", None)
+    try:
+        session = service.get_session(session_id)
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail=f"session not found: {session_id}")
+    removed = manager.remove_unused_captures(session, [filename]) if manager else []
+    return {"success": True, "removed": removed}
 
 
 @router.post("/sessions/{session_id}/duplicate")
@@ -213,7 +249,8 @@ def export_session(
         target = parent / f"{base}_{n}"
         n += 1
 
-    settings = load_json(settings_path(request.app))
+    # 여기에 전체 설정을 넘겨 내보내기 옵션이 모두 무시됐다 — output_project 묶음만 넘긴다
+    settings = effective_settings(request.app).get("output_project") or {}
     try:
         path = service.export_workflow(session_id, target, settings=settings)
     except NotImplementedError:

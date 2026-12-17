@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><title>경제 뉴스 테스트</title></head>
+<body style="font-family:sans-serif;padding:24px">
+  <nav><a href="#m1">정치</a> <a href="#m2">경제 전체 기사 보기</a> <a href="#m3">사회</a></nav>
+  <h1>경제 뉴스</h1>
+  <section id="feed"></section>
+  <footer><a href="#f">개인정보 처리방침 안내</a></footer>
+  <script>
+    var T = ["수출 석 달 연속 증가", "중소기업 자동화 투자 확대", "환율 안정세 이어져", "물가 상승률 둔화 조짐",
+      "반도체 설비 투자 재개", "소상공인 지원 대책 발표", "내년 성장률 전망 상향"];
+    setTimeout(function () {
+      document.getElementById("feed").innerHTML = T.map(function (t, i) {
+        return '<div class="card"><h3><a href="https://news.example.com/' + (i + 1) + '">' + t + "</a></h3><p>" +
+          (i + 1) + "시간 전 · 가나경제</p></div>";
+      }).join("");
+    }, 1200);
+  </script>
+</body></html>

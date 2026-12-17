@@ -7,6 +7,7 @@
 """
 
 import ctypes
+import importlib.util
 import logging
 import os
 import re
@@ -17,6 +18,10 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
+
+from .automation_shim import AUTOMATION_HELPERS_SRC, PUBLIC_HELPERS
+from .package_names import PIP_NAMES
+from .saved_preview import review
 
 # 비주얼 오버레이 스크립트 경로
 _OVERLAY_SCRIPT = Path(__file__).parent / "visual_overlay.py"
@@ -138,23 +143,19 @@ class CodeSandbox:
             "codecs",
         }
 
-        # 내부 모듈명 -> pip 설치 패키지명 매핑
-        self._pip_name_map = {
-            "cv2": "opencv-python",
-            "PIL": "Pillow",
-            "pil": "Pillow",
-            "bs4": "beautifulsoup4",
-            "yaml": "PyYAML",
-            "sklearn": "scikit-learn",
-            "dotenv": "python-dotenv",
-            "win32com": "pywin32",
-            "win32api": "pywin32",
-            "win32gui": "pywin32",
-            "pythoncom": "pywin32",
-            "uiautomation": "uiautomation",
-            "webdriver_manager": "webdriver-manager",
-            "playwright": "playwright",
-        }
+
+    def _missing_modules(self, modules: set) -> list:
+        """실행에 쓰는 파이썬에서 찾을 수 없는 모듈."""
+        if self.python_exe == sys.executable:
+            return [m for m in sorted(modules) if importlib.util.find_spec(m) is None]
+        probe = (
+            "import importlib.util as u, sys; "
+            "print(*[m for m in sys.argv[1:] if u.find_spec(m) is None])"
+        )
+        r = subprocess.run(
+            [self.python_exe, "-c", probe, *sorted(modules)], capture_output=True, text=True
+        )
+        return r.stdout.split()
 
     def _install_missing_packages(self, code: str) -> Optional[str]:
         """
@@ -166,32 +167,15 @@ class CodeSandbox:
         # 1. 코드에서 import 모듈 추출
         imports = set()
         for match in re.finditer(r"^(?:import|from)\s+([a-zA-Z0-9_]+)", code, re.MULTILINE):
-            pkg_name = match.group(1).lower()
-            if pkg_name not in self._stdlib:
+            pkg_name = match.group(1)
+            if pkg_name.lower() not in self._stdlib:
                 imports.add(pkg_name)
 
         if not imports:
             return None
 
-        # 2. 필요한 패키지의 pip 설치 이름 매핑
-        required_packages = {self._pip_name_map.get(pkg, pkg) for pkg in imports}
-        missing_packages = []
-
-        # 3. 설치 여부 확인
-        # pkg_resources를 이용해 확인 (경량화된 방법)
-        try:
-            import pkg_resources
-
-            installed_packages = {pkg.key for pkg in pkg_resources.working_set}
-
-            for pkg in required_packages:
-                # 패키지 이름은 소문자로 비교 (-와 _ 혼용 주의)
-                canonical_pkg = pkg.lower().replace("_", "-")
-                if not any(inst.replace("_", "-") == canonical_pkg for inst in installed_packages):
-                    missing_packages.append(pkg)
-        except ImportError:
-            # pkg_resources를 사용할 수 없는 경우 모두 설치 시도
-            missing_packages = list(required_packages)
+        # 2. 실제로 import 할 수 없는 것만 골라 pip 설치 이름으로 바꾼다
+        missing_packages = sorted({PIP_NAMES.get(m, m) for m in self._missing_modules(imports)})
 
         # frozen(PyInstaller) 브리지 자체가 인터프리터인 경우 pip 사용 불가 — 번들에
         # 자동화 패키지가 이미 동봉돼 있고, 동결 환경에 pip 설치도 불가능하다 (handoff §92).
@@ -298,7 +282,7 @@ class CodeSandbox:
             with tempfile.NamedTemporaryFile(
                 mode="w", suffix=".py", delete=False, encoding="utf-8", dir=cwd
             ) as f:
-                f.write(code)
+                f.write(with_runtime_helpers(code))
                 script_file = f.name
 
             # 별도 프로세스에서 실행 (한글 깨짐 방지를 위해 PYTHONIOENCODING 지정)
@@ -728,7 +712,9 @@ class WorkflowEngine:
             # 환각 import 가 라이브러리 블럭에서 ImportError 로 죽으면 후속 import 도 skip
             # → 모든 step cascade fail (사용자 보고 5/5 그룹웨어 세션).
             lib_result = kernel.execute_block(
-                make_browser_init_idempotent(fix_hallucinated_imports(lib_block)),
+                guard_library_imports(
+                    make_browser_init_idempotent(fix_hallucinated_imports(lib_block))
+                ),
                 step_id=LIBRARY_BLOCK_STEP_ID,
                 timeout=30,
             )
@@ -744,6 +730,8 @@ class WorkflowEngine:
 
         # ── 스텝 실행 루프 ──
         prev_step_dict: dict | None = None
+        seen_code = ""  # 여기까지의 스텝 코드 — 웹에서 읽은 값을 저장하는 작업인지 본다
+        dead_at = ""  # 실행기가 멈춘 곳 — 뒤 스텝이 이유 없는 오류를 내지 않게 알려 준다
         for step_data in session.steps:
             if self.should_stop:
                 if on_log:
@@ -778,6 +766,7 @@ class WorkflowEngine:
                     on_log(f"스텝 #{step_id}: 실행할 코드 없음, 건너뜀")
                 continue
             prev_step_dict = step
+            seen_code += delta_code + "\n"
 
             is_silent = (step_id < start_from_step_id) and silent_replay
             already_done = step_id in kernel.executed_steps
@@ -790,7 +779,11 @@ class WorkflowEngine:
             if is_silent:
                 if on_log:
                     on_log(f"⏩ 스텝 #{step_id} silent replay...")
-                kernel.execute_block(delta_code, step_id=step_id, silent=True)
+                replay = kernel.execute_block(delta_code, step_id=step_id, silent=True)
+                if not replay.success and not getattr(kernel, "is_alive", True):
+                    dead_at = dead_at or (
+                        f"앞 단계 {step_id} 을 다시 실행하다 실행기가 멈춰 이 단계는 실행하지 못했습니다. {replay.error}"
+                    )
                 continue
 
             # 정상 실행
@@ -799,7 +792,13 @@ class WorkflowEngine:
             if on_log:
                 on_log(f"스텝 #{step_id} 실행 시작...")
 
-            result = kernel.execute_block(delta_code, step_id=step_id)
+            began = time.time()
+            if dead_at:
+                result = StepResult(success=False, error=dead_at)
+            else:
+                result = kernel.execute_block(delta_code, step_id=step_id)
+                if not result.success and not getattr(kernel, "is_alive", True):
+                    dead_at = f"앞 단계 {step_id} 에서 실행기가 멈춰 이 단계는 실행하지 못했습니다."
             result.step_id = step_id
             report.executed_steps += 1
 
@@ -808,6 +807,17 @@ class WorkflowEngine:
             # 이전엔 status 가 'pending' 으로 고착(엔진이 status 미기록 + onDone refetch).
             if isinstance(step_data, dict):
                 step_data["status"] = "completed" if result.success else "failed"
+                check = review(step_data, seen_code, began) if result.success else {}
+                # 실패해도 전체 실행은 계속한다(사용자 결정 2026-12-15) — 대신 결과를 남겨
+                # 실행 후 어느 스텝이 왜 실패했는지 session.json 에서 검토할 수 있게 한다.
+                step_data["execution_result"] = {
+                    "success": bool(result.success),
+                    "output": (result.output or "")[-4000:],
+                    "error": (result.error or "")[-4000:] or None,
+                    "duration_ms": int(result.duration_ms or 0),
+                    "finished_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                    **check,
+                }
 
             if result.success:
                 report.successful_steps += 1
@@ -887,7 +897,17 @@ def extract_library_block(session) -> str:
     else:
         match = re.search(r"^# === Step 1:", code, re.MULTILINE)
         if match:
-            block = code[: match.start()].strip()
+            cut = match.start()
+            # 재구성된 체인(library + step_code 누적)에는 Step 1 의 (시작) 마커 없이 (끝)
+            # 마커만 남을 수 있다 — 그 앞을 다 가져가면 1번 스텝 본문이 라이브러리 블럭에
+            # 섞여 정식 실행 전에 한 번 더 실행된다(실측 2026-12-15: 메모장 두 번 실행).
+            first = session.steps[0] if isinstance(session.steps[0], dict) else {}
+            first_code = (first.get("step_code") or "").strip()
+            if first_code:
+                at = code.find(first_code)
+                if 0 <= at < cut:
+                    cut = at
+            block = code[:cut].strip()
         else:
             # Step 1 마커가 없으면 imports 라인만 추출
             import_lines = [
@@ -926,6 +946,7 @@ def extract_library_block(session) -> str:
 _ESSENTIAL_LIBRARY_IMPORTS = (
     "import time",
     "import os",
+    "import re",
     "import subprocess",
     "import ctypes",
     "import ctypes.wintypes",
@@ -1054,44 +1075,6 @@ def _ohdo_schedule_ime_restore(delay=2.5):
     except Exception:
         pass
 
-def save_as_to_path(path):
-    """'다른 이름으로 저장'(Save As)을 안정적으로 수행 — Win11 메모장 등 표준 파일 다이얼로그.
-
-    devloop 실측(2026-06-06)으로 확정한 레시피:
-    1) IME 영문 강제(한글 IME 가 Ctrl+Shift/Ctrl+S 가속기를 흡수하는 문제 회피),
-    2) Ctrl+Shift+S(미저장 문서면 Ctrl+S 폴백)로 다이얼로그 오픈,
-    3) 다이얼로그는 GetForegroundWindow 로 잡음(Desktop().windows() 열거는 모달을 놓침),
-    4) 파일명 필드는 다이얼로그 오픈 시 **자동 포커스** → 다른 Edit 클릭 금지(잘못된 필드 입력 방지).
-       Ctrl+A(기본명 선택) → 전체 경로 붙여넣기 → Enter → 덮어쓰기 확인 Enter.
-    """
-    import time as _t
-    import ctypes as _c
-
-    import pyautogui as _p
-    import pyperclip as _pc
-
-    _u = _c.windll.user32
-    force_english_ime()  # 대상 앱(foreground)에 영문 강제
-    _t.sleep(0.1)
-    _before = _u.GetForegroundWindow()
-    _p.hotkey("ctrl", "shift", "s")  # wrapped hotkey(=영문강제 포함) → Save As
-    _t.sleep(1.5)
-    _dlg = _u.GetForegroundWindow()
-    if _dlg == _before:  # 안 열렸으면 미저장 문서용 Ctrl+S 폴백
-        _p.hotkey("ctrl", "s")
-        _t.sleep(1.5)
-        _dlg = _u.GetForegroundWindow()
-    # 파일명 필드 자동 포커스 — 클릭하지 않는다.
-    _p.hotkey("ctrl", "a")  # 기본 파일명 전체선택
-    _t.sleep(0.15)
-    _pc.copy(path)
-    _p.hotkey("ctrl", "v")  # 전체 경로 붙여넣기
-    _t.sleep(0.3)
-    _p.press("enter")  # 저장
-    _t.sleep(1.2)
-    _p.press("enter")  # 덮어쓰기 확인(있으면)
-    _t.sleep(0.5)
-
 
 try:
     import pyautogui as _ohdo_pg
@@ -1119,6 +1102,44 @@ try:
 except Exception:
     pass
 '''
+
+# 창 격리·입력 대상 확인·저장 결과 검증 헬퍼 (core/automation_shim.py) 를 함께 주입.
+_IME_COMPAT_SHIM += AUTOMATION_HELPERS_SRC
+
+
+def guard_library_imports(code: str) -> str:
+    """라이브러리 블럭의 최상위 import 를 하나씩 try 로 감싼다 (실행할 때만, 저장 안 함).
+
+    import 하나가 실패(미설치 패키지 등)하면 블럭 실행이 거기서 멈춰 뒤의 import 와 ohdo 헬퍼
+    정의까지 사라져, 모든 스텝이 NameError 로 연쇄 실패했다(실측 2026-12-15, webdriver_manager).
+    실패한 import 는 경고만 출력하고, 그 모듈을 쓰는 스텝에서 원인이 드러나게 한다.
+    """
+    out = []
+    for line in code.split("\n"):
+        if re.match(r"^(import|from)\s+\S", line) and not line.rstrip().endswith(("(", "\\")):
+            out += [
+                "try:",
+                "    " + line,
+                "except ImportError as _ohdo_import_err:",
+                f"    print('⚠️ import 실패 — ' + {line.strip()!r} + f': {{_ohdo_import_err}}')",
+            ]
+        else:
+            out.append(line)
+    return "\n".join(out)
+
+
+def with_runtime_helpers(code: str) -> str:
+    """주입 헬퍼를 호출하지만 정의가 없는 **독립 실행** 코드에 헬퍼 소스를 붙인다.
+
+    블럭 실행(커널)은 라이브러리 블럭이 헬퍼를 정의하지만, 내보낸 main.py 와 샌드박스
+    단독 실행은 그 블럭을 거치지 않아 NameError 가 난다.
+    """
+    if "def open_app_window(" in code:
+        return code
+    names = "|".join((*PUBLIC_HELPERS, "force_english_ime"))
+    if not re.search(rf"\b(?:{names})\s*\(", code):
+        return code
+    return _IME_COMPAT_SHIM.strip() + "\n\n" + code
 
 
 def _ensure_essential_imports(library_block: str) -> str:
@@ -1383,6 +1404,38 @@ def fix_hallucinated_imports(code: str) -> str:
     return out
 
 
+def _is_own_step_code(step: dict, prev_step: dict, recomputed: str) -> bool:
+    """저장된 step_code 가 **이 스텝만의** 코드인가 (앞 스텝까지 누적된 옛 데이터가 아니라).
+
+    맞으면 diff 보다 먼저 쓴다. diff 는 두 가지로 틀린다(실측):
+    - 앞 스텝이 재생성돼 축약 형태면 누적 코드 전체를 새 코드로 본다 → 앞 동작을 모두 재실행
+    - 녹화처럼 스텝끼리 비슷하면 같은 줄을 중복으로 지운다 → ``exe='…',`` 같은 조각만 남아
+      아무것도 하지 않고 '완료' 로 표시된다
+    """
+    code = (step.get("step_code") or "").strip()
+    generated = (step.get("generated_code") or "").rstrip()
+    if not code or not generated.endswith(code):
+        return False
+    if len(generated) > len(code):
+        before = generated[: -len(code)]
+        # 앞에 import 말고 다른 코드가 더 있으면 step_code 는 누적본이 아니다
+        if any(
+            ln.strip() and not ln.lstrip().startswith(("import ", "from ", "#"))
+            for ln in before.splitlines()
+        ):
+            return True
+        if len(code) < len(recomputed):
+            return True
+    # 누적본은 앞 스텝의 코드를 거의 그대로 품고 있다
+    prev = [ln.strip() for ln in (prev_step.get("step_code") or "").splitlines() if ln.strip()]
+    if not prev:
+        return False
+    if len([ln for ln in code.splitlines() if ln.strip()]) <= len(prev):
+        return True  # 앞 스텝보다 길지 않으면 앞 스텝을 품고 있을 수 없다
+    mine = {ln.strip() for ln in code.splitlines()}
+    return sum(ln in mine for ln in prev) < 0.8 * len(prev)
+
+
 def extract_step_delta_code(step: dict, prev_step: dict | None = None) -> str:
     """
     스텝의 델타 코드를 반환합니다.
@@ -1448,7 +1501,14 @@ def extract_step_delta_code(step: dict, prev_step: dict | None = None) -> str:
         if prev_generated:
             _, prev_body = extract_imports(prev_generated)
             _, curr_body = extract_imports(generated_code)
+            if not step_code and curr_body.strip() == prev_body.strip():
+                # 이 스텝이 더한 코드가 없다 — extract_code_delta 는 이때 누적 코드 전체를
+                # 돌려주므로, 빈 스텝이 앞 동작을 전부 다시 하고 '완료' 로 표시됐다(실측).
+                return ""
             recomputed = _ecd(curr_body, prev_body)
+            own = _sd(_uwm(step_code)) if step_code else ""
+            if own and _is_compilable(own) and _is_own_step_code(step, prev_step, recomputed):
+                return own
             if recomputed:
                 if _is_compilable(recomputed):
                     return recomputed

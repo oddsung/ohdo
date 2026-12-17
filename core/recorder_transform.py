@@ -27,6 +27,7 @@ import re
 from datetime import datetime
 from typing import Optional
 
+from core.picked_codegen import find_picked_code, is_browser
 from core.pywinauto_codegen import build_pywinauto_click_code
 from core.recorder_models import RawEvent, RecordingSession, TransformOptions
 from core.session_manager import Step
@@ -46,7 +47,22 @@ _VK_CHAR_MAP: dict[int, str] = {
     0x35: "5", 0x36: "6", 0x37: "7", 0x38: "8", 0x39: "9",
     # 특수 (텍스트로 합칠 수 있는 것만)
     0x20: " ",  # SPACE
+    # 기호 — 미국/한국어 표준 자판 (실측 2026-12-17: 없어서 'C:\\a_b.txt' 가 'cabtxt' 로 녹화됨)
+    0xBA: ";", 0xBB: "=", 0xBC: ",", 0xBD: "-", 0xBE: ".", 0xBF: "/", 0xC0: "`",
+    0xDB: "[", 0xDC: "\\", 0xDD: "]", 0xDE: "'",
+    # 숫자 키패드
+    0x60: "0", 0x61: "1", 0x62: "2", 0x63: "3", 0x64: "4",
+    0x65: "5", 0x66: "6", 0x67: "7", 0x68: "8", 0x69: "9",
+    0x6A: "*", 0x6B: "+", 0x6D: "-", 0x6E: ".", 0x6F: "/",
 }  # fmt: skip
+
+_NUMPAD_VKS = range(0x60, 0x70)
+_SHIFTED = dict(zip("1234567890;=,-./`[\\]'", "!@#$%^&*():+<_>?~{|}\"", strict=True))
+
+
+def _shifted_char(vk: int, char: str) -> str:
+    """Shift 를 누른 채 친 글자 (대문자·기호). 키패드는 그대로."""
+    return char if vk in _NUMPAD_VKS else _SHIFTED.get(char, char.upper())
 
 _VK_SPECIAL_KEYS: dict[int, str] = {
     0x0D: "enter",
@@ -452,6 +468,8 @@ def _emit_key_group(
                 code_lines,
                 desc_parts,
                 any_ime=text_any_ime,
+                # 같은 스텝에서 앱 요소를 눌렀으면 그 창이 앞에 있는지 확인하고 입력한다
+                to_win=bool(code_lines) and "find_picked(" in "\n".join(code_lines),
             )
             text_chars = []
             text_any_ime = False
@@ -465,6 +483,12 @@ def _emit_key_group(
             continue
 
         modifiers = [m for m in (ev.modifiers or []) if m]
+
+        # Shift + 글자는 단축키가 아니라 대문자·기호 입력이다.
+        if modifiers == ["shift"] and vk in _VK_CHAR_MAP:
+            text_chars.append(_shifted_char(vk, _VK_CHAR_MAP[vk]))
+            text_any_ime = text_any_ime or ev.ime_open
+            continue
 
         # PR-19f: modifier + char/special → pyautogui.hotkey(...) 변환
         if modifiers:
@@ -508,6 +532,7 @@ def _emit_text(
     code_lines: list[str],
     desc_parts: list[str],
     any_ime: bool = False,
+    to_win: bool = False,
 ) -> None:
     text = "".join(chars)
     if is_password and opts.integrate_secrets:
@@ -520,22 +545,20 @@ def _emit_text(
         return
 
     if any_ime:
-        # PR-19k (2026-05-24): 한글/CJK IME 입력 감지 — pyperclip + Ctrl+V
-        # placeholder 로 변환. LL hook 은 raw VK code 만 보므로 사용자가 친 영문
-        # layout 키 ('dkssudgktpdy') 가 OS IME 로 어떤 한글 ("안녕하세요") 으로
-        # 조합됐는지 모름. raw english 를 코멘트로 남겨 사용자가 review dialog
-        # 에서 실제 텍스트로 교체 (pyperclip 은 workflow_engine 의
-        # _ESSENTIAL_LIBRARY_IMPORTS 에 이미 포함 — import 자동).
+        # PR-19k (2026-05-24): 한글/CJK IME 입력 감지 — input_text placeholder 로 변환.
+        # LL hook 은 raw VK code 만 보므로 사용자가 친 영문 layout 키 ('dkssudgktpdy') 가
+        # OS IME 로 어떤 한글 ("안녕하세요") 으로 조합됐는지 모름. raw english 를 코멘트로
+        # 남겨 사용자가 review dialog 에서 실제 텍스트로 교체. input_text 는 주입 헬퍼
+        # (core/automation_shim.py) — 클립보드를 쓰지 않는다(결함 D, 2026-12-15).
         code_lines.append(
             f"# ⚠️ 한글/CJK IME 입력 감지 — 영문 layout 키: {text!r}. "
             f"실제 입력 텍스트로 교체 후 실행하세요."
         )
-        code_lines.append("pyperclip.copy('<여기에 실제 텍스트 입력>')")
-        code_lines.append("pyautogui.hotkey('ctrl', 'v')")
+        code_lines.append("input_text(None, '<여기에 실제 텍스트 입력>')")
         desc_parts.append(f"한글 IME 입력 (영문 키 {text!r} → 수동 교체 필요)")
         return
 
-    code_lines.append(f"pyautogui.write({text!r})")
+    code_lines.append(f"input_text(win, {text!r})" if to_win else f"pyautogui.write({text!r})")
     desc_parts.append(f"텍스트 입력 {text!r}")
 
 
@@ -588,6 +611,10 @@ def _pywinauto_click_code(meta: dict, btn: str, double: bool = False) -> str:
     ``click_input(double=True)`` fallback emit (transform 의
     ``_merge_consecutive_clicks`` 가 빠른 double-click 감지).
     """
+    find = find_picked_code(meta)
+    if find and not is_browser(meta) and btn in ("left", "right"):
+        extra = ", double=True" if double else ", button='right'" if btn == "right" else ""
+        return f"{find}\nclick_picked(win, element{extra})"
     return build_pywinauto_click_code(meta, button=btn, double=double)
 
 

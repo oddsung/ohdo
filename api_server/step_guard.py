@@ -45,6 +45,23 @@ def extract_template_code(element_context: "str | None") -> "str | None":
     return code
 
 
+def web_fallback(element_context: "str | None", request: str, prior: "list[dict]") -> "str | None":
+    """웹 요소를 고른 스텝의 예비 코드. 웹이 아니거나 driver 를 쓰지 않는 세션이면 None.
+
+    실측(2026-12-17, 네이버 증권): 데스크톱용 템플릿(그때의 크롬 PID·마우스 좌표)이 들어가 처음엔 되는 듯했지만
+    다시 실행하면 다른 화면이 눌려 뒤 스텝이 멈췄다.
+    """
+    from core.picked_codegen import action_code
+    from core.prompt_builder import picked_web_element
+
+    meta = picked_web_element(element_context or "")
+    if not meta or not any("webdriver" in (s.get("generated_code") or "") for s in prior):
+        return None
+    if re.search(r"클릭|눌러|누르|click|press", request, re.I):
+        return action_code("click", {**meta, "exe_name": "chrome.exe"}, selenium=True)
+    return 'raise RuntimeError("AI 가 이 단계의 코드를 만들지 못했습니다. 재생성을 눌러 주세요.")'
+
+
 def _has_executable_line(code: str) -> bool:
     """주석/빈 줄 외의 문장이 하나라도 있으면 True."""
     for line in (code or "").split("\n"):
@@ -112,7 +129,8 @@ def apply_step_guards(service, session_id: str, step, element_context: "str | No
         # §78f: "일부 문장만 주석으로 대체 + 들여쓰기 파편" 같은 부분 요약도 컴파일 검사로 잡는다.
         sc = cur.get("step_code") or ""
         if is_broken_step_code(sc) or block_is_comment_only(code, step_id):
-            template = extract_template_code(element_context)
+            template = web_fallback(element_context, cur.get("user_request") or "", steps[:idx])
+            template = template or extract_template_code(element_context)
             if template:
                 service.update_step(session_id, step_id, {"step_code": template})
                 need_rebuild = True

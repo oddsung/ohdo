@@ -363,6 +363,7 @@ class AppService:
         target_session_id: Optional[str] = None,
         element_capture_fn: Optional[Callable[[int, int], Optional[dict]]] = None,
         stop_hotkey_callback: Optional[Callable[[], None]] = None,
+        cursor_pos_fn: Optional[Callable[[], Optional[tuple[int, int]]]] = None,
     ) -> str:
         """녹화 시작. 신규 RecordingSession id 반환.
 
@@ -387,6 +388,7 @@ class AppService:
             hook_manager=get_hook_manager(),
             element_capture_fn=element_capture_fn,
             stop_hotkey_callback=stop_hotkey_callback,
+            cursor_pos_fn=cursor_pos_fn,
         )
         rec_session = self._recorder.start(target_session_id=target_session_id)
         self._emit_recording_event(
@@ -831,6 +833,10 @@ class AppService:
             )
         return report
 
+    def set_step_delay(self, ms: int) -> None:
+        """설정의 '단계 사이 대기' 를 실행에 적용한다."""
+        self._get_or_create_engine().step_delay_ms = ms
+
     def stop_blocks(self) -> None:
         """진행 중인 ``run_blocks`` 실행을 중지 (should_stop 플래그)."""
         if self._engine is not None:
@@ -909,6 +915,7 @@ class AppService:
         is_browser_element: bool = False,
         previous_warnings: Optional[list[dict]] = None,
         replaces_step_id: Optional[int] = None,
+        error_context: Optional[str] = None,
     ) -> tuple[Optional[Step], "AIResponse"]:
         """사용자 요청 → 프롬프트 구성 → AI 호출 → Step 생성 + 세션에 추가.
 
@@ -953,8 +960,38 @@ class AppService:
         # - session 에는 image path keep (UI 표시 + 미래 image-based matching 기능 시 활용)
         # P1b: system_context 와 user 영역을 split — OpenAI 호환 어댑터가 system role
         # 로 분리해서 messages 에 넣을 수 있도록. Gemini CLI 는 자체 prepend.
+        # 중간 스텝 재생성: 그 스텝보다 뒤의 스텝은 문맥에서 뺀다. 넣으면 AI 가 재생성 대상을
+        # '마지막 다음의 새 스텝'으로 보고 번호를 잘못 매겨, 저장되는 코드가 뒤 스텝 것으로
+        # 바뀌었다(실측 2026-12-16: 2번 재생성 → 3번 코드가 2번 자리에).
+        prompt_session = session
+        if replaces_step_id is not None:
+            import copy as _copy
+
+            prompt_session = _copy.copy(session)
+            prompt_session.steps = [
+                s
+                for s in session.steps
+                if ((s.get("step_id") if isinstance(s, dict) else getattr(s, "step_id", 0)) or 0)
+                < replaces_step_id
+            ]
+        import asyncio
+
+        from .file_outline import file_outline
+
+        extra = {}
+        if images:  # 그림은 보내지 않고 파일 이름만 알린다 — AI 가 click_image 로 쓸 수 있게
+            import re as _re
+
+            extra["capture_names"] = [_re.split(r"[\\/]", str(p))[-1] for p in images]
+        try:  # 느린 드라이브 때문에 생성이 멈추지 않게 한다
+            outline = await asyncio.wait_for(asyncio.to_thread(file_outline, user_request), 5)
+            if outline:
+                extra["file_outline"] = outline
+        except Exception:
+            pass
         system_text, user_text = prompt_builder.build_step_prompt_split(
-            session=session,
+            **extra,
+            session=prompt_session,
             user_request=user_request,
             image_paths=None,
             project_type=getattr(session, "project_type", "desktop"),
@@ -962,6 +999,7 @@ class AppService:
             window_context=window_context,
             is_browser_element=is_browser_element,
             previous_warnings=previous_warnings,
+            error_context=error_context,
         )
         # 로깅용 합본 (대화 로그 저장 + on_progress 메시지) — 어댑터엔 split 전달
         prompt = (system_text + "\n\n" + user_text) if system_text else user_text
@@ -969,6 +1007,38 @@ class AppService:
         if on_progress:
             on_progress(f"AI 호출 중 (프롬프트 {len(prompt)}자)...")
         response = await self._ai.generate(user_text, None, system=system_text or None)
+
+        # 요청한 파일이 코드에 없다 = 앞 스텝의 경로 변수로 다른 파일을 덮어쓴다. 한 번 다시 만들고,
+        # 그래도 없으면 스텝으로 저장하지 않는다.
+        from .code_validator import unused_request_files
+
+        prev_codes = [
+            (s if isinstance(s, dict) else vars(s)).get("step_code") or ""
+            for s in prompt_session.steps
+        ]
+        for attempt in range(2):
+            lost = (
+                unused_request_files(user_request, response.code or "", prev_codes)
+                if response.success
+                else []
+            )
+            if not lost:
+                break
+            if attempt:
+                response.success = False
+                response.error = (
+                    f"만들어진 코드가 요청한 파일({', '.join(lost)})을 쓰지 않아 추가하지 않았습니다. "
+                    "다시 요청해 주세요."
+                )
+                break
+            if on_progress:
+                on_progress("요청한 파일이 코드에 없어 다시 만드는 중...")
+            response = await self._ai.generate(
+                f"{user_text}\n\n※ 방금 만든 코드에는 요청한 파일 {', '.join(lost)} 이 없었습니다. 앞 step 의 경로 변수를 "
+                "쓰지 말고, 이 파일의 전체 경로를 이 step 안에 글자 그대로 적어 다시 작성하세요.",
+                None,
+                system=system_text or None,
+            )
 
         # AI 대화 로그 저장 (성공/실패 모두) — 추후 디버깅·재현용.
         # 백업 [ohdo_20260505_backup/.../step0_prompt.txt + step0_generated_code.py] 처럼
@@ -1025,13 +1095,31 @@ class AppService:
             ls = ls_data if isinstance(ls_data, dict) else {}
             if replaces_step_id is not None and ls.get("step_id") == replaces_step_id:
                 continue
+            if replaces_step_id is not None and (ls.get("step_id") or 0) > replaces_step_id:
+                continue  # 뒤 스텝은 재생성 대상의 '직전' 이 아니다
             prev_full = (ls.get("generated_code") or "").strip()
             if prev_full:
                 prev_imports = list(ls.get("step_imports", []) or [])
                 _, prev_body = _ei(prev_full)
                 break
         delta_body = _ecd(separated_body, prev_body) if prev_body else separated_body
+        # 마커가 있으면 그 구간이 이번 스텝 본문이다 — 실행 경로(extract_step_delta_code)와
+        # 같은 기준. 'Step 3 본문 생략' 같은 축약 컨텍스트를 AI 가 다시 풀어 쓰면 diff 는
+        # 앞 스텝 본문까지 새 코드로 보아, 저장된 step_code 에 앞 스텝이 섞여 보인다.
+        from .workflow_engine import _extract_by_step_marker, _is_compilable
+
+        target_id = replaces_step_id if replaces_step_id is not None else len(steps_for_prev) + 1
+        marker_body = _extract_by_step_marker(separated_body, target_id)
+        if marker_body and _is_compilable(marker_body):
+            delta_body = marker_body
         delta_imports = _eid(separated_imports, prev_imports)
+
+        # 이번 단계의 코드가 없으면 빈 스텝을 저장하지 않고 실패로 알린다. 픽 요소가 있으면
+        # 호출측 step_guard 가 템플릿으로 보정하므로 그대로 둔다.
+        if not delta_body.strip() and not element_context:
+            response.success = False
+            response.error = "AI 응답에 이번 단계에서 실행할 코드가 없습니다. 다시 요청해 주세요."
+            return None, response
 
         # G7-B (Phase 1.8): AI 가 생성한 delta_body 정적 분석. DeepSeek 같은
         # 모델이 system_context 가이드를 100% 안 따르는 케이스 (변수 재정의 /
@@ -1045,6 +1133,8 @@ class AppService:
             prev_step_codes_for_check: list[str] = []
             for ls_data in steps_for_prev:
                 ls = ls_data if isinstance(ls_data, dict) else {}
+                if replaces_step_id is not None and (ls.get("step_id") or 0) >= replaces_step_id:
+                    continue  # 재생성 대상 자신과 뒤 스텝은 '이전 step' 이 아니다 (거짓 경고)
                 sc = ls.get("step_code") or ""
                 if sc:
                     prev_step_codes_for_check.append(sc)
@@ -1164,6 +1254,7 @@ class AppService:
                 f"- **응답 partial**: {getattr(response, 'partial', False)}",
                 f"- **소요 시간**: {getattr(response, 'response_time_ms', 0)} ms",
                 f"- **토큰 사용량**: {getattr(response, 'tokens_used', 0)}",
+                f"- **캐시 적중 토큰**: {getattr(response, 'cached_tokens', 0)}",
             ]
         )
         if not response.success:

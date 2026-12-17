@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><title>참석자 등록 테스트</title></head>
+<body style="font-family: sans-serif; padding: 24px">
+  <h1>참석자 등록</h1>
+  <input id="person" placeholder="이름 입력" style="font-size: 18px">
+  <button id="add" style="font-size: 18px">추가</button>
+  <h2>등록된 참석자</h2>
+  <ul id="list"></ul>
+  <script>
+    document.getElementById("add").addEventListener("click", function () {
+      var box = document.getElementById("person"); var v = box.value.trim();
+      if (!v) return;
+      var list = document.getElementById("list");
+      var li = document.createElement("li");
+      li.textContent = v + " (등록번호 " + (101 + list.children.length) + ")";
+      list.appendChild(li); box.value = "";
+    });
+  </script>
+</body></html>

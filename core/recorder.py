@@ -213,10 +213,16 @@ class Recorder:
         element_capture_fn: Optional[ElementCaptureFn] = None,
         queue_maxsize: int = DEFAULT_QUEUE_MAXSIZE,
         stop_hotkey_callback: Optional[Callable[[], None]] = None,
+        cursor_pos_fn: Optional[Callable[[], Optional[tuple[int, int]]]] = None,
     ) -> None:
         self._hook_manager = hook_manager
         self._opts = opts or TransformOptions()
         self._element_capture_fn = element_capture_fn
+        # 커서가 멈춘 곳의 요소를 클릭 **전에** 읽어 둔다 — 눌러서 닫히는 메뉴는 클릭 뒤에 읽으면
+        # 뒤쪽 창의 요소가 잡힌다(실측 2026-12-16: 시작 메뉴 '메모장' → 뒤 창의 글자).
+        self._cursor_pos_fn = cursor_pos_fn
+        self._hover_prev_pos: Optional[tuple[int, int]] = None
+        self._hover: list[tuple[datetime, tuple[int, int], dict]] = []  # (읽기 끝난 시각, 좌표, 요소)
         # 2026-05-20 fix: Ctrl+Shift+R 글로벌 stop hotkey. main window 가 minimize
         # 된 상태에서 Qt QShortcut 이 focus 못 받아 작동 X. recorder 의 LL keyboard
         # hook 이 항상 활성이므로 여기서 modifier+R 패턴 직접 감지. callback 은
@@ -513,6 +519,33 @@ class Recorder:
                 # 정상 시 도달 X (방금 비웠음). 그래도 안전망:
                 self._dropped_event_count += 1
 
+    def _capture_hover(self) -> None:
+        """커서가 멈춰 있으면 그 아래 요소를 읽어 둔다 (drain thread, 멈춘 동안 0.25초마다 갱신)."""
+        if self._cursor_pos_fn is None or self._element_capture_fn is None:
+            return
+        try:
+            pos = self._cursor_pos_fn()
+            moved, self._hover_prev_pos = pos != self._hover_prev_pos, pos
+            if pos is None or moved:
+                return
+            if self._hover:
+                last_ts, last_pos, _m = self._hover[-1]
+                if last_pos == pos and (datetime.now() - last_ts).total_seconds() < 0.25:
+                    return
+            meta = self._element_capture_fn(*pos)
+            if meta:
+                self._hover = [*self._hover[-2:], (datetime.now(), pos, meta)]
+        except Exception:
+            logger.debug("Recorder: hover 캡처 실패 (무시)", exc_info=True)
+
+    def _hovered_before(self, ts: datetime, x: int, y: int) -> Optional[dict]:
+        """클릭 시각 **이전에** 같은 자리에서 읽어 둔 가장 최근 요소 (2초 이내)."""
+        for seen, (hx, hy), meta in reversed(self._hover):
+            age = (ts - seen).total_seconds()
+            if 0 <= age <= 2 and abs(hx - x) <= 3 and abs(hy - y) <= 3:
+                return dict(meta)
+        return None
+
     def _drain_loop(self) -> None:
         """R2 PR-17 — drain thread 본체. 큐를 pop 하며 EFP 호출 + session 적재.
 
@@ -524,8 +557,9 @@ class Recorder:
             if q is None:
                 break
             try:
-                raw = q.get(timeout=_DRAIN_POLL_TIMEOUT_SEC)
+                raw = q.get(timeout=0.03 if self._cursor_pos_fn else _DRAIN_POLL_TIMEOUT_SEC)
             except queue.Empty:
+                self._capture_hover()
                 continue
             if raw is None:
                 # sentinel — 정상 종료
@@ -534,7 +568,8 @@ class Recorder:
             # click event 에 한해 EFP + monitor DPI 비동기 enrichment.
             if raw.kind == "click":
                 cx, cy = raw.x or 0, raw.y or 0
-                if self._element_capture_fn is not None:
+                raw.element_meta = self._hovered_before(raw.ts, cx, cy)
+                if raw.element_meta is None and self._element_capture_fn is not None:
                     try:
                         raw.element_meta = self._element_capture_fn(cx, cy)
                     except Exception:

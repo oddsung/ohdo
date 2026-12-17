@@ -53,11 +53,11 @@ export function SecretsDialog({ onClose }: { onClose: () => void }) {
       onClick={onClose}
     >
       <div
-        className="flex max-h-[85vh] w-[min(560px,92vw)] flex-col overflow-hidden rounded-xl border border-zinc-700 bg-zinc-950 shadow-2xl"
+        className="flex max-h-[85vh] w-[min(560px,92vw)] flex-col overflow-hidden rounded-xl border border-black/10 bg-discord-bg shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between border-b border-zinc-800 px-4 py-3">
-          <h2 className="flex items-center gap-2 text-sm font-semibold text-zinc-100">
+        <div className="flex items-center justify-between border-b border-black/10 px-4 py-3">
+          <h2 className="flex items-center gap-2 text-sm font-semibold text-discord-text">
             <KeyRound className="h-4 w-4" /> {t("secrets.title")}
           </h2>
           <Button size="icon" variant="ghost" className="h-7 w-7" title={t("common.close")} onClick={onClose}>
@@ -66,16 +66,16 @@ export function SecretsDialog({ onClose }: { onClose: () => void }) {
         </div>
 
         <div className="flex-1 overflow-y-auto px-4 py-3">
-          <p className="mb-3 text-xs text-zinc-500">{t("secrets.hint")}</p>
+          <p className="mb-3 text-xs text-discord-muted">{t("secrets.hint")}</p>
 
           {isLoading && (
-            <div className="flex items-center gap-2 py-4 text-sm text-zinc-400">
+            <div className="flex items-center gap-2 py-4 text-sm text-discord-muted">
               <Loader2 className="h-4 w-4 animate-spin" />
             </div>
           )}
 
           {!isLoading && !available && (
-            <p className="rounded-md border border-amber-500/30 bg-amber-500/5 p-2 text-xs text-amber-300">
+            <p className="rounded-md border border-amber-500/30 bg-amber-500/5 p-2 text-xs text-discord-text">
               {t("secrets.unavailable")}
             </p>
           )}
@@ -83,23 +83,23 @@ export function SecretsDialog({ onClose }: { onClose: () => void }) {
           {available && (
             <>
               {/* 등록 폼 */}
-              <div className="mb-4 space-y-2 rounded-lg border border-zinc-800 bg-zinc-900/40 p-3">
+              <div className="mb-4 space-y-2 rounded-lg border border-black/10 bg-discord-card/50 p-3">
                 <div className="flex flex-col gap-1">
-                  <label className="text-[11px] uppercase tracking-wide text-zinc-500">
+                  <label className="text-[11px] uppercase tracking-wide text-discord-muted">
                     {t("secrets.label")}
                   </label>
                   <input
                     value={label}
                     onChange={(e) => setLabel(e.target.value)}
                     placeholder="gmail_pw"
-                    className="rounded bg-zinc-800 px-2 py-1 text-sm text-zinc-100 placeholder:text-zinc-600 focus:outline-none"
+                    className="rounded bg-discord-card px-2 py-1 text-sm text-discord-text placeholder:text-discord-muted focus:outline-none"
                   />
                   {label && !labelValid && (
                     <span className="text-[11px] text-red-400">{t("secrets.labelInvalid")}</span>
                   )}
                 </div>
                 <div className="flex flex-col gap-1">
-                  <label className="text-[11px] uppercase tracking-wide text-zinc-500">
+                  <label className="text-[11px] uppercase tracking-wide text-discord-muted">
                     {t("secrets.value")}
                   </label>
                   <input
@@ -110,7 +110,7 @@ export function SecretsDialog({ onClose }: { onClose: () => void }) {
                       if (e.key === "Enter") submit();
                     }}
                     placeholder="••••••••"
-                    className="rounded bg-zinc-800 px-2 py-1 text-sm text-zinc-100 placeholder:text-zinc-600 focus:outline-none"
+                    className="rounded bg-discord-card px-2 py-1 text-sm text-discord-text placeholder:text-discord-muted focus:outline-none"
                   />
                 </div>
                 <Button
@@ -129,25 +129,25 @@ export function SecretsDialog({ onClose }: { onClose: () => void }) {
               </div>
 
               {/* 목록 */}
-              <div className="mb-1 text-[11px] uppercase tracking-wide text-zinc-500">
+              <div className="mb-1 text-[11px] uppercase tracking-wide text-discord-muted">
                 {t("secrets.registered", { count: labels.length })}
               </div>
               {labels.length === 0 ? (
-                <p className="py-3 text-center text-xs text-zinc-600">{t("secrets.empty")}</p>
+                <p className="py-3 text-center text-xs text-discord-muted">{t("secrets.empty")}</p>
               ) : (
                 <ul className="space-y-1">
                   {labels.map((l) => (
                     <li
                       key={l}
-                      className="flex items-center justify-between gap-2 rounded-md bg-zinc-900/40 px-3 py-1.5"
+                      className="flex items-center justify-between gap-2 rounded-md bg-discord-card/50 px-3 py-1.5"
                     >
-                      <code className="text-xs text-zinc-300">{l}</code>
+                      <code className="text-xs text-discord-text">{l}</code>
                       <span className="flex items-center gap-2">
-                        <code className="text-[11px] text-zinc-600">{`get_secret('${l}')`}</code>
+                        <code className="text-[11px] text-discord-muted">{`get_secret('${l}')`}</code>
                         <Button
                           size="icon"
                           variant="ghost"
-                          className="h-6 w-6 text-zinc-500 hover:text-red-400"
+                          className="h-6 w-6 text-discord-muted hover:text-red-400"
                           title={t("secrets.delete")}
                           disabled={delMut.isPending}
                           onClick={() => {

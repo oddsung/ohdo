@@ -713,6 +713,22 @@ function registerRunFxIpc(): void {
   });
 }
 
+/** 메인 윈도우를 복원하고 맨 앞으로. */
+function focusMain(): void {
+  if (!mainWindow) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  // Windows foreground 가로채기 제약 우회 — 잠깐 alwaysOnTop 으로 앞으로 가져온 뒤 해제.
+  // §75: 동기 해제(true→focus()→false 한 tick)는 일부 Windows 에서 WS_EX_TOPMOST 가 안 풀려
+  // 메인 창이 계속 최상위에 박히는 버그(다른 창이 앞으로 못 옴, ohdo 재클릭해야 해제)였다 →
+  // foreground 전환이 끝나도록 짧은 지연 후 topmost 해제(창이 닫혔으면 무시).
+  mainWindow.setAlwaysOnTop(true);
+  mainWindow.focus();
+  setTimeout(() => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setAlwaysOnTop(false);
+  }, 250);
+}
+
 /** 메인 윈도우에서 호출하는 picker IPC 핸들러 등록 (1회). */
 function registerPickIpc(): void {
   ipcMain.handle("pick:start", async () => {
@@ -740,7 +756,8 @@ function registerPickIpc(): void {
   });
   ipcMain.handle("pick:stop", () => {
     closePickOverlay();
-    if (mainWindow?.isMinimized()) mainWindow.restore();
+    // 고른 뒤 바로 동작 버튼을 누르거나 요청을 쓸 수 있게 앞으로 — 복원만 하면 대상 앱 뒤에 가려진다.
+    focusMain();
   });
 
   // 스크린 영역 캡처 (handoff §60, 백로그 #13). 메인 minimize → 캡처 오버레이로 드래그
@@ -788,20 +805,7 @@ function registerPickIpc(): void {
 
   // 코드 실행 완료 후 메인 윈도우를 앞으로 (사용자 요청, §49). 실행된 코드가 메모장/계산기
   // 등 대상 앱을 띄워 포커스를 가져가므로, 결과를 바로 보도록 ohdo 창을 복원·최상단으로.
-  ipcMain.handle("window:focus", () => {
-    if (!mainWindow) return;
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.show();
-    // Windows foreground 가로채기 제약 우회 — 잠깐 alwaysOnTop 으로 앞으로 가져온 뒤 해제.
-    // §75: 동기 해제(true→focus()→false 한 tick)는 일부 Windows 에서 WS_EX_TOPMOST 가 안 풀려
-    // 메인 창이 계속 최상위에 박히는 버그(다른 창이 앞으로 못 옴, ohdo 재클릭해야 해제)였다 →
-    // foreground 전환이 끝나도록 짧은 지연 후 topmost 해제(창이 닫혔으면 무시).
-    mainWindow.setAlwaysOnTop(true);
-    mainWindow.focus();
-    setTimeout(() => {
-      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setAlwaysOnTop(false);
-    }, 250);
-  });
+  ipcMain.handle("window:focus", focusMain);
   // 프로젝트 내보내기/가져오기 (§47 #15) — 네이티브 폴더 선택 + Explorer 열기.
   ipcMain.handle("fs:pick-directory", async () => {
     if (!mainWindow) return null;

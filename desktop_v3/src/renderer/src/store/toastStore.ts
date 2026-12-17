@@ -8,21 +8,22 @@ export interface Toast {
   id: number;
   kind: ToastKind;
   message: string;
+  action?: { label: string; run: () => void };
 }
 
 interface ToastState {
   toasts: Toast[];
   _seq: number;
-  push: (kind: ToastKind, message: string, ttlMs?: number) => void;
+  push: (kind: ToastKind, message: string, ttlMs?: number, action?: Toast["action"]) => void;
   dismiss: (id: number) => void;
 }
 
 export const useToastStore = create<ToastState>((set, get) => ({
   toasts: [],
   _seq: 0,
-  push: (kind, message, ttlMs = 3500) => {
+  push: (kind, message, ttlMs = 3500, action) => {
     const id = get()._seq + 1;
-    set((st) => ({ _seq: id, toasts: [...st.toasts, { id, kind, message }] }));
+    set((st) => ({ _seq: id, toasts: [...st.toasts, { id, kind, message, action }] }));
     window.setTimeout(() => get().dismiss(id), ttlMs);
   },
   dismiss: (id) => set((st) => ({ toasts: st.toasts.filter((t) => t.id !== id) })),
@@ -33,4 +34,7 @@ export const toast = {
   success: (m: string) => useToastStore.getState().push("success", m),
   error: (m: string) => useToastStore.getState().push("error", m),
   info: (m: string) => useToastStore.getState().push("info", m),
+  /** 누를 수 있는 알림 (되돌리기 등) — 읽고 누를 시간을 준다. */
+  action: (m: string, label: string, run: () => void) =>
+    useToastStore.getState().push("info", m, 10_000, { label, run }),
 };

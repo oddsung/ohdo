@@ -163,8 +163,14 @@ def recording_commit(
     steps = [Step(**{k: v for k, v in d.items() if k in fields}) for d in body.steps]
 
     if steps:
+        for s in steps:
+            s.step_code = s.generated_code  # 검토 창은 generated_code 만 고친다 — 고친 내용을 실행한다
         controller = get_recording_controller(app)
         controller.commit_steps(session_id, steps)
+        # 다른 스텝과 같은 누적 형식으로 — 스텝별 실행 코드를 정확히 가려낼 수 있다
+        from api_server.routes.steps import _rebuild_generated_code_chain
+
+        _rebuild_generated_code_chain(service, session_id)
         drop_kernel(app, session_id)  # 녹화로 step 추가 → 캐시 kernel stale
 
     fresh = service.get_session(session_id)

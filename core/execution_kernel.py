@@ -455,7 +455,7 @@ class ExecutionKernel:
                 return StepResult(
                     step_id=step_id,
                     success=False,
-                    error=f"실행 시간 초과 ({t}초). 커널이 재시작되었습니다.",
+                    error=f"실행 시간 초과 ({t}초). 실행을 중단했습니다.",
                     duration_ms=int((time.time() - start_time) * 1000),
                 )
 
@@ -468,7 +468,7 @@ class ExecutionKernel:
                     return StepResult(
                         step_id=step_id,
                         success=False,
-                        error=f"실행 시간 초과 ({t}초). 커널이 재시작되었습니다.",
+                        error=f"실행 시간 초과 ({t}초). 실행을 중단했습니다.",
                         duration_ms=int((time.time() - start_time) * 1000),
                     )
                 continue

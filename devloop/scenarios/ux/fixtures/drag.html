@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><title>작업 보드 테스트</title>
+<style>.col{display:inline-block;vertical-align:top;width:240px;min-height:200px;margin:12px;padding:12px;border:2px dashed #888}
+.card{padding:16px;margin:8px 0;background:#cde;cursor:grab;user-select:none;touch-action:none}</style></head>
+<body style="font-family: sans-serif; padding: 24px">
+  <h1>작업 보드</h1>
+  <div id="todo" class="col" role="group" aria-label="할 일"><b>할 일</b>
+    <div id="card1" class="card" role="button" tabindex="0">견적서 보내기</div>
+    <div id="card2" class="card" role="button" tabindex="0">회의 준비</div></div>
+  <div id="done" class="col" role="group" aria-label="완료"><b>완료</b></div>
+  <p id="msg" style="font-size: 20px"></p>
+  <script>
+    // 포인터 기반 드래그: 누르고 → 8px 넘게 움직이고 → '완료' 위에서 놓아야 옮겨진다.
+    var drag = null, sx = 0, sy = 0, moved = false;
+    document.querySelectorAll(".card").forEach(function (c) {
+      c.addEventListener("pointerdown", function (e) { drag = c; sx = e.clientX; sy = e.clientY; moved = false; e.preventDefault(); });
+    });
+    document.addEventListener("pointermove", function (e) {
+      if (drag && Math.hypot(e.clientX - sx, e.clientY - sy) > 8) { moved = true; drag.style.opacity = 0.5; }
+    });
+    document.addEventListener("pointerup", function (e) {
+      if (!drag) return;
+      var r = document.getElementById("done").getBoundingClientRect(), c = drag; drag = null; c.style.opacity = 1;
+      if (moved && e.clientX > r.left && e.clientX < r.right && e.clientY > r.top && e.clientY < r.bottom) {
+        document.getElementById("done").appendChild(c);
+        document.getElementById("msg").textContent = "이동 완료: " + c.textContent;
+      }
+    });
+  </script>
+</body></html>

@@ -7,7 +7,13 @@ import asyncio
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
-from api_server.deps import drop_kernel, get_app_service, get_kernel, step_result_dict
+from api_server.deps import (
+    drop_kernel,
+    get_app_service,
+    get_kernel,
+    prepare_run,
+    step_result_dict,
+)
 
 router = APIRouter()
 
@@ -75,6 +81,7 @@ async def ws_execute(ws: WebSocket) -> None:
 
     async def _run() -> None:
         try:
+            await asyncio.to_thread(prepare_run, app, service, kernel, session_id)
             await service.run_blocks(
                 session=session,
                 kernel=kernel,

@@ -14,6 +14,19 @@ export interface SessionSummary {
   completed_steps: number;
 }
 
+// core/saved_preview.py — gap: 이 줄 수 뒤에 생략된 줄이 있다
+export interface SavedTable {
+  name: string;
+  columns: string[];
+  rows: string[][];
+  total: number;
+  gap: number | null;
+}
+export interface SavedFile {
+  path: string;
+  tables: SavedTable[];
+}
+
 // core/session_manager.py 의 Step dataclass (asdict) 미러 — Phase B 에서 쓰는 필드만.
 export interface Step {
   step_id: number;
@@ -24,6 +37,13 @@ export interface Step {
   step_code: string;
   required_packages: string[];
   validation_warnings: { kind: string; message: string; line: number }[];
+  execution_result?: {
+    success?: boolean;
+    error?: string | null;
+    output?: string;
+    saved?: SavedFile[]; // 웹 작업에서 방금 저장된 파일의 앞뒤 몇 줄 (이 PC 에서만 표시)
+    check?: "needed" | "ok";
+  } | null;
   captures?: string[]; // 요소/영역 캡처 이미지 절대경로 (handoff §60/§66) — 표시용
 }
 
@@ -116,6 +136,7 @@ export interface PickResult {
   label?: string;
   is_browser_element?: boolean;
   image?: string; // 선택 요소 스크린샷 절대경로 (handoff §66, session_id 줬을 때)
+  can_act?: boolean; // 동작 버튼으로 AI 없이 단계를 만들 수 있는 요소인가
   element_context?: string; // AI 프롬프트용 풍부한 "## 선택된 UI 요소" 컨텍스트 (handoff §67)
   error?: string;
   cancelled?: boolean;
@@ -125,7 +146,30 @@ export interface PendingElement {
   label: string; // 한 줄 라벨 (칩 표시용)
   isBrowser: boolean;
   imagePath?: string; // pick 시 캡처된 요소 스크린샷 경로 (생성 후 step 에 attach)
+  element?: Record<string, unknown>; // 고른 요소 정보 — 동작 버튼이 서버로 되돌려 보낸다
+  canAct?: boolean;
   elementContext?: string; // AI 에 보낼 풍부한 컨텍스트 (없으면 label 폴백, handoff §67)
+}
+
+export type PickAction = "click" | "double_click" | "right_click" | "type" | "drag";
+
+/** 고른 요소 + 동작 → 단계 추가 (AI 호출 없음). drag 는 target(놓을 곳) 필요. */
+export function addActionStep(
+  sessionId: string,
+  action: PickAction,
+  pending: PendingElement,
+  opts: { text?: string; target?: PendingElement } = {},
+): Promise<GenerateResult> {
+  return apiFetch<GenerateResult>(`/sessions/${sessionId}/steps/action`, {
+    method: "POST",
+    body: JSON.stringify({
+      action,
+      element: pending.element ?? {},
+      target: opts.target?.element ?? null,
+      text: opts.text ?? "",
+      image: pending.imagePath ?? null,
+    }),
+  });
 }
 
 export function generateStep(
@@ -192,6 +236,7 @@ export interface CaptureResult {
   path: string;
   width: number;
   height: number;
+  warning?: string | null; // 화면에서 하나로 찾을 수 없는 그림이면 그 이유
 }
 
 /** 드래그한 영역(물리 픽셀)을 grab → 세션 captures 에 PNG 저장. 저장 경로 반환. */
@@ -331,11 +376,66 @@ export async function insertStep(
   );
 }
 
-export function regenerateStep(sessionId: string, stepId: number): Promise<GenerateResult> {
+/** wrongResult: 저장된 값이 틀렸을 때 사용자가 적은 설명 (빈 글 가능). 저장된 값 자체는 보내지 않는다. */
+export function regenerateStep(
+  sessionId: string,
+  stepId: number,
+  wrongResult?: string,
+  userRequest?: string, // 고친 요청 문장 (없으면 원래 요청 그대로)
+): Promise<GenerateResult> {
   return apiFetch<GenerateResult>(`/sessions/${sessionId}/steps/${stepId}/regenerate`, {
     method: "POST",
-    body: JSON.stringify({}),
+    body: JSON.stringify({
+      ...(wrongResult === undefined ? {} : { wrong_result: wrongResult }),
+      ...(userRequest === undefined ? {} : { user_request: userRequest }),
+    }),
   });
+}
+
+/** 단계를 to 번 자리로 옮기기 (끌어다 놓기). */
+export function moveStepTo(sessionId: string, stepId: number, to: number): Promise<unknown> {
+  return apiFetch(`/sessions/${sessionId}/steps/${stepId}/move`, {
+    method: "POST",
+    body: JSON.stringify({ to }),
+  });
+}
+
+export function copyStep(sessionId: string, stepId: number): Promise<{ new_step_id: number }> {
+  return apiFetch(`/sessions/${sessionId}/steps/${stepId}/copy`, { method: "POST" });
+}
+
+export function restoreSession(sessionId: string): Promise<{ session: SessionDetail }> {
+  return apiFetch(`/sessions/${sessionId}/restore`, { method: "POST" });
+}
+
+export type ImageAction = "click" | "double_click" | "right_click" | "type" | "wait";
+
+/** 캡처한 그림을 화면에서 찾아 하는 동작 → 단계 추가 (AI 호출 없음). */
+export function addImageStep(
+  sessionId: string,
+  action: ImageAction,
+  image: string,
+  text = "",
+): Promise<GenerateResult> {
+  return apiFetch<GenerateResult>(`/sessions/${sessionId}/steps/image-action`, {
+    method: "POST",
+    body: JSON.stringify({ action, image, text }),
+  });
+}
+
+/** 첨부를 취소한 캡처 파일 지우기 (단계가 쓰는 그림은 서버가 남긴다). */
+export function deleteCapture(sessionId: string, path: string): Promise<unknown> {
+  const name = path.split(/[\\/]/).pop() ?? "";
+  return apiFetch(`/sessions/${sessionId}/captures/${encodeURIComponent(name)}`, { method: "DELETE" });
+}
+
+/** 저장하기 전의 설정으로 AI 연결 확인. */
+export function testAi(settings: AppSettings): Promise<{ success: boolean; error: string; kind: string; seconds: number }> {
+  return apiFetch("/settings/test-ai", { method: "POST", body: JSON.stringify({ settings }) });
+}
+
+export function confirmSaved(sessionId: string, stepId: number): Promise<{ success: boolean }> {
+  return apiFetch(`/sessions/${sessionId}/steps/${stepId}/confirm-saved`, { method: "POST" });
 }
 
 // ── 프로젝트 내보내기/가져오기 (§47 #15) ─────────────

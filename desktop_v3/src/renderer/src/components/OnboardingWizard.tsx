@@ -12,6 +12,7 @@ import {
   fetchEnvironment,
   switchAiEngine,
 } from "@/api/client";
+import { suggestedName } from "@/lib/session";
 import { useUiStore } from "@/store/uiStore";
 import { toast } from "@/store/toastStore";
 import { currentLang, setLang, type Lang } from "@/i18n";
@@ -40,8 +41,8 @@ function LangPicker() {
       onClick={() => setLang(lang)}
       className={`rounded-md border px-3 py-1.5 text-sm transition-colors ${
         active === lang
-          ? "border-indigo-500 bg-indigo-600/20 text-zinc-100"
-          : "border-zinc-700 text-zinc-400 hover:bg-zinc-800/60"
+          ? "border-indigo-500 bg-indigo-600/20 text-discord-text"
+          : "border-black/10 text-discord-muted hover:bg-discord-card"
       }`}
     >
       {label}
@@ -49,7 +50,7 @@ function LangPicker() {
   );
   return (
     <div>
-      <div className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-zinc-500">
+      <div className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-discord-muted">
         {t("onboarding.chooseLang")}
       </div>
       <div className="flex gap-2">
@@ -70,9 +71,9 @@ function EnvStep() {
   });
   return (
     <div className="space-y-3">
-      <p className="text-sm text-zinc-400">{t("onboarding.envBody")}</p>
+      <p className="text-sm text-discord-muted">{t("onboarding.envBody")}</p>
       {isLoading && (
-        <div className="flex items-center gap-2 py-4 text-sm text-zinc-400">
+        <div className="flex items-center gap-2 py-4 text-sm text-discord-muted">
           <Loader2 className="h-4 w-4 animate-spin" /> {t("env.scanning")}
         </div>
       )}
@@ -82,18 +83,18 @@ function EnvStep() {
         </p>
       )}
       {data?.success && (
-        <div className="space-y-1.5 rounded-lg border border-zinc-800 bg-zinc-900/40 px-3 py-2 text-xs">
+        <div className="space-y-1.5 rounded-lg border border-black/10 bg-discord-card/50 px-3 py-2 text-xs">
           <div className="flex justify-between gap-3">
-            <span className="text-zinc-500">Python</span>
-            <span className="truncate text-right font-mono text-zinc-300">
+            <span className="text-discord-muted">Python</span>
+            <span className="truncate text-right font-mono text-discord-text">
               {data.python_version ?? data.system_info?.python_version ?? "—"}
             </span>
           </div>
           {data.cli_ai && (
             <div className="flex justify-between gap-3">
-              <span className="text-zinc-500">{t("env.cliAi", { command: data.cli_ai.command })}</span>
+              <span className="text-discord-muted">{t("env.cliAi", { command: data.cli_ai.command })}</span>
               <span
-                className={data.cli_ai.installed ? "text-emerald-400/90" : "text-red-400/90"}
+                className={data.cli_ai.installed ? "text-discord-green" : "text-red-400/90"}
               >
                 {data.cli_ai.installed ? t("env.installed") : t("env.notInstalled")}
               </span>
@@ -101,10 +102,10 @@ function EnvStep() {
           )}
           {data.packages && (
             <div className="flex justify-between gap-3">
-              <span className="text-zinc-500">{t("env.packages")}</span>
+              <span className="text-discord-muted">{t("env.packages")}</span>
               <span
                 className={
-                  data.packages.all_required_installed ? "text-emerald-400/90" : "text-red-400/90"
+                  data.packages.all_required_installed ? "text-discord-green" : "text-red-400/90"
                 }
               >
                 {data.packages.all_required_installed
@@ -124,6 +125,7 @@ function EnvStep() {
 
 function EngineStep() {
   const { t } = useTranslation();
+  const setSettingsOpen = useUiStore((s) => s.setSettingsOpen);
   const qc = useQueryClient();
   const { data, isLoading } = useQuery({ queryKey: ["aiEngines"], queryFn: fetchAiEngines });
   const mut = useMutation({
@@ -132,7 +134,7 @@ function EngineStep() {
       qc.invalidateQueries({ queryKey: ["aiEngines"] });
       qc.invalidateQueries({ queryKey: ["settings"] });
       const e = data?.engines.find((x) => x.name === name);
-      toast.success(t("engine.switched", { name: e?.display_name ?? name }));
+      toast.success(t("engine.switched", { name: t(`settings.engine.${name}`, e?.display_name ?? name) }));
     },
     onError: (e: Error) => toast.error(t("engine.switchFailed", { message: e.message })),
   });
@@ -140,14 +142,14 @@ function EngineStep() {
   const current = data?.current ?? engines.find((e) => e.is_current)?.name ?? null;
   return (
     <div className="space-y-3">
-      <p className="text-sm text-zinc-400">{t("onboarding.engineBody")}</p>
+      <p className="text-sm text-discord-muted">{t("onboarding.engineBody")}</p>
       {isLoading && (
-        <div className="flex items-center gap-2 py-4 text-sm text-zinc-400">
+        <div className="flex items-center gap-2 py-4 text-sm text-discord-muted">
           <Loader2 className="h-4 w-4 animate-spin" />
         </div>
       )}
       {!isLoading && engines.length === 0 && (
-        <p className="text-sm text-amber-400/90">{t("onboarding.noEngines")}</p>
+        <p className="text-sm text-discord-text">{t("onboarding.noEngines")}</p>
       )}
       <div className="space-y-1.5">
         {engines.map((e) => {
@@ -160,18 +162,26 @@ function EngineStep() {
               onClick={() => mut.mutate(e.name)}
               className={`flex w-full items-center justify-between gap-2 rounded-md border px-3 py-2 text-left text-sm transition-colors ${
                 selected
-                  ? "border-indigo-500 bg-indigo-600/20 text-zinc-100"
-                  : "border-zinc-700 text-zinc-300 hover:bg-zinc-800/60"
+                  ? "border-indigo-500 bg-indigo-600/20 text-discord-text"
+                  : "border-black/10 text-discord-text hover:bg-discord-card"
               }`}
             >
               <span className="truncate">
-                {e.display_name}
+                {t(`settings.engine.${e.name}`, e.display_name)}
+                <span className="block text-xs text-discord-muted">{t(`settings.engineHint.${e.name}`, "")}</span>
                 {e.available ? "" : ` (${t("engine.unavailable")})`}
               </span>
-              {selected && <Check className="h-4 w-4 shrink-0 text-indigo-300" />}
+              {selected && <Check className="h-4 w-4 shrink-0 text-primary" />}
             </button>
           );
         })}
+      </div>
+      {/* 키를 넣거나 연결을 확인하지 않으면 첫 요청부터 실패한다 */}
+      <div className="rounded-lg bg-discord-card/60 px-3 py-2 text-sm text-discord-text">
+        <p>{t("onboarding.engineCheck")}</p>
+        <Button size="sm" variant="secondary" className="mt-2" onClick={() => setSettingsOpen(true)} data-testid="onboarding-settings">
+          {t("onboarding.openSettings")}
+        </Button>
       </div>
     </div>
   );
@@ -189,10 +199,7 @@ export function OnboardingWizard({ onClose }: { onClose: () => void }) {
   };
 
   const createMut = useMutation({
-    mutationFn: () => {
-      const stamp = new Date().toISOString().slice(5, 16).replace("T", " ");
-      return createSession(t("sidebar.newSessionName", { stamp }));
-    },
+    mutationFn: () => createSession(suggestedName()),
     onSuccess: (s) => {
       qc.invalidateQueries({ queryKey: ["sessions"] });
       selectSession(s.session_id);
@@ -212,9 +219,9 @@ export function OnboardingWizard({ onClose }: { onClose: () => void }) {
 
   return (
     <div className="fixed inset-0 z-[55] flex items-center justify-center bg-black/60 animate-in fade-in duration-150">
-      <div className="flex max-h-[85vh] w-[min(520px,92vw)] flex-col overflow-hidden rounded-xl border border-zinc-700 bg-zinc-950 shadow-2xl">
-        <div className="flex items-center justify-between border-b border-zinc-800 px-4 py-3">
-          <h2 className="text-sm font-semibold text-zinc-100">{titles[step]}</h2>
+      <div className="flex max-h-[85vh] w-[min(520px,92vw)] flex-col overflow-hidden rounded-xl border border-black/10 bg-discord-bg shadow-2xl">
+        <div className="flex items-center justify-between border-b border-black/10 px-4 py-3">
+          <h2 className="text-sm font-semibold text-discord-text">{titles[step]}</h2>
           <Button
             size="icon"
             variant="ghost"
@@ -229,7 +236,7 @@ export function OnboardingWizard({ onClose }: { onClose: () => void }) {
         <div className="flex-1 overflow-y-auto px-4 py-4">
           {step === 0 && (
             <div className="space-y-4">
-              <p className="text-sm text-zinc-300">{t("onboarding.welcomeBody")}</p>
+              <p className="text-sm text-discord-text">{t("onboarding.welcomeBody")}</p>
               <LangPicker />
             </div>
           )}
@@ -237,7 +244,7 @@ export function OnboardingWizard({ onClose }: { onClose: () => void }) {
           {step === 2 && <EngineStep />}
           {step === 3 && (
             <div className="space-y-4">
-              <p className="text-sm text-zinc-300">{t("onboarding.finishBody")}</p>
+              <p className="text-sm text-discord-text">{t("onboarding.finishBody")}</p>
               <Button
                 variant="default"
                 disabled={createMut.isPending}
@@ -250,8 +257,8 @@ export function OnboardingWizard({ onClose }: { onClose: () => void }) {
           )}
         </div>
 
-        <div className="flex items-center justify-between border-t border-zinc-800 px-4 py-3">
-          <span className="text-xs text-zinc-500">{t("onboarding.step", { n: step + 1, total: TOTAL })}</span>
+        <div className="flex items-center justify-between border-t border-black/10 px-4 py-3">
+          <span className="text-xs text-discord-muted">{t("onboarding.step", { n: step + 1, total: TOTAL })}</span>
           <div className="flex items-center gap-2">
             {step > 0 && (
               <Button variant="ghost" size="sm" onClick={() => setStep((s) => s - 1)}>
@@ -260,7 +267,7 @@ export function OnboardingWizard({ onClose }: { onClose: () => void }) {
             )}
             {!isLast ? (
               <>
-                <Button variant="ghost" size="sm" className="text-zinc-500" onClick={finish}>
+                <Button variant="ghost" size="sm" className="text-discord-muted" onClick={finish}>
                   {t("onboarding.skip")}
                 </Button>
                 <Button variant="default" size="sm" onClick={() => setStep((s) => s + 1)}>
