@@ -99,7 +99,9 @@ def windows() -> dict:
 
 def processes() -> list:
     """{pid, ppid, name, created, cmd} — 정리·자동화 Chrome 판별용."""
+    # 출력을 UTF-8 로 고정 — 안 하면 명령줄에 한글이 있을 때 디코딩이 깨진다 (실측 2026-12-17)
     ps = (
+        "[Console]::OutputEncoding=[Text.Encoding]::UTF8; "
         "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,"
         "@{n='Created';e={$_.CreationDate.ToString('o')}},CommandLine | ConvertTo-Json -Compress"
     )
@@ -108,11 +110,10 @@ def processes() -> list:
         capture_output=True,
         text=True,
         encoding="utf-8",
+        errors="replace",
     )
-    try:
-        data = json.loads(r.stdout or "[]")
-    except ValueError:
-        return []
+    # 빈 목록으로 넘기면 격리 점검이 틀리고 테스트 Chrome 이 남는다 — 읽지 못하면 그대로 오류로 멈춘다
+    data = json.loads(r.stdout)
     return [
         {
             "pid": d["ProcessId"],

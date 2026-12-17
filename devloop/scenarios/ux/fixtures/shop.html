@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><title>가격 비교 테스트</title></head>
+<body style="font-family:sans-serif;padding:24px">
+  <h1>무선 마우스 검색 결과</h1><div id="list">불러오는 중...</div>
+  <script>
+    // 실제 쇼핑몰처럼 늦게 그려지고, 할인 전 가격·배송비가 함께 보인다.
+    var P = [["가온 M1", 32900, 25900], ["나래 무소음", 0, 18900], ["다온 프로", 59000, 47500], ["라온 미니", 0, 12400],
+      ["마루 게이밍", 89000, 69800], ["바름 버티컬", 0, 33000], ["사이 블루투스", 27000, 21500], ["아람 슬림", 0, 15900],
+      ["자람 듀얼", 45000, 38700], ["차오름 라이트", 0, 9900], ["카온 맥스", 0, 5500], ["타래 베이직", 0, 4900]];
+    var won = function (n) { return n.toLocaleString("en-US") + "원"; };
+    setTimeout(function () {
+      document.getElementById("list").innerHTML = P.map(function (p) {
+        return '<div class="item" style="padding:6px"><a class="name" href="#">' + p[0] + "</a> " +
+          (p[1] ? '<del class="before">' + won(p[1]) + "</del> " : "") +
+          '<strong class="price">' + won(p[2]) + '</strong> <span class="ship">배송비 3,000원</span></div>';
+      }).join("");
+    }, 1500);
+  </script>
+</body></html>

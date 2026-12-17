@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><title>동적 입력 폼 테스트</title>
+<style>.f{display:inline-block;width:260px;margin:10px;padding:8px;border:1px solid #ccc}</style></head>
+<body style="font-family:sans-serif;padding:24px">
+  <h1>고객 등록</h1><button id="start">시작</button>
+  <div id="form"></div><p id="msg" style="font-size:20px"></p>
+  <script>
+    // 제출할 때마다 입력칸의 위치와 id 가 바뀐다 — 라벨로 찾아야 한다 (RPA 연습 사이트와 같은 방식).
+    var L = ["이름", "회사", "직급", "주소", "이메일", "전화번호"], rows = [], total = 4;
+    function rid() { return "f" + Math.random().toString(36).slice(2, 9); }
+    function draw() {
+      var html = L.slice().sort(function () { return Math.random() - 0.5; }).map(function (l) {
+        var id = rid(); return '<div class="f"><label for="' + id + '">' + l + '</label><br><input id="' + id + '" data-l="' + l + '"></div>';
+      }).join("");
+      document.getElementById("form").innerHTML = html + '<div><button id="submit">제출</button></div>';
+      document.getElementById("submit").onclick = function () {
+        var r = {}; document.querySelectorAll("#form input").forEach(function (i) { r[i.dataset.l] = i.value.trim(); });
+        rows.push(r);
+        if (rows.length >= total) {
+          document.getElementById("form").innerHTML = "";
+          document.getElementById("msg").textContent = "등록 완료: " + rows.map(function (x) { return L.map(function (l) { return x[l]; }).join("|"); }).join(" / ");
+        } else draw();
+      };
+    }
+    document.getElementById("start").onclick = function () { rows = []; this.disabled = true; draw(); };
+  </script>
+</body></html>
