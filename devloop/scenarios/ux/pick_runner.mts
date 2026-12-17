@@ -2,7 +2,7 @@
 // 단계: { say, pick?: {window, key}, run?: true(이 단계까지 전체 실행해 대상 앱을 띄움) }
 // 주의: 실제 마우스/키보드를 사용한다.
 import { spawnSync } from "child_process";
-import { readFileSync, rmSync, writeFileSync } from "fs";
+import { readdirSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { join } from "path";
 import { _electron as electron, type Page } from "playwright";
 import {
@@ -11,12 +11,13 @@ import {
 
 interface Target { window: string; key: string }
 // via: 선택 전에 (F3 일시정지 상태로) 눌러 펼치는 대상들. reset: 최종 실행 전 사용자가 연 창 정리 명령.
+// run1: 만든 단계를 바로 '이 단계 실행' 으로 돌리고, 실패하면 사용자처럼 재생성한다(2회까지).
 // act: 채팅 대신 동작 버튼으로 만든다 (dropOn: 드래그해서 놓을 곳)
-interface Step { record?: string[]; act?: string; text?: string; dropOn?: Target; say: string; pick?: Target & { via?: Target[] }; run?: boolean }
+interface Step { record?: string[]; act?: string; text?: string; dropOn?: Target; say: string; pick?: Target & { via?: Target[] }; run?: boolean; run1?: boolean }
 interface ApiInfo { baseUrl: string; token: string }
 interface StepLite {
   step_id: number; status: string; generated_code?: string; ai_description?: string;
-  execution_result?: { finished_at?: string; error?: string } | null;
+  execution_result?: { finished_at?: string; error?: string; output?: string } | null;
 }
 const STEPS: Step[] = JSON.parse(readFileSync(process.env.UX_PROMPTS || "", "utf8"));
 const REPORT = process.env.UX_REPORT || "pick_report.json";
@@ -35,11 +36,30 @@ async function waitFor(p: () => Promise<boolean>, ms: number, label: string): Pr
   return false;
 }
 
+// 조회(GET)는 연결이 한 번 끊겨도 다시 시도하고 원인을 남긴다 (실측 2026-12-17 "fetch failed", 앱은 살아 있었음)
+async function fetchRetry(url: string, init: RequestInit): Promise<Response> {
+  for (let n = 1; ; n++) {
+    try { return await fetch(url, init); } catch (e) {
+      log(`  연결 실패 ${n}: ${(e as Error).message} / ${String((e as Error).cause)}`);
+      const port = new URL(url).port;
+      const ns = spawnSync("netstat", ["-ano", "-p", "tcp"], { encoding: "utf8" }).stdout.split(/\r?\n/);
+      log(`  ${port} 상태: ${ns.filter((l) => l.includes(`:${port} `) && /LISTEN/.test(l)).join(" | ") || "듣고 있지 않음"}`);
+      if (init.method !== "GET" || n >= 4) throw e;
+      await sleep(1500);
+    }
+  }
+}
+
 async function main(): Promise<number> {
-  const app = await electron.launch({
-    executablePath: electronBinary(), args: [DESKTOP_MAIN_ENTRY], cwd: DESKTOP_V3_DIR,
-    env: cleanElectronEnv({ OHDO_PYTHON: VENV_PYTHON, OHDO_PROJECT_ROOT: REPO_ROOT }),
-  });
+  // UX_APP: 포장된 앱(ohdo.exe)으로 같은 시나리오를 돌린다 — UX_USER_DATA 는 테스트 전용 사용자 폴더
+  const packaged = process.env.UX_APP || "";
+  if (packaged && !process.env.UX_USER_DATA) throw new Error("UX_USER_DATA 필요 (사용자 폴더 보호)");
+  const app = await electron.launch(packaged
+    ? { executablePath: packaged, args: [`--user-data-dir=${process.env.UX_USER_DATA}`], env: cleanElectronEnv(), timeout: 90_000 }
+    : {
+        executablePath: electronBinary(), args: [DESKTOP_MAIN_ENTRY], cwd: DESKTOP_V3_DIR,
+        env: cleanElectronEnv({ OHDO_PYTHON: VENV_PYTHON, OHDO_PROJECT_ROOT: REPO_ROOT }),
+      });
   // 서버 경고(요소 조회 실패 등)를 테스트 로그에 남긴다
   for (const ch of [app.process().stdout, app.process().stderr])
     ch?.on("data", (b: Buffer) => {
@@ -48,6 +68,7 @@ async function main(): Promise<number> {
   const picks: object[] = [];
   const attempts: string[][] = [];
   const toasts: string[] = [];
+  const first: { step: number; tries: number; ok: boolean; failed: { code?: string; output?: string; error: string }[] }[] = [];
   let sid = "";
   let info: ApiInfo | null = null;
   let problem = "";
@@ -67,7 +88,7 @@ async function main(): Promise<number> {
     )) as ApiInfo | null;
     if (!info) throw new Error("브리지 미연결");
     const call = async (path: string, body?: object) => {
-      const r = await fetch(`${info!.baseUrl}${path}`, {
+      const r = await fetchRetry(`${info!.baseUrl}${path}`, {
         method: body ? "POST" : "GET",
         headers: { Authorization: `Bearer ${info!.token}`, "Content-Type": "application/json" },
         body: body ? JSON.stringify(body) : undefined,
@@ -98,7 +119,7 @@ async function main(): Promise<number> {
       await win.getByRole("button", { name: /전체 실행|Run all/ }).first().click();
       const done = await waitFor(
         async () => (await steps()).every((s) => (s.execution_result?.finished_at ?? "") >= since),
-        300_000, "전체 실행",
+        STEPS.length > 8 ? 900_000 : 300_000, "전체 실행",
       );
       await sleep(1200);
       toasts.push(...(await win.locator("[data-sonner-toast]").allInnerTexts().catch(() => [])));
@@ -107,6 +128,42 @@ async function main(): Promise<number> {
       for (const s of await steps())
         if (s.status === "failed") log(`  STEP ${s.step_id} 오류: ${(s.execution_result?.error ?? "").trim().slice(-500)}`);
       return done;
+    };
+
+    const cardOf = (id: number) =>
+      win.locator("div.group").filter({ has: win.getByText(`STEP ${id}`, { exact: true }) }).first();
+    const regenerate = async (id: number) => {
+      log(`⟳ STEP ${id} 재생성`);
+      const card = cardOf(id);
+      await card.scrollIntoViewIfNeeded();
+      await card.hover();
+      await card.getByTitle(/재생성|Regenerate/).click();
+      const ok = await waitFor(async () => {
+        const n = (await steps()).find((x) => x.step_id === id);
+        return !!n && n.execution_result == null;
+      }, 240_000, "재생성");
+      await sleep(1500);
+      return ok;
+    };
+    // 방금 만든 단계만 실행 (사용자가 카드의 실행 버튼을 누르는 것)
+    const runNew = async (index: number) => {
+      const id = (await steps())[index].step_id;
+      const failed: { code?: string; output?: string; error: string }[] = []; // 실패한 시도의 코드·오류 (원인 분석용)
+      for (let t = 0; t < 3; t++) {
+        const since = stamp();
+        const card = cardOf(id);
+        await card.scrollIntoViewIfNeeded();
+        await card.hover();
+        await card.getByTitle(/이 step 실행|Run this step/i).click();
+        const done = await waitFor(
+          async () => ((await steps())[index].execution_result?.finished_at ?? "") >= since, 300_000, `단계 ${index + 1} 실행`);
+        const s = (await steps())[index];
+        const error = (s.execution_result?.error ?? "").trim();
+        if (error) failed.push({ code: s.generated_code, output: s.execution_result?.output, error });
+        log(`  실행 ${t + 1}: ${s.status}${error ? ` — ${error.split(/\r?\n/).filter((l) => !/chromedriver!|KERNEL32!|ntdll!/.test(l)).join("\n").slice(-700)}` : ""}`);
+        if (done && s.status === "completed") { first.push({ step: index + 1, tries: t + 1, ok: true, failed }); return; }
+        if (t === 2 || !done || !(await regenerate(id))) { first.push({ step: index + 1, tries: t + 1, ok: false, failed }); return; }
+      }
     };
 
     for (const [i, s] of STEPS.entries()) {
@@ -129,6 +186,10 @@ async function main(): Promise<number> {
         continue;
       }
       if (s.pick) {
+        if (s.run1) {
+          const d = spawnSync(VENV_PYTHON, [join(DEVLOOP_DIR, "scenarios/ux/pick_click.py"), "dismiss", s.pick.window], { encoding: "utf8" });
+          if (d.stdout?.trim()) log(`  ${d.stdout.trim()}`);
+        }
         const btn = win.getByTitle(/UI 요소 선택|UI element/i).first();
         let attached = "";
         for (let a = 1; a <= 2 && !attached; a++) {
@@ -198,10 +259,13 @@ async function main(): Promise<number> {
       if (!ok) throw new Error(`단계 ${i + 1} 생성 실패`);
       await sleep(1500);
       if (s.run) await runAll(`${i + 1}단계까지`);
+      if (s.run1) await runNew(i);
     }
 
     // 녹화하면서 만들어진 파일을 지워, 재실행이 만든 결과만 판정한다
     if (process.env.UX_REMOVE) rmSync(process.env.UX_REMOVE, { force: true });
+    if (process.env.UX_CLEAR_DIR)
+      for (const f of readdirSync(process.env.UX_CLEAR_DIR)) rmSync(join(process.env.UX_CLEAR_DIR, f), { force: true, recursive: true });
     if (process.env.UX_RESET) {
       const r = spawnSync(VENV_PYTHON, [process.env.UX_RESET], { encoding: "utf8" });
       log(`창 정리: ${((r.stdout || "") + (r.stderr || "")).trim().slice(-200)}`);
@@ -212,16 +276,7 @@ async function main(): Promise<number> {
     for (let t = 0; t < 2; t++) {
       const f = (await steps()).find((s) => s.status === "failed");
       if (!f) break;
-      log(`⟳ STEP ${f.step_id} 재생성`);
-      const card = win.locator("div.group").filter({ has: win.getByText(`STEP ${f.step_id}`, { exact: true }) }).first();
-      await card.hover();
-      await card.getByTitle(/재생성|Regenerate/).click();
-      const ok = await waitFor(async () => {
-        const n = (await steps()).find((s) => s.step_id === f.step_id);
-        return !!n && n.execution_result == null;
-      }, 240_000, "재생성");
-      if (!ok) break;
-      await sleep(1500);
+      if (!(await regenerate(f.step_id))) break;
       await runAll(`재생성 ${t + 1} 후`);
       attempts.push((await steps()).map((s) => s.status));
     }
@@ -235,7 +290,7 @@ async function main(): Promise<number> {
     const r = await fetch(`${info.baseUrl}/sessions/${sid}`, { headers: { Authorization: `Bearer ${info.token}` } });
     if (r.ok) session = (await r.json()).session;
   }
-  writeFileSync(REPORT, JSON.stringify({ engine: ENGINE, sid, problem, picks, attempts, toasts, session }, null, 2));
+  writeFileSync(REPORT, JSON.stringify({ engine: ENGINE, sid, app: packaged || "dev", problem, picks, attempts, toasts, first, session }, null, 2));
   await app.close();
   return problem ? 1 : 0;
 }

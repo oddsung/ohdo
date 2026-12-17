@@ -27,7 +27,7 @@ def find(title: str, key: str):
         for w in auto.GetRootControl().GetChildren():
             if not re.search(title, w.Name or "") or "ohdo" in (w.Name or "").lower():
                 continue
-            for c, _ in auto.WalkControl(w, maxDepth=25):
+            for c, _ in auto.WalkControl(w, maxDepth=40):
                 hit = c.Name == key[5:] if key.startswith("name:") else c.AutomationId == key
                 r = c.BoundingRectangle
                 hit = hit and c.ControlTypeName == f"{kind}Control" if kind else hit
@@ -53,9 +53,16 @@ def click(ctrl) -> str:
 
     import pyautogui
 
-    r = ctrl.BoundingRectangle
-    x, y = (r.left + r.right) // 2, (r.top + r.bottom) // 2
     top = ctrl.GetTopLevelControl()
+    r, box = ctrl.BoundingRectangle, top.BoundingRectangle
+    if not (box.top < r.top and r.bottom < box.bottom and box.left <= r.left and r.right <= box.right):
+        try:  # 화면 밖이면 사용자가 스크롤해서 찾는 것을 대신한다
+            ctrl.GetPattern(auto.PatternId.ScrollItemPattern).ScrollIntoView()
+            time.sleep(1)
+            r = ctrl.BoundingRectangle
+        except Exception as e:
+            print(f"스크롤 실패: {e}")
+    x, y = (r.left + r.right) // 2, (r.top + r.bottom) // 2
     want = wintypes.DWORD()
     u = ctypes.windll.user32
     u.GetWindowThreadProcessId(top.NativeWindowHandle, ctypes.byref(want))
@@ -122,7 +129,25 @@ def focus(x: int, y: int) -> int:
     return 0
 
 
+def dismiss(title: str) -> int:
+    """크롬의 '비밀번호 변경'(유출된 비밀번호) 경고를 사용자처럼 '확인' 으로 닫는다 — 떠 있으면 화면을 막는다."""
+    for w in auto.GetRootControl().GetChildren():
+        if not re.search(title, w.Name or "") or not (w.ClassName or "").startswith("Chrome"):
+            continue
+        found = [c for c, _ in auto.WalkControl(w, maxDepth=12)]
+        if any("비밀번호 변경" in (c.Name or "") for c in found):
+            for c in found:
+                if c.ControlTypeName == "ButtonControl" and c.Name == "확인":
+                    c.GetInvokePattern().Invoke()
+                    print("크롬 비밀번호 경고를 닫음")
+                    time.sleep(1)
+                    return 0
+    return 0
+
+
 def main() -> int:
+    if sys.argv[1] == "dismiss":
+        return dismiss(sys.argv[2])
     if sys.argv[1] == "focus":
         return focus(int(sys.argv[2]), int(sys.argv[3]))
     if sys.argv[1] == "seq":

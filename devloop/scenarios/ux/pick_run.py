@@ -10,6 +10,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -17,6 +18,7 @@ import time
 
 import run as R
 import scenarios as S
+import site_cases
 import work_cases
 
 W = S.W
@@ -280,6 +282,7 @@ SCENARIOS = {
         "check": _file_is("pick_mixed.txt", "확인 완료: 46250"),
     },
     **work_cases.SCENARIOS,
+    **site_cases.SCENARIOS,
 }
 SCENARIOS["alt_download_sort"] = {
     **SCENARIOS["work_download_sort"],
@@ -336,6 +339,10 @@ def run_once(name: str, idx: int) -> dict:
     pre = R.snapshot()
     if sc.get("requires") == "no_notepad" and pre["notepads"]:
         return {**result, "skipped": "메모장 창이 열려 있음"}
+    titles = {s["pick"]["window"] for s in sc["steps"] if s.get("pick")} if sc.get("site") else set()
+    mine = [v["title"] for v in pre["windows"].values() if any(re.search(t, v["title"]) for t in titles)]
+    if mine:
+        return {**result, "skipped": f"같은 사이트를 연 창이 이미 있음 (사용자 창 보호): {mine[:2]}"}
     since = dt.datetime.now()
     prompts, report_file = base.with_suffix(".prompts.json"), base.with_suffix(".report.json")
     prompts.write_text(json.dumps(sc["steps"], ensure_ascii=False), encoding="utf-8")
@@ -359,12 +366,14 @@ def run_once(name: str, idx: int) -> dict:
                 if sc.get("remove_before_run")
                 else "",
                 "UX_RESET": str(R.HERE / sc["reset"]) if sc.get("reset") else "",
+                # 만드는 동안 생긴 결과를 지우고, 처음부터 다시 실행한 결과만 채점한다
+                "UX_CLEAR_DIR": str(S.WORK) if sc.get("site") else "",
             },
             capture_output=True,
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=1500,
+            timeout=5400 if sc.get("site") else 1500,
         )
         result["driver_log"] = (drv.stdout + drv.stderr)[-6000:]
     finally:
@@ -375,7 +384,7 @@ def run_once(name: str, idx: int) -> dict:
     time.sleep(2)
     report = json.loads(report_file.read_text(encoding="utf-8")) if report_file.exists() else {}
     post, procs = R.snapshot(), R.processes()
-    for k in ("problem", "picks", "attempts", "toasts"):
+    for k in ("problem", "picks", "attempts", "toasts", "first", "app"):
         result[k] = report.get(k)
     result["steps"] = [
         {
