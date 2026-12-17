@@ -42,7 +42,11 @@ If you want **inspectable, portable, repeatable Python** with a per-step build l
 - **Element picker** — click any on-screen widget to auto-generate selector code (auto-routes to desktop UI Automation or Selenium per target)
 - **Desktop + browser** — pywinauto (Windows UIA), Selenium (Chrome/Edge), pyautogui (coordinate fallback)
 - **Session persistence + import/export** — package a session into a runnable folder (`main.py` + `requirements.txt` + `run.bat`) and ship it to another machine
-- **Locally executed** — your screens, prompts, and outputs stay on your machine (only the LLM prompt itself goes to your chosen provider)
+- **Locally executed** — automation runs on your machine, and sessions, screen captures, and results are stored locally. Only the prompt goes to your chosen AI provider. It contains:
+  - your request, the code of earlier steps, and details of any UI element you picked
+  - for files named by full path in your request: Excel header rows and `{placeholder}` names (never cell values or body text)
+  - when you regenerate a failed step: its output and error with actual values masked, plus, if it failed while reading Excel, the header rows of workbooks in the folder you named
+  - masking is automatic and may not catch everything, so avoid typing sensitive values into requests or code
 
 > **Heads up**: ohdo is **Windows-only** today (Win32 / UWP / browsers running on Windows).
 > Support for macOS / Linux desktops is not on the near-term roadmap.

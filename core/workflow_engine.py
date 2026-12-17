@@ -7,6 +7,7 @@
 """
 
 import ctypes
+import importlib.util
 import logging
 import os
 import re
@@ -19,6 +20,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from .automation_shim import AUTOMATION_HELPERS_SRC, PUBLIC_HELPERS
+from .package_names import PIP_NAMES
 
 # 비주얼 오버레이 스크립트 경로
 _OVERLAY_SCRIPT = Path(__file__).parent / "visual_overlay.py"
@@ -140,23 +142,19 @@ class CodeSandbox:
             "codecs",
         }
 
-        # 내부 모듈명 -> pip 설치 패키지명 매핑
-        self._pip_name_map = {
-            "cv2": "opencv-python",
-            "PIL": "Pillow",
-            "pil": "Pillow",
-            "bs4": "beautifulsoup4",
-            "yaml": "PyYAML",
-            "sklearn": "scikit-learn",
-            "dotenv": "python-dotenv",
-            "win32com": "pywin32",
-            "win32api": "pywin32",
-            "win32gui": "pywin32",
-            "pythoncom": "pywin32",
-            "uiautomation": "uiautomation",
-            "webdriver_manager": "webdriver-manager",
-            "playwright": "playwright",
-        }
+
+    def _missing_modules(self, modules: set) -> list:
+        """실행에 쓰는 파이썬에서 찾을 수 없는 모듈."""
+        if self.python_exe == sys.executable:
+            return [m for m in sorted(modules) if importlib.util.find_spec(m) is None]
+        probe = (
+            "import importlib.util as u, sys; "
+            "print(*[m for m in sys.argv[1:] if u.find_spec(m) is None])"
+        )
+        r = subprocess.run(
+            [self.python_exe, "-c", probe, *sorted(modules)], capture_output=True, text=True
+        )
+        return r.stdout.split()
 
     def _install_missing_packages(self, code: str) -> Optional[str]:
         """
@@ -168,32 +166,15 @@ class CodeSandbox:
         # 1. 코드에서 import 모듈 추출
         imports = set()
         for match in re.finditer(r"^(?:import|from)\s+([a-zA-Z0-9_]+)", code, re.MULTILINE):
-            pkg_name = match.group(1).lower()
-            if pkg_name not in self._stdlib:
+            pkg_name = match.group(1)
+            if pkg_name.lower() not in self._stdlib:
                 imports.add(pkg_name)
 
         if not imports:
             return None
 
-        # 2. 필요한 패키지의 pip 설치 이름 매핑
-        required_packages = {self._pip_name_map.get(pkg, pkg) for pkg in imports}
-        missing_packages = []
-
-        # 3. 설치 여부 확인
-        # pkg_resources를 이용해 확인 (경량화된 방법)
-        try:
-            import pkg_resources
-
-            installed_packages = {pkg.key for pkg in pkg_resources.working_set}
-
-            for pkg in required_packages:
-                # 패키지 이름은 소문자로 비교 (-와 _ 혼용 주의)
-                canonical_pkg = pkg.lower().replace("_", "-")
-                if not any(inst.replace("_", "-") == canonical_pkg for inst in installed_packages):
-                    missing_packages.append(pkg)
-        except ImportError:
-            # pkg_resources를 사용할 수 없는 경우 모두 설치 시도
-            missing_packages = list(required_packages)
+        # 2. 실제로 import 할 수 없는 것만 골라 pip 설치 이름으로 바꾼다
+        missing_packages = sorted({PIP_NAMES.get(m, m) for m in self._missing_modules(imports)})
 
         # frozen(PyInstaller) 브리지 자체가 인터프리터인 경우 pip 사용 불가 — 번들에
         # 자동화 패키지가 이미 동봉돼 있고, 동결 환경에 pip 설치도 불가능하다 (handoff §92).
@@ -949,6 +930,7 @@ def extract_library_block(session) -> str:
 _ESSENTIAL_LIBRARY_IMPORTS = (
     "import time",
     "import os",
+    "import re",
     "import subprocess",
     "import ctypes",
     "import ctypes.wintypes",
@@ -1406,6 +1388,38 @@ def fix_hallucinated_imports(code: str) -> str:
     return out
 
 
+def _is_own_step_code(step: dict, prev_step: dict, recomputed: str) -> bool:
+    """저장된 step_code 가 **이 스텝만의** 코드인가 (앞 스텝까지 누적된 옛 데이터가 아니라).
+
+    맞으면 diff 보다 먼저 쓴다. diff 는 두 가지로 틀린다(실측):
+    - 앞 스텝이 재생성돼 축약 형태면 누적 코드 전체를 새 코드로 본다 → 앞 동작을 모두 재실행
+    - 녹화처럼 스텝끼리 비슷하면 같은 줄을 중복으로 지운다 → ``exe='…',`` 같은 조각만 남아
+      아무것도 하지 않고 '완료' 로 표시된다
+    """
+    code = (step.get("step_code") or "").strip()
+    generated = (step.get("generated_code") or "").rstrip()
+    if not code or not generated.endswith(code):
+        return False
+    if len(generated) > len(code):
+        before = generated[: -len(code)]
+        # 앞에 import 말고 다른 코드가 더 있으면 step_code 는 누적본이 아니다
+        if any(
+            ln.strip() and not ln.lstrip().startswith(("import ", "from ", "#"))
+            for ln in before.splitlines()
+        ):
+            return True
+        if len(code) < len(recomputed):
+            return True
+    # 누적본은 앞 스텝의 코드를 거의 그대로 품고 있다
+    prev = [ln.strip() for ln in (prev_step.get("step_code") or "").splitlines() if ln.strip()]
+    if not prev:
+        return False
+    if len([ln for ln in code.splitlines() if ln.strip()]) <= len(prev):
+        return True  # 앞 스텝보다 길지 않으면 앞 스텝을 품고 있을 수 없다
+    mine = {ln.strip() for ln in code.splitlines()}
+    return sum(ln in mine for ln in prev) < 0.8 * len(prev)
+
+
 def extract_step_delta_code(step: dict, prev_step: dict | None = None) -> str:
     """
     스텝의 델타 코드를 반환합니다.
@@ -1471,7 +1485,14 @@ def extract_step_delta_code(step: dict, prev_step: dict | None = None) -> str:
         if prev_generated:
             _, prev_body = extract_imports(prev_generated)
             _, curr_body = extract_imports(generated_code)
+            if not step_code and curr_body.strip() == prev_body.strip():
+                # 이 스텝이 더한 코드가 없다 — extract_code_delta 는 이때 누적 코드 전체를
+                # 돌려주므로, 빈 스텝이 앞 동작을 전부 다시 하고 '완료' 로 표시됐다(실측).
+                return ""
             recomputed = _ecd(curr_body, prev_body)
+            own = _sd(_uwm(step_code)) if step_code else ""
+            if own and _is_compilable(own) and _is_own_step_code(step, prev_step, recomputed):
+                return own
             if recomputed:
                 if _is_compilable(recomputed):
                     return recomputed

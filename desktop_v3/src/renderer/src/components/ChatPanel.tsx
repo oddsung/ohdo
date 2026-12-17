@@ -36,14 +36,18 @@ import {
   regenerateStep,
   scanSecrets,
   attachStepCapture,
+  addActionStep,
   fetchCaptureObjectUrl,
   type GenerateResult,
   type Step,
   type PendingElement,
+  type PickAction,
 } from "@/api/client";
 import { generateStream } from "@/api/ws";
 import { useUiStore } from "@/store/uiStore";
 import { usePickStore } from "@/store/pickStore";
+import { PickActions } from "@/components/PickActions";
+import { failureReason } from "@/lib/failure";
 import { useCaptureStore } from "@/store/captureStore";
 import { useRecordStore } from "@/store/recordStore";
 import { toast } from "@/store/toastStore";
@@ -201,7 +205,7 @@ function StepCard({
       <div className="mb-1 flex items-center justify-between gap-1">
         <span className="text-xs font-semibold text-discord-muted">STEP {step.step_id}</span>
         <div className="flex items-center gap-1">
-          <span className={`mr-1 text-xs ${statusColor}`}>{step.status}</span>
+          <span className={`mr-1 text-xs ${statusColor}`}>{t(`chat.status.${step.status}`, step.status)}</span>
           {(busy || regenerating) && (
             <Loader2 className="h-3 w-3 animate-spin text-discord-muted" />
           )}
@@ -242,6 +246,17 @@ function StepCard({
         <p className="flex items-start gap-1.5 text-sm text-discord-text">
           <User className="mt-0.5 h-3.5 w-3.5 shrink-0 text-discord-muted" />
           <span>{step.user_request}</span>
+        </p>
+      )}
+      {step.status === "failed" && step.execution_result?.error && (
+        <p
+          className="mt-1 flex items-start gap-1.5 rounded bg-red-500/10 px-2 py-1 text-xs text-red-300"
+          data-testid={`step-failure-${step.step_id}`}
+        >
+          <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
+          <span className={`min-w-0 break-words ${active ? "" : "line-clamp-2"}`}>
+            {failureReason(step.execution_result.error)}
+          </span>
         </p>
       )}
       {/* AI 설명은 기본 숨김 (사용자 요청) — step 을 선택했을 때만 표시. */}
@@ -448,7 +463,36 @@ export function ChatPanel({ sessionId }: { sessionId: string }) {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
   }, [session?.steps.length]);
 
-  const busy = genMut.isPending;
+  // 동작 버튼 — 고른 요소로 단계를 바로 만든다 (AI 호출 없음).
+  const [acting, setActing] = useState(false);
+  const onPickAction = async (action: PickAction, text?: string) => {
+    const from = usePickStore.getState().pending;
+    if (!from || acting) return;
+    setActing(true);
+    try {
+      let target: PendingElement | undefined;
+      if (action === "drag") {
+        await startPick(sessionId); // 놓을 곳을 이어서 고른다
+        const to = usePickStore.getState().pending;
+        if (!to || to === from) return; // 취소 — 처음 고른 요소는 그대로 둔다
+        target = to;
+      }
+      const result = await addActionStep(sessionId, action, from, { text, target });
+      clearPending();
+      setErrorMsg(null);
+      await qc.invalidateQueries({ queryKey: ["session", sessionId] });
+      qc.invalidateQueries({ queryKey: ["sessions"] });
+      if (result.step) selectStep(result.step.step_id);
+      toast.success(t("chat.stepCreated", { id: result.step?.step_id }));
+    } catch (e) {
+      if (action === "drag") usePickStore.setState({ pending: from });
+      toast.error((e as Error).message);
+    } finally {
+      setActing(false);
+    }
+  };
+
+  const busy = genMut.isPending || acting;
   const send = (req: string) => {
     // 【§67 race fix】 mutate 가 mutationFn 을 microtask 로 지연 실행하므로, 여기서 pending/
     // images 스냅샷을 먼저 떠 mutate 인자로 동기 전달한 뒤 store 를 정리한다. (이전엔 mutate
@@ -638,6 +682,8 @@ export function ChatPanel({ sessionId }: { sessionId: string }) {
           </span>
         </div>
       )}
+
+      {pending?.canAct && <PickActions key={pending.label} busy={busy || picking} onAction={onPickAction} />}
 
       {pendingImages.length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5 border-t border-black/20 px-3 pt-2">

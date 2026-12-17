@@ -209,6 +209,51 @@ def _stabilize_browser_connect(ctx: str, info: dict) -> str:
     return new if extract_template_code(new) else ctx
 
 
+def _can_act(app, session_id: "str | None", element: dict) -> bool:
+    """동작 버튼(클릭·입력·드래그)으로 AI 없이 스텝을 만들 수 있는 요소인가."""
+    from api_server.routes.steps import is_selenium_session
+    from core.picked_codegen import action_code
+
+    try:
+        session = get_app_service(app).get_session(session_id) if session_id else None
+        return bool(action_code("click", element, selenium=is_selenium_session(session)))
+    except Exception:
+        logger.debug("can_act 판정 실패 (버튼 숨김)", exc_info=True)
+        return False
+
+
+def _picked_helper_context(info: dict) -> "str | None":
+    """검증된 주입 헬퍼(find_picked 등)를 쓰는 짧은 컨텍스트. 식별 정보가 없으면 None."""
+    from core.picked_codegen import find_picked_code
+
+    find = find_picked_code(info)
+    if not find:
+        return None
+    name, title = info.get("name") or "", info.get("parent_window_title") or ""
+    lines = ["## 선택된 UI 요소 (데스크톱 앱)", f"- **타입**: {info.get('control_type')}"]
+    if name:
+        lines.append(f'- **이름**: "{name}"')
+    if title:
+        lines += ["", f"### 부모 윈도우: {title}"]
+    lines += [
+        "",
+        "```python",
+        find,
+        "click_picked(win, element)",
+        "```",
+        "",
+        "'이것', '여기', '이 버튼' 은 위 요소입니다. 첫 문장(find_picked)은 한 글자도 바꾸지 말고 새 스텝 "
+        "블록에 넣고, 요청에 맞는 동작 한 가지만 이어서 쓰세요. 이 함수들은 자동으로 주입됩니다"
+        "(정의·import 금지). 요소를 직접 찾는 코드(Application/child_window/가이드 #17)나 다른 앱을 여는 "
+        "코드는 쓰지 마세요.",
+        "- 클릭: `click_picked(win, element)` (더블클릭 `double=True`, 오른쪽 클릭 `button='right'`)",
+        "- 글자 입력: `click_picked` 대신 `type_picked(win, element, '내용')`",
+        "- 값 읽기·바뀌었는지 확인: `picked_value(element)` (`window_text()` 는 이름만 줄 수 있음) / 드래그: `drag_picked(win, element, to_point=(x, y))` — 예: 오른쪽 끝은 `r = element.rectangle()` 의 `(r.right - 2, (r.top + r.bottom) // 2)`",
+        "- 이전 스텝에 같은 요소를 다루는 코드가 있어도 이 요청의 스텝을 새로 추가하세요.",
+    ]
+    return "\n".join(lines)
+
+
 def _build_element_context(element: dict) -> "str | None":
     """선택 요소 메타 → AI 프롬프트용 풍부한 "## 선택된 UI 요소" 컨텍스트 (handoff §67, v2 동등).
 
@@ -250,6 +295,10 @@ def _build_element_context(element: dict) -> "str | None":
         info.setdefault("is_browser", exe in _BROWSER_EXE_NAMES)
         info.setdefault("screen_x", screen_x)
         info.setdefault("screen_y", screen_y)
+        if not info["is_browser"]:
+            short = _picked_helper_context(info)
+            if short:
+                return short
         info.setdefault("detected_backend", "uia")
         info.setdefault("recommended_backend", "uia")
         text = WindowInspector().get_element_info_text(info)
@@ -359,6 +408,7 @@ def pick_on_click_route(
         ctx = _build_element_context(result.get("element") or {})
         if ctx:
             result["element_context"] = ctx
+        result["can_act"] = _can_act(request.app, session_id, result.get("element") or {})
         # 표시용 요소 스크린샷 (§66) — session_id 줬을 때만.
         if session_id:
             try:

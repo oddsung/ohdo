@@ -11,7 +11,7 @@ interface PickState {
   picking: boolean;
   pending: PendingElement | null;
   error: string | null;
-  startPick: (sessionId?: string) => void;
+  startPick: (sessionId?: string) => Promise<void>;
   cancelPick: () => void;
   clearPending: () => void;
 }
@@ -35,6 +35,8 @@ export const usePickStore = create<PickState>((set, get) => ({
             isBrowser: !!result.is_browser_element,
             imagePath: result.image,
             elementContext: result.element_context,
+            element: result.element,
+            canAct: !!result.can_act,
           },
           picking: false,
         });

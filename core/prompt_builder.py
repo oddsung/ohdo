@@ -44,6 +44,181 @@ def _build_env_info_lines() -> list[str]:
     return lines
 
 
+_BROWSER_TITLE_RE = re.compile(
+    r"^### 부모 윈도우: .*(?:Chrome|Chromium|Edge|Whale|Brave|Firefox)\s*$", re.M
+)
+
+
+def _selenium_element_context(element_context: str) -> "str | None":
+    """데스크톱 형식의 픽 정보 → Selenium 용 웹 요소 안내. 브라우저 창의 요소가 아니면 None.
+
+    브라우저는 접근성 정보의 Automation ID 로 HTML ``id`` 를 그대로 내보낸다.
+    """
+    if not _BROWSER_TITLE_RE.search(element_context):
+        return None
+
+    def field(label: str, pattern: str) -> str:
+        m = re.search(rf"\*\*{label}\*\*:\s*{pattern}", element_context)
+        return m.group(1).strip() if m else ""
+
+    ctrl = field("타입", r"(\S+)")
+    name = field("이름", r'"([^"\n]+)"')
+    dom_id = field("Automation ID", r"([^\s⚠]+)")
+    if not dom_id and not name:
+        return None
+    from .picked_codegen import web_locators
+
+    locators = web_locators(name, dom_id)
+    lines = [
+        "## 선택된 UI 요소 (웹 페이지 — 이전 step 의 Selenium `driver` 로 조작)",
+        f"- **타입**: {ctrl}",
+    ]
+    if name:
+        lines.append(f'- **이름(화면 글자 또는 라벨)**: "{name}"')
+    if dom_id:
+        lines.append(f"- **HTML id**: {dom_id}  ← 사용자가 직접 고른 요소의 정확한 id. 최우선 사용")
+    lines += [
+        f"- **찾는 방법(locators)**: `{locators!r}`",
+        "",
+        "사용자의 요청에 맞는 동작 하나만 하세요 ('이것', '여기', '이 버튼' 은 이 요소입니다):",
+        "- 클릭: `find_and_click(driver, locators)` — 결과가 화면에 나타나는 동작이면 "
+        "가이드 #26 처럼 앞뒤로 page_before / page_new_lines 를 남기세요.",
+        "- 글자 입력: `type_into(driver, locators, text)`",
+        "- 목록에서 고르기(select): `selenium.webdriver.support.ui.Select` 의 `select_by_visible_text`",
+        "- 체크/해제: 현재 `is_selected()` 를 보고 원하는 상태가 아닐 때만 클릭",
+        "- 값 읽기: 위 locators 를 그대로 써서 `find_element` 로 찾은 요소의 `.text` (입력칸이면 `get_attribute('value')`). 지금 보이는 값으로 "
+        "찾지 마세요 — 실행할 때 값이 달라질 수 있습니다.",
+        "- 드래그: 가이드 #27",
+    ]
+    return "\n".join(lines)
+
+
+# ── 작업 종류별 안내 선택 ─────────────────────────────────────────────────────
+# 웹 작업에 데스크톱 규칙을, 메모장 작업에 크롬 안내를 매번 보내던 것을 줄인다
+# (실측 2026-12-16: 호출당 4만 자 중 약 90% 가 고정 안내문).
+_DESKTOP_RULES = frozenset({11, 12, 13, 15, 16, 17, 18, 19, 22, 24, 25})
+_WEB_RULES = frozenset({26})
+# 고른 요소를 헬퍼(find_picked)로 다루면 필요 없는 규칙 — 직접 찾고 누르는 방법에 대한 것
+_PICKED_COVERS = frozenset({11, 12, 13, 15, 16, 17})
+
+_WEB_WORDS = re.compile(
+    r"https?:|www\.|\.html?\b|크롬|chrome|브라우저|browser|웹|web|사이트|홈페이지|페이지|엣지|selenium"
+    r"|네이버|구글|로그인|크롤|스크래핑|url|링크|검색",
+    re.I,
+)
+_DESKTOP_WORDS = re.compile(
+    r"메모장|계산기|탐색기|프로그램|앱|어플|새\s*창|실행|켜|notepad|calc|바탕\s*화면|작업\s*표시줄|시작\s*메뉴"
+    r"|파워포인트|워드|아웃룩|카카오톡|단축키|더블\s*클릭|window",
+    re.I,
+)
+
+
+_FILE_WORDS = re.compile(r"\.(?:xlsx?|csv|txt|pdf|docx?|pptx?)\b|폴더|엑셀\s*파일", re.I)
+
+
+def prompt_scopes(user_request: str, code: str, picked: str = "") -> set:
+    """이번 요청에 필요한 안내 — "web", "desktop", "file"(화면 조작 없음)의 조합.
+
+    picked: 고른 요소의 종류("web"/"desktop"). 단서가 전혀 없으면 전부 보낸다.
+    """
+    scopes = set()
+    if _WEB_WORDS.search(user_request) or "webdriver" in code:
+        scopes.add("web")
+    if _DESKTOP_WORDS.search(user_request) or re.search(
+        r"open_app_window\(|Application\(|find_picked\(", code
+    ):
+        scopes.add("desktop")
+    if picked:
+        scopes.add(picked)
+    if not scopes and _FILE_WORDS.search(user_request):
+        scopes.add("file")
+    return scopes or {"web", "desktop"}
+
+
+_HELPER_HINTS = (
+    # (요청에 이런 말이 있으면, 이 함수를 쓰라) — 요청 바로 옆에 둔다. 긴 규칙 속 안내는 자주 무시됐다(실측)
+    (
+        r"\.pptx?\b|파워포인트|슬라이드",
+        r"\{[^{}]+\}|템플릿|양식|채워|채우",
+        "슬라이드 복사+자리 채우기는 `fill_slides(prs, rows)` 한 번으로 하세요 "
+        "(rows = 엑셀 행마다 {제목: 값}). 슬라이드를 직접 복사하지 마세요.",
+    ),
+    (
+        r"\{[^{}]+\}|템플릿|양식|채워|채우",
+        r"\.docx?\b|\.txt\b|워드|본문|메일|문서",
+        "템플릿의 자리 채우기는 `fill_placeholders(글자 또는 Document, row)` 로 하세요 "
+        "(row = 엑셀 한 행의 모든 열 {제목: 값}). 글자면 채운 글자를 돌려줍니다.",
+    ),
+    (
+        r"\.xlsx?\b|엑셀",
+        r"이어서|누적|맨\s*아래|덧붙",
+        "기존 엑셀에 이어 쓰기는 `append_rows(경로, [{제목: 값}, ...])` 로 하세요. "
+        "항목(품목·통화 등)이 여러 개면 항목마다 한 줄입니다.",
+    ),
+    (
+        r"칸|폼|입력란|양식",
+        r"줄|행|명단|엑셀|\.xlsx?\b|모두|각각",
+        "웹 화면의 칸을 채우는 것이면 `fill_form(driver, {칸 이름: 값, ...})` 로 하고, "
+        "제출은 `find_and_click` 으로 하세요. 칸을 찾는 코드를 직접 쓰지 마세요. "
+        "여러 번 제출할 때 중간 제출은 새 문구가 안 나올 수 있으니 그것만으로 실패로 보지 말고, "
+        "매번 page_new_lines = page_changes(driver, page_before) 만 남기세요.",
+    ),
+    (
+        r"화면|페이지",
+        r"(?:결과|메시지|문구|안내).{0,80}(?:저장|적어|기록|읽)|(?:저장|적어|기록|읽).{0,80}(?:결과|메시지|문구)",
+        "웹 화면의 동작 결과 문구는 앞 스텝이 남긴 `page_new_lines` 만 쓰세요. "
+        "body 전체를 읽으면 제목·버튼 글자가 섞입니다.",
+    ),
+    (
+        r"\.eml\b|메일|email",
+        r"초안|작성|만들|보내|발송",
+        "파이썬으로 메일을 만들 때는 `email.message.EmailMessage` 에 제목·주소를 일반 문자열로 넣으세요 "
+        "(`Header()` 객체를 넣으면 오류). 보내 달라고 하지 않았으면 보내는 코드를 쓰지 마세요.",
+    ),
+    (
+        r"(?:상품|제품|기사|뉴스|게시글|목록|검색\s*결과|항목)",
+        r"\d+\s*(?:개|건|위)|위에서|상위|전부|모두",
+        "웹 화면의 목록을 읽는 것이면 `page_items(driver, limit=N)` 로 읽으세요 "
+        "(가격이 없는 목록은 priced=False). 링크를 모두 모으면 메뉴가 섞입니다.",
+    ),
+    (
+        r"그\s*밖|그\s*외|나머지|기타",
+        r"폴더|분류|정리|옮",
+        "분류는 사용자가 말한 종류에만 적용하세요. 폴더 이름이 넓은 말이어도 말하지 않은 확장자를 "
+        "거기에 넣지 말고 '그 밖' 쪽으로 보내세요.",
+    ),
+)
+
+
+def helper_hints(user_request: str, scopes: set, picked: str = "") -> list:
+    """이번 요청에 맞는 자동 주입 함수 안내. 웹 함수는 웹 작업에서만 (데스크톱 요소를 골랐으면 제외)."""
+    web = "web" in scopes and picked != "desktop"
+    return [
+        hint
+        for first, second, hint in _HELPER_HINTS
+        if re.search(first, user_request, re.I)
+        and re.search(second, user_request, re.I)
+        and (web or not hint.startswith("웹 화면"))
+    ]
+
+
+def select_rules(system_context: str, scopes: set, picked: bool = False) -> str:
+    """system_context 의 번호 규칙 중 이번 작업과 무관한 것을 뺀다."""
+    drop = set()
+    if "desktop" not in scopes:
+        drop |= _DESKTOP_RULES
+    elif picked:
+        drop |= _PICKED_COVERS
+    if "web" not in scopes:
+        drop |= _WEB_RULES
+    if not drop:
+        return system_context
+    chunks = re.split(r"(?m)^(?=\d+\. )", system_context)
+    return "".join(
+        ch for ch in chunks if not ((m := re.match(r"(\d+)\. ", ch)) and int(m.group(1)) in drop)
+    )
+
+
 class PromptBuilder:
     """
     AI 프롬프트 컨텍스트 빌더.
@@ -79,6 +254,7 @@ class PromptBuilder:
         project_type: str = "desktop",
         is_browser_element: bool = False,
         previous_warnings: Optional[list[dict]] = None,
+        file_outline: str = "",
     ) -> str:
         """
         단계별 대화 프롬프트를 생성합니다.
@@ -102,6 +278,7 @@ class PromptBuilder:
             project_type=project_type,
             is_browser_element=is_browser_element,
             previous_warnings=previous_warnings,
+            file_outline=file_outline,
         )
         return (system_text + "\n\n" + user_text) if system_text else user_text
 
@@ -117,6 +294,7 @@ class PromptBuilder:
         project_type: str = "desktop",
         is_browser_element: bool = False,
         previous_warnings: Optional[list[dict]] = None,
+        file_outline: str = "",
     ) -> tuple[str, str]:
         """P1b: build_step_prompt 의 split 버전 — (system_text, user_text) 반환.
 
@@ -138,6 +316,7 @@ class PromptBuilder:
             project_type=project_type,
             is_browser_element=is_browser_element,
             previous_warnings=previous_warnings,
+            file_outline=file_outline,
         )
 
     def _build_step_prompt_parts(
@@ -152,11 +331,33 @@ class PromptBuilder:
         project_type: str = "desktop",
         is_browser_element: bool = False,
         previous_warnings: Optional[list[dict]] = None,
+        file_outline: str = "",
     ) -> tuple[str, str]:
         """내부 빌더 — (system_text, user_text) 반환. system 은 self.system_context,
         user 는 사용자 요청 + 컨텍스트 + 규칙. 두 호출자 (build_step_prompt /
         build_step_prompt_split) 의 공통 구현."""
+        is_macos = platform.system() == "Darwin"
+        session_code = self._get_current_code(session)[0]
+        picked = ""
+        if element_context:
+            web = is_browser_element or (
+                "webdriver" in session_code and _selenium_element_context(element_context)
+            )
+            picked = "web" if web else "desktop"
+        scopes = prompt_scopes(user_request, session_code, picked)
+        uses_helper = picked == "desktop" and "find_picked(" in (element_context or "")
+        # 고정 안내는 모두 system 앞쪽에 둔다 — 앞부분이 매번 같아야 AI 서비스의 캐시 할인을 받는다.
+        # system_context 가 없는 설정(테스트 등)에서는 기존처럼 사용자 메시지에 넣는다.
         system_text = self.system_context or ""
+        guide = "\n".join(
+            self._build_automation_guide(is_macos, scopes, uses_helper)
+            if system_text
+            else self._build_automation_guide(is_macos)
+        )
+        if system_text:
+            system_text = select_rules(system_text, scopes, uses_helper)
+            system_text = f"{system_text.rstrip()}\n\n{guide}"
+            guide = ""
 
         parts = []
 
@@ -170,7 +371,11 @@ class PromptBuilder:
         parts.append(
             "※ 코드 내 주석(#으로 시작하는 줄)은 반드시 한 줄로만 작성하세요. 주석 안에 줄바꿈(\\n)을 포함하면 Python 문법 오류가 발생합니다."
         )
+        parts.extend(f"※ {hint}" for hint in helper_hints(user_request, scopes, picked))
         parts.append("")
+        if file_outline:
+            parts.append(file_outline)
+            parts.append("")
 
         # ═══════════════════════════════════════════
         # [1.5] G7-D: 이전 시도 정적 분석 경고 (재생성 흐름) — 있을 때만
@@ -289,7 +494,6 @@ class PromptBuilder:
             )
             parts.append("")
 
-        is_macos = platform.system() == "Darwin"
 
         if project_type == "auto" and not current_code:
             parts.append("## 통합 코드 생성 규칙 (매우 중요):")
@@ -321,8 +525,9 @@ class PromptBuilder:
         # 환경 정보 (OS + Python + 주요 라이브러리 버전) — AI 가 정확한 라이브러리 시그니처 사용하도록
         parts.extend(_build_env_info_lines())
         parts.append("")
-        parts.extend(self._build_automation_guide(is_macos))
-        parts.append("")
+        if guide:
+            parts.append(guide)
+            parts.append("")
 
         # 브라우저(Selenium) 세션 일관성 강제 (devloop 실측 2026-06-06):
         # 자동화 가이드가 pywinauto 를 "최우선"으로 제시해, 브라우저 세션에서도 '버튼 클릭' 같은
@@ -351,6 +556,12 @@ class PromptBuilder:
             parts.append("")
 
         # 선택된 UI 요소 정보 (피커로 선택한 경우)
+        if element_context and _browser_session and not is_browser_element:
+            # Selenium 세션에서 고른 웹 요소인데 데스크톱(pywinauto) 템플릿을 "그대로 쓰라"고
+            # 보내면 위의 Selenium 강제 규칙과 모순된다(실측 2026-12-16) → 웹 요소 안내로 교체.
+            web_context = _selenium_element_context(element_context)
+            if web_context:
+                element_context, is_browser_element = web_context, True
         if element_context:
             parts.append(element_context)
             parts.append("")
@@ -373,7 +584,7 @@ class PromptBuilder:
                 parts.append(
                     "     (off-canvas 요소는 visibility 조건을 영원히 만족하지 못해 TimeoutException 발생)"
                 )
-            else:
+            elif "find_picked(" not in element_context:  # 짧은 헬퍼 안내는 그 자체로 완결
                 # G2: 가이드 강화 — DeepSeek 등이 ready-to-use 템플릿을 무시하고 짧은
                 # 자체 코드 작성 → element/click_target/pyautogui 누락 회귀 (5/9). 강제력 ↑.
                 parts.append(
@@ -454,8 +665,11 @@ class PromptBuilder:
         logger.debug(f"프롬프트 생성 완료 (system {len(system_text)}자, user {len(user_text)}자)")
         return system_text, user_text
 
-    def _build_automation_guide(self, is_macos: bool) -> list[str]:
-        """OS별 UI 자동화 가이드를 생성합니다."""
+    def _build_automation_guide(
+        self, is_macos: bool, scopes: Optional[set] = None, picked: bool = False
+    ) -> list[str]:
+        """OS별 UI 자동화 가이드. scopes 로 이번 작업에 필요한 부분만 고른다 (None 이면 전부)."""
+        scopes = scopes or {"web", "desktop"}
         parts = []
         parts.append("## UI 자동화 접근법 (우선순위 순):")
 
@@ -489,61 +703,64 @@ class PromptBuilder:
             # ⚠ system_context 의 가이드 #14(b)/#14(c)/#11 과 모순되지 않도록 align.
             # 5/6 사용자 보고: Desktop().window() 사용 시 변수 type 혼동으로 후속 step 에서
             # 0 windows found 회귀 발생 → idempotent Application.connect() 권장으로 통일.
-            parts.append(
-                "1. **pywinauto** (최우선): 윈도우 컨트롤 제어 (버튼 클릭, 메뉴 선택, 텍스트 입력)"
-            )
-            parts.append(
-                "   - 🌟중요(앱 실행/연결): ohdo 가 자동 주입한 **`open_app_window()` 사용** (import 불필요, 가이드 #14(b)). 새로 뜬 창에만 연결합니다. **사용자가 이미 열어 둔 창에 `connect(title_re=...)` 로 붙지 마세요** — 사용자 문서가 훼손됩니다:"
-            )
-            parts.append("     ```python")
-            parts.append("     app, win = open_app_window(['notepad.exe'], r'.*메모장')")
-            parts.append("     ```")
-            parts.append(
-                "   - 🌟중요(입력/저장): `input_text(win, '텍스트')`, `send_keys_to(win, 'ctrl', 'a')`, `save_as_to_path(r'전체경로', win)` 헬퍼를 사용하세요 — 대상 창이 앞에 있을 때만 키를 보내고, 저장은 파일 생성까지 확인합니다."
-            )
-            parts.append(
-                "   - 🌟중요(변수 명명 — type 혼동 방지): `app` = `Application` 객체, `win` = `WindowSpecification` (본 윈도우 spec) — `open_app_window()` 가 이 순서로 반환. **❌ `app = Desktop().window(...)` 절대 금지** — 이건 변수명만 `app` 이지 실제는 `WindowSpecification` 이라 후속 step 의 `app.window(...)` 호출이 자식 검색이 되어 0 windows found 에러 발생. `Desktop().window(...)` 가 반환하는 객체는 `win` (또는 다른 이름) 으로 명명할 것."
-            )
-            parts.append(
-                "   - 🌟중요(UWP wait): Win11 메모장/계산기 등은 `app.wait('ready', timeout=N)` 가 timeout 되는 경우 잦음. `win.wait('visible', timeout=N)` 또는 polling 사용 (system_context 의 가이드 #14(c))."
-            )
-            parts.append(
-                "   - 🌟중요: UWP 앱(메모장 등) 내부의 메뉴나 버튼을 찾을 때 child_window()에 여러 요소가 매칭되는 오류가 잦습니다. 항상 child_window(title='...', control_type='...', found_index=0).invoke() 또는 click_input() 형태로 found_index=0을 필수로 넣으세요."
-            )
-            parts.append("2. **Selenium** (웹 자동화): Chrome 브라우저 제어")
-            self._append_selenium_guide(parts)
-            parts.append("3. **pyautogui** (대안): 이미지 매칭 또는 좌표 클릭")
-            parts.append("   - pyautogui.click(x, y) 또는 locateOnScreen('image.png')")
-            parts.append("4. **subprocess**: 프로그램 실행")
-            parts.append(
-                "   - 🌟중요(작업 디렉토리): Program Files 등에 설치된 프로그램은 반드시 cwd 파라미터를 사용하세요:"
-            )
-            parts.append("     ```python")
-            parts.append("     import subprocess, os")
-            parts.append("     exe_path = r'C:\\Program Files\\...\\program.exe'")
-            parts.append("     subprocess.Popen([exe_path], cwd=os.path.dirname(exe_path))")
-            parts.append("     ```")
-            parts.append(
-                "   - cwd를 설정하지 않으면 프로그램이 DLL이나 설정 파일을 찾지 못해 실행되지 않을 수 있습니다."
-            )
-            parts.append(
-                "   - 메모장(notepad.exe) 같은 Windows 기본 프로그램은 cwd 없이도 실행 가능합니다."
-            )
-            parts.append(
-                "   - 🌟중요(콘솔 앱 — cmd.exe / powershell.exe / pwsh.exe / wt.exe): ohdo 의 kernel_worker 는 콘솔 없는 piped subprocess 이므로 `subprocess.Popen(['cmd.exe'])` 만 호출하면 자식이 부모의 stdio 를 상속 → **윈도우가 생성되지 않고** banner 만 부모 파이프에 출력됩니다. pywinauto/`Application().connect()` 가 영원히 못 찾으니 반드시 `creationflags=subprocess.CREATE_NEW_CONSOLE` 을 추가하세요:"
-            )
-            parts.append("     ```python")
-            parts.append("     import subprocess")
-            parts.append(
-                "     subprocess.Popen(['cmd.exe'], creationflags=subprocess.CREATE_NEW_CONSOLE)"
-            )
-            parts.append(
-                "     # PowerShell: subprocess.Popen(['powershell.exe'], creationflags=subprocess.CREATE_NEW_CONSOLE)"
-            )
-            parts.append("     ```")
-            parts.append(
-                "   - GUI 앱 (notepad, calc, mspaint, chrome 등) 은 자체 윈도우를 생성하므로 이 플래그 불필요."
-            )
+            if "desktop" in scopes and not picked:
+                parts.append(
+                    "1. **pywinauto** (최우선): 윈도우 컨트롤 제어 (버튼 클릭, 메뉴 선택, 텍스트 입력)"
+                )
+                parts.append(
+                    "   - 🌟중요(앱 실행/연결): ohdo 가 자동 주입한 **`open_app_window()` 사용** (import 불필요, 가이드 #14(b)). 새로 뜬 창에만 연결합니다. **사용자가 이미 열어 둔 창에 `connect(title_re=...)` 로 붙지 마세요** — 사용자 문서가 훼손됩니다:"
+                )
+                parts.append("     ```python")
+                parts.append("     app, win = open_app_window(['notepad.exe'], r'.*메모장')")
+                parts.append("     ```")
+                parts.append(
+                    "   - 🌟중요(입력/저장): `input_text(win, '텍스트')`, `send_keys_to(win, 'ctrl', 'a')`, `save_as_to_path(r'전체경로', win)` 헬퍼를 사용하세요 — 대상 창이 앞에 있을 때만 키를 보내고, 저장은 파일 생성까지 확인합니다."
+                )
+                parts.append(
+                    "   - 🌟중요(변수 명명 — type 혼동 방지): `app` = `Application` 객체, `win` = `WindowSpecification` (본 윈도우 spec) — `open_app_window()` 가 이 순서로 반환. **❌ `app = Desktop().window(...)` 절대 금지** — 이건 변수명만 `app` 이지 실제는 `WindowSpecification` 이라 후속 step 의 `app.window(...)` 호출이 자식 검색이 되어 0 windows found 에러 발생. `Desktop().window(...)` 가 반환하는 객체는 `win` (또는 다른 이름) 으로 명명할 것."
+                )
+                parts.append(
+                    "   - 🌟중요(UWP wait): Win11 메모장/계산기 등은 `app.wait('ready', timeout=N)` 가 timeout 되는 경우 잦음. `win.wait('visible', timeout=N)` 또는 polling 사용 (system_context 의 가이드 #14(c))."
+                )
+                parts.append(
+                    "   - 🌟중요: UWP 앱(메모장 등) 내부의 메뉴나 버튼을 찾을 때 child_window()에 여러 요소가 매칭되는 오류가 잦습니다. 항상 child_window(title='...', control_type='...', found_index=0).invoke() 또는 click_input() 형태로 found_index=0을 필수로 넣으세요."
+                )
+            if "web" in scopes:
+                parts.append("2. **Selenium** (웹 자동화): Chrome 브라우저 제어")
+                self._append_selenium_guide(parts)
+            if "desktop" in scopes and not picked:
+                parts.append("3. **pyautogui** (대안): 이미지 매칭 또는 좌표 클릭")
+                parts.append("   - pyautogui.click(x, y) 또는 locateOnScreen('image.png')")
+                parts.append("4. **subprocess**: 프로그램 실행")
+                parts.append(
+                    "   - 🌟중요(작업 디렉토리): Program Files 등에 설치된 프로그램은 반드시 cwd 파라미터를 사용하세요:"
+                )
+                parts.append("     ```python")
+                parts.append("     import subprocess, os")
+                parts.append("     exe_path = r'C:\\Program Files\\...\\program.exe'")
+                parts.append("     subprocess.Popen([exe_path], cwd=os.path.dirname(exe_path))")
+                parts.append("     ```")
+                parts.append(
+                    "   - cwd를 설정하지 않으면 프로그램이 DLL이나 설정 파일을 찾지 못해 실행되지 않을 수 있습니다."
+                )
+                parts.append(
+                    "   - 메모장(notepad.exe) 같은 Windows 기본 프로그램은 cwd 없이도 실행 가능합니다."
+                )
+                parts.append(
+                    "   - 🌟중요(콘솔 앱 — cmd.exe / powershell.exe / pwsh.exe / wt.exe): ohdo 의 kernel_worker 는 콘솔 없는 piped subprocess 이므로 `subprocess.Popen(['cmd.exe'])` 만 호출하면 자식이 부모의 stdio 를 상속 → **윈도우가 생성되지 않고** banner 만 부모 파이프에 출력됩니다. pywinauto/`Application().connect()` 가 영원히 못 찾으니 반드시 `creationflags=subprocess.CREATE_NEW_CONSOLE` 을 추가하세요:"
+                )
+                parts.append("     ```python")
+                parts.append("     import subprocess")
+                parts.append(
+                    "     subprocess.Popen(['cmd.exe'], creationflags=subprocess.CREATE_NEW_CONSOLE)"
+                )
+                parts.append(
+                    "     # PowerShell: subprocess.Popen(['powershell.exe'], creationflags=subprocess.CREATE_NEW_CONSOLE)"
+                )
+                parts.append("     ```")
+                parts.append(
+                    "   - GUI 앱 (notepad, calc, mspaint, chrome 등) 은 자체 윈도우를 생성하므로 이 플래그 불필요."
+                )
 
         return parts
 
@@ -660,6 +877,17 @@ class PromptBuilder:
             "     ⑥-1 웹 값 읽기 표준 함수: 라벨 옆 값('수량: 37개' 등)은 ohdo 가 자동 주입한 "
             "labeled_value(driver, '수량', number=True) 로 읽으세요 (→ 37). 동작 결과는 "
             "page_changes(driver, page_before) 로 새로 생긴 줄만 받으세요 (가이드 #26)."
+        )
+        parts.append(
+            "     ⑥-2 웹 목록 읽기 표준 함수: 상품·기사처럼 반복되는 목록은 ohdo 가 자동 주입한 "
+            "page_items(driver, limit=10) 로 읽으세요 → [{'name','price'(숫자),'text','link'}, ...]. "
+            "할인 전 가격·배송비는 알아서 뺍니다. 가격이 없는 목록(기사 제목 등)은 "
+            "page_items(driver, limit=10, priced=False). 페이지 구조를 짐작해 직접 긁지 마세요."
+        )
+        parts.append(
+            "     ⑥-3 웹 폼 채우기 표준 함수: 칸 이름(라벨)과 값을 알면 ohdo 가 자동 주입한 "
+            "fill_form(driver, {'칸 이름': 값, ...}) 로 한 번에 넣으세요 — 칸을 라벨로 찾고 들어간 값을 다시 확인합니다. "
+            "제출 버튼은 이어서 find_and_click 으로 누르세요. 라벨 주변의 input 을 찾는 코드를 직접 쓰지 마세요."
         )
         parts.append(
             "     ⑥ 웹 요소 클릭 표준 함수: ohdo 가 find_and_click(driver, locators, timeout=10, visible_only=False) 을 자동 주입합니다 — 직접 정의하지 말고 바로 호출하세요 (import 불필요)."
@@ -978,6 +1206,9 @@ class PromptBuilder:
                     if isinstance(msg, dict) and msg.get("role") == "user":
                         task_name = msg.get("content", "")
                         break
+                if not task_name:  # 마커 한 줄에 들어가도록 정리
+                    req = " ".join((step.get("user_request") or "").replace("===", "").split())
+                    task_name = req[:80]
                 if not task_name:
                     task_name = f"작업 {step.get('step_id', '?')}"
 
@@ -1028,8 +1259,30 @@ class PromptBuilder:
                 f"# === Step {step_id}: {task_name} "
                 f"(본문 생략 — 이미 실행됨, 정의된 변수/import 는 그대로 사용 가능) ==="
             )
+            names = self._defined_variable_names(m.group(4))
+            if names:
+                # 이름이 없으면 AI 가 변수명을 짐작한다(실측: read_value → read_value1).
+                replacement += f"\n# Step {step_id} 이 정의한 변수: {', '.join(names)}"
             out = out[: m.start()] + replacement + out[m.end() :]
         return out, summarize_until
+
+    @staticmethod
+    def _defined_variable_names(body: str, limit: int = 25) -> list[str]:
+        """스텝 본문이 모듈 레벨에 정의한 변수 이름 (``_`` 로 시작하는 이름은 뒤에).
+
+        ``_`` 변수도 다음 스텝이 쓸 값일 수 있다(실측: 읽은 값을 ``_value1`` 에 담음).
+        """
+        import ast
+
+        from .code_validator import _collect_module_level_assigns
+        from .import_manager import _smart_dedent
+
+        try:
+            tree = ast.parse(_smart_dedent(body))
+        except SyntaxError:
+            return []
+        names = sorted(_collect_module_level_assigns(tree), key=lambda n: (n.startswith("_"), n))
+        return names[:limit]
 
     def _get_last_edit_diff(self, session) -> str:
         """

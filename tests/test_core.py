@@ -14752,7 +14752,7 @@ if __name__ == "__main__":
         """[UX 시나리오 실측 2026-12-16] 실패한 스텝 재생성 시 실행 오류·출력·이전 코드를 AI 에 전달.
 
         AI 는 실행 전에 코드를 만들어 페이지를 보지 못한다(표가 있다고 짐작 → 값을 못 찾음).
-        실패 출력에는 실제 페이지 텍스트가 있으므로 재생성 프롬프트에 넣어야 고칠 수 있다.
+        실패 출력을 재생성 프롬프트에 넣되, 코드·요청에 없는 실제 값은 가린다(사용자 결정 2026-12-17).
         """
         from api_server.routes.steps import failure_context
         from core.prompt_builder import PromptBuilder
@@ -14766,8 +14766,9 @@ if __name__ == "__main__":
             },
         }
         ctx = failure_context(step)
-        for part in ("table tr", "주문 수량: 37개", "찾지 못했습니다"):
+        for part in ("table tr", "찾지 못했습니다", "<글자>"):
             self.assert_true(part in (ctx or ""), f"실패 문맥에 {part!r}")
+        self.assert_true("주문 수량: 37개" not in ctx, "페이지의 실제 내용은 보내지 않음")
         self.assert_equal(
             failure_context({"execution_result": {"success": True}}), None, "성공은 없음"
         )
@@ -14782,7 +14783,7 @@ if __name__ == "__main__":
         _, user = PromptBuilder({}).build_step_prompt_split(
             session=_Sess(), user_request="수량 읽어줘", error_context=ctx
         )
-        self.assert_true("주문 수량: 37개" in user, "user 프롬프트에 실행 출력 포함")
+        self.assert_true("찾지 못했습니다" in user, "user 프롬프트에 가린 실패 내용 포함")
 
     def test_260_page_changes_returns_new_lines(self):
         """[UX 시나리오 실측 2026-12-16] 동작 결과 = 동작 전후로 새로 나타난 줄 (제목·버튼 글자 아님)."""
@@ -15056,6 +15057,663 @@ if __name__ == "__main__":
                 t.join()
         self.assert_equal(len(made), 1, f"AppService 는 한 번만 생성: {len(made)}")
         self.assert_true(all(g is made[0] for g in got), "모든 요청이 같은 인스턴스")
+
+
+    def test_268_saved_session_counts_completed_steps(self):
+        """[UX 실측 2026-12-16] 실행 후 status 만 바꿔 저장하면 목록이 0/N 으로 남던 결함."""
+        import tempfile
+
+        from core.session_manager import SessionManager, Step
+
+        with tempfile.TemporaryDirectory() as d:
+            sm = SessionManager(Path(d))
+            s = sm.create_session("t")
+            for _ in range(3):
+                sm.add_step(s, Step(status="pending", user_request="x", step_code="a = 1"))
+            s.steps[0]["status"] = "completed"
+            s.steps[1]["status"] = "completed"
+            s.steps[2]["status"] = "failed"
+            sm.save_session(s)
+            meta = sm.load_session(s.session_id).workflow_metadata
+        self.assert_equal((meta["completed_steps"], meta["total_steps"]), (2, 3), "완료/전체")
+
+    def test_269_delta_after_previous_step_regenerated(self):
+        """[UX 실측 2026-12-16] 앞 스텝이 재생성돼 축약 형태가 되면 다음 스텝이 누적 코드 전체를
+        다시 실행하던 결함 — 저장된 step_code 만 실행해야 한다. 누적 step_code 는 diff 를 쓴다."""
+        from core.workflow_engine import extract_step_delta_code
+
+        lib = "import os\n\n" + "\n".join(f"helper_{i} = {i}" for i in range(30))
+        own = "clicked = True\nprint(clicked)"
+        step3 = {
+            "step_id": 3,
+            "step_code": own,
+            "generated_code": f"{lib}\n\nopened = 1\n\nvalue = 2\n\n{own}",
+        }
+        regenerated = {
+            "step_id": 2,
+            "generated_code": (
+                "# === Step 1: 열기 (본문 생략) ===\n"
+                "# === Step 2: 값 (시작) ===\nvalue = 3\n# === Step 2: 값 (끝) ==="
+            ),
+        }
+        self.assert_equal(extract_step_delta_code(step3, regenerated), own, "이번 스텝만 실행")
+        base = f"{lib}\n\nopened = 1\n\nvalue = 2"
+        cumulative = dict(step3, step_code=f"{base}\n\n{own}")
+        got = extract_step_delta_code(cumulative, {"step_id": 2, "generated_code": base})
+        self.assert_equal(got, own, "누적 step_code 는 기존처럼 diff 로 줄인다")
+
+    def test_270_compressed_context_keeps_variable_names(self):
+        """[UX 실측 2026-12-16] 생략된 스텝의 변수 이름이 없어 AI 가 read_value1 로 짐작한 결함."""
+        from types import SimpleNamespace
+
+        from core.prompt_builder import PromptBuilder
+
+        steps = [
+            {
+                "step_id": i,
+                "user_request": req,
+                "step_code": code,
+                "step_imports": [],
+                "generated_code": "",
+            }
+            for i, (req, code) in enumerate(
+                [
+                    ("이 값 읽어줘", "try:\n    _tmp = 1\n    read_value = '37'\nexcept Exception:\n    raise"),
+                    ("저장해줘", "saved = True"),
+                ],
+                start=1,
+            )
+        ]
+        pb = PromptBuilder()
+        code, _ = pb._get_current_code(SimpleNamespace(steps=steps))
+        out, n = pb._compress_accumulated_code(code)
+        self.assert_equal(n, 1, "한 스텝 생략")
+        self.assert_true("정의한 변수: read_value" in out, f"변수 이름 유지: {out}")
+        self.assert_true("read_value, _tmp" in out, "밑줄 변수도 뒤에 남긴다")
+        self.assert_true("Step 1: 이 값 읽어줘" in out, "사용자 요청이 마커에 남는다")
+
+    def test_271_web_element_context_in_selenium_session(self):
+        """[UX 실측 2026-12-16] Selenium 세션에서 고른 웹 요소에 pywinauto 템플릿을 강제하던 모순."""
+        from core.prompt_builder import _selenium_element_context
+
+        ctx = (
+            '## 선택된 UI 요소 (데스크톱 앱)\n- **타입**: Button\n- **이름**: "확인"\n'
+            "- **Automation ID**: check\n\n### 부모 윈도우: {}\n\n```python\nwin = app.top_window()\n```"
+        )
+        web = _selenium_element_context(ctx.format("주문 확인 테스트 - Chrome")) or ""
+        self.assert_true("('id', 'check')" in web, f"정확한 id 사용: {web}")
+        self.assert_true("top_window" not in web, "데스크톱 템플릿 제거")
+        self.assert_true(
+            _selenium_element_context(ctx.format("계산기")) is None, "데스크톱 앱 요소는 그대로"
+        )
+
+    def test_272_regenerated_step_not_compared_with_itself(self):
+        """[UX 실측 2026-12-16] 재생성한 스텝이 자기 이전 코드와 비교돼 '변수 재정의' 거짓 경고."""
+        import inspect
+
+        from core.app_service import AppService
+
+        src = inspect.getsource(AppService.generate_step)
+        block = src[src.find("prev_step_codes_for_check: list") :]
+        block = block[: block.find("validate_step_code(delta_body")]
+        self.assert_true(">= replaces_step_id" in block, "재생성 대상과 뒤 스텝은 비교에서 제외")
+
+    def test_273_trailing_import_only_block_keeps_main_code(self):
+        """[UX 실측 2026-12-16] 본 코드 뒤에 import 만 든 블록이 오면 본 코드가 버려지던 결함."""
+        from core.adapters.base_adapter import BaseAIAdapter
+
+        resp = (
+            "설명\n```python\nimport time\nprint('본 코드')\n```\n아래 import 를 추가하세요\n"
+            "```python\nimport os\nimport time\n```"
+        )
+        code = BaseAIAdapter.extract_code_from_response(resp)
+        self.assert_true("print('본 코드')" in code, f"본 코드 유지: {code}")
+        self.assert_equal(code.count("import time"), 1, "중복 import 없음")
+        self.assert_true("import os" in code, "추가 import 합침")
+        two = "```python\nprint(1)\n```\n수정본\n```python\nprint(2)\n```"
+        self.assert_equal(
+            BaseAIAdapter.extract_code_from_response(two), "print(2)", "기본은 마지막 블록"
+        )
+
+    def test_274_empty_step_does_not_replay_previous_steps(self):
+        """[UX 실측 2026-12-16] 새 코드가 없는 스텝이 누적 코드 전체를 재실행하고 완료로 표시."""
+        from core.workflow_engine import extract_step_delta_code
+
+        body = "opened = 1\nprint(opened)"
+        step = {"step_id": 2, "step_code": "", "generated_code": f"import os\n\n{body}"}
+        self.assert_equal(
+            extract_step_delta_code(step, {"step_id": 1, "generated_code": body}), "", "실행 없음"
+        )
+
+    def test_275_xpath_or_attribute_space_kept(self):
+        """[UX 실측 2026-12-16] 이메일 공백 교정이 XPath 'or @title' 의 공백까지 지우던 결함."""
+        from core.adapters.base_adapter import BaseAIAdapter
+
+        fix = BaseAIAdapter.restore_user_strings
+        xp = """x = '//*[@id="a" or @title="b" and @name="c"]'"""
+        out = fix(xp, "")
+        self.assert_true("or normalize-space(@title)" in out and "and @name" in out, out)
+        self.assert_equal(fix("x = 'user @example.com'", ""), "x = 'user@example.com'", "이메일")
+
+    def test_276_picked_element_context_uses_helper(self):
+        """[UX 실측 2026-12-16] 제목 없는 창(작업 표시줄)에서 고르면 connect(title="...") 빈칸이
+        그대로 전달돼 AI 가 다른 앱(계산기)을 열던 결함 — 검증된 헬퍼 호출로 안내한다."""
+        import ast
+
+        from api_server.routes.pick import _build_element_context
+        from api_server.step_guard import extract_template_code
+
+        ctx = _build_element_context(
+            {
+                "control_type": "Button",
+                "name": "시작",
+                "automation_id": "StartButton",
+                "class_name": "ToggleButton",
+                "exe_name": "explorer.exe",
+                "root_class": "Shell_TrayWnd",
+                "rect": [291, 1032, 336, 1080],
+            }
+        )
+        code = extract_template_code(ctx) or ""
+        ast.parse(code)
+        self.assert_true("find_picked(" in code and "click_picked(" in code, code)
+        self.assert_true("window_class='Shell_TrayWnd'" in code and "..." not in code, code)
+        self.assert_true(len(ctx) < 1800, f"짧은 안내: {len(ctx)}자")
+
+    def test_277_picked_match_never_guesses(self):
+        """[UX 실측 2026-12-16] 못 찾으면 같은 종류의 첫 요소를 누르고 완료로 표시하던 결함."""
+        from types import SimpleNamespace as NS
+
+        from core.automation_shim import AUTOMATION_HELPERS_SRC
+
+        g = {}
+        exec(AUTOMATION_HELPERS_SRC, g)  # noqa: S102
+        match = g["_ohdo_pick_match"]
+
+        def el(name, aid="", cls="Button", ct="Button"):
+            return NS(name=name, automation_id=aid, class_name=cls, control_type=ct)
+
+        close, save = el("닫기", "Close"), el("저장(S)", "1")
+        args = ("저장(S)", "Button", "1", "Button", True)
+        self.assert_true(match([close, save], *args)[1] is save, "정확한 요소")
+        self.assert_true(match([close, el("취소", "2")], *args) is None, "없으면 고르지 않는다")
+        doc = el("바뀐 제목", "", "RichEditD2DPT", "Document")
+        got = match([close, doc], "옛 제목", "Document", "", "RichEditD2DPT", False)
+        self.assert_true(got[1] is doc, "하나뿐인 문서 영역은 이름이 바뀌어도 찾는다")
+
+    def test_278_pick_prefers_inner_element_over_container(self):
+        """[UX 실측 2026-12-16] Win11 메모장의 '파일' 메뉴를 골랐는데 바깥 틀 [Pane] 이 잡히던 결함."""
+        from types import SimpleNamespace as NS
+
+        from core.element_inspect import _smallest_at
+
+        def el(ct, name, x, t, r, b, aid=""):
+            rect = NS(left=x, top=t, right=r, bottom=b)
+            return NS(control_type=ct, name=name, automation_id=aid, rectangle=rect, visible=True)
+
+        pane = el("Pane", "", 0, 0, 1000, 800)
+        menu = el("MenuItem", "파일", 10, 40, 60, 70, "File")
+        doc = el("Document", "", 0, 100, 1000, 800)
+        self.assert_true(_smallest_at([pane, doc, menu], 30, 50) is menu, "메뉴 항목")
+        self.assert_true(_smallest_at([pane, doc, menu], 500, 400) is doc, "이름 없는 문서 영역")
+        self.assert_true(_smallest_at([pane], 30, 50) is None, "식별할 요소가 없으면 None")
+
+    def test_279_recorder_uses_element_seen_before_click(self):
+        """[UX 실측 2026-12-16] 눌러서 닫히는 메뉴를 녹화하면 뒤쪽 창의 요소가 기록되던 결함."""
+        from datetime import datetime, timedelta
+
+        from core.recorder import Recorder
+
+        shown = {"name": "메모장"}
+        rec = Recorder(None, element_capture_fn=lambda x, y: dict(shown), cursor_pos_fn=lambda: (50, 60))
+        rec._capture_hover()  # 첫 위치 — 아직 움직이는 중으로 본다
+        self.assert_equal(rec._hover, [], "움직이는 동안은 읽지 않는다")
+        rec._capture_hover()
+        shown["name"] = "뒤 창의 글자"  # 클릭으로 메뉴가 닫힌 뒤의 화면
+        now = datetime.now()
+        self.assert_equal((rec._hovered_before(now, 51, 60) or {}).get("name"), "메모장", "클릭 전 요소")
+        self.assert_true(rec._hovered_before(now, 300, 60) is None, "다른 자리면 쓰지 않는다")
+        self.assert_true(
+            rec._hovered_before(now - timedelta(seconds=1), 50, 60) is None, "클릭 뒤에 읽은 것 제외"
+        )
+
+    def test_280_action_code_from_picked_element(self):
+        """동작 버튼 — 고른 요소로 AI 없이 만드는 코드 (데스크톱·웹·시크릿)."""
+        import ast
+
+        from core.picked_codegen import action_code
+
+        btn = {
+            "exe_name": "Notepad.exe", "root_class": "#32770", "root_title": "다른 이름으로 저장",
+            "name": "저장(S)", "control_type": "Button", "automation_id": "1", "class_name": "Button",
+        }
+        web = {"exe_name": "chrome.exe", "root_class": "Chrome_WidgetWin_1", "name": "가입",
+               "control_type": "Button", "automation_id": "submit"}
+        for action in ("click", "double_click", "right_click", "type", "drag"):
+            for meta, selenium in ((btn, False), (web, True)):
+                code = action_code(action, meta, meta, "가나 'x'", selenium=selenium) or ""
+                ast.parse(code)
+                self.assert_true(bool(code), f"{action} {meta['exe_name']}")
+        self.assert_true(action_code("click", web) is None, "Selenium 이 아닌 브라우저는 프롬프트로")
+        self.assert_true(action_code("click", {"name": "x"}) is None, "창 정보가 없으면 만들지 않는다")
+        secret = action_code("type", btn, text="{{secret:erp}}") or ""
+        self.assert_true("get_secret('erp')" in secret and "{{" not in secret, secret)
+
+    def test_281_action_step_endpoint(self):
+        """동작 버튼 API — 스텝 추가, 비밀번호 평문 거부, 만들 수 없는 요소 안내."""
+        import tempfile
+
+        from fastapi.testclient import TestClient
+
+        from api_server.server import create_app
+        from core.workflow_engine import extract_step_delta_code
+
+        with tempfile.TemporaryDirectory() as d:
+            app = create_app(token="t", data_dir=d)
+            client = TestClient(app, headers={"Authorization": "Bearer t"})
+            sid = client.post("/sessions", json={"title": "x", "project_type": "desktop"}).json()[
+                "session"
+            ]["session_id"]
+            el = {"exe_name": "a.exe", "root_class": "W", "name": "확인", "control_type": "Button"}
+            url = f"/sessions/{sid}/steps/action"
+            for action in ("click", "right_click"):
+                r = client.post(url, json={"action": action, "element": el})
+                self.assert_equal(r.status_code, 200, r.text[:200])
+            steps = r.json()["session"]["steps"]
+            self.assert_equal([s["user_request"] for s in steps], ["'확인' 클릭", "'확인' 오른쪽 클릭"], "요청 문장")
+            self.assert_equal(extract_step_delta_code(steps[1], steps[0]), steps[1]["step_code"], "자기 코드만 실행")
+            pw = {**el, "control_type": "Edit", "is_password_field": True}
+            r = client.post(url, json={"action": "type", "element": pw, "text": "1234"})
+            self.assert_equal(r.status_code, 422, "비밀번호 평문 거부")
+            r = client.post(url, json={"action": "click", "element": {"name": "x"}})
+            self.assert_equal(r.status_code, 422, "만들 수 없는 요소")
+
+    def test_282_session_read_during_save(self):
+        """[UX 실측 2026-12-17] 저장과 겹친 세션 조회가 잘린 JSON 을 읽어 500 이 나던 결함."""
+        import tempfile
+        import threading
+
+        from core.session_manager import SessionManager, Step
+
+        with tempfile.TemporaryDirectory() as d:
+            sm = SessionManager(Path(d))
+            s = sm.create_session("t")
+            for _ in range(5):
+                sm.add_step(s, Step(status="pending", user_request="x", generated_code="x = 1\n" * 5000))
+            done, errors, reads = threading.Event(), [], []
+
+            def read():
+                while not done.is_set():
+                    try:
+                        reads.append(len(sm.load_session(s.session_id).steps))
+                    except Exception as e:
+                        errors.append(repr(e)[:80])
+
+            t = threading.Thread(target=read)
+            t.start()
+            for _ in range(30):
+                sm.save_session(s)
+            done.set()
+            t.join()
+            left = list((Path(d)).rglob("*.tmp"))
+        self.assert_equal(errors, [], "저장 중 읽기 오류 없음")
+        self.assert_true(bool(reads) and set(reads) == {5}, "항상 온전한 세션")
+        self.assert_equal(left, [], "임시 파일을 남기지 않는다")
+
+    def test_283_recorded_symbols_and_capitals(self):
+        """[UX 실측 2026-12-17] 녹화에서 기호가 사라지고 대문자가 단축키로 기록되던 결함."""
+        from datetime import datetime
+
+        from core.recorder_models import RawEvent, TransformOptions
+        from core.recorder_transform import _emit_key_group
+
+        def key(vk, *mods):
+            return RawEvent(ts=datetime.now(), kind="key", vk_code=vk, modifiers=list(mods))
+
+        # C : \ A _ b . t x t
+        keys = [
+            key(0x43, "shift"), key(0xBA, "shift"), key(0xDC), key(0x41, "shift"),
+            key(0xBD, "shift"), key(0x42), key(0xBE), key(0x54), key(0x58), key(0x54),
+        ]
+        code, desc = [], []
+        _emit_key_group(keys, None, code, desc, TransformOptions())
+        self.assert_equal(code, [f"pyautogui.write({'C:' + chr(92) + 'A_b.txt'!r})"], "친 그대로")
+        code = []
+        _emit_key_group([key(0x53, "ctrl"), key(0x53, "ctrl", "shift")], None, code, [], TransformOptions())
+        self.assert_equal(
+            code,
+            ["pyautogui.hotkey('ctrl', 's')", "pyautogui.hotkey('ctrl', 'shift', 's')"],
+            "진짜 단축키는 그대로",
+        )
+
+    def test_284_similar_recorded_steps_run_fully(self):
+        """[UX 실측 2026-12-17] 비슷한 녹화 스텝에서 같은 줄이 지워져, 누르지 않고 완료 표시되던 결함."""
+        from core.picked_codegen import action_code
+        from core.workflow_engine import extract_step_delta_code
+
+        def step(i, name, before=""):
+            code = action_code(
+                "click",
+                {"exe_name": "a.exe", "root_class": "W", "name": name, "control_type": "Button"},
+            )
+            full = f"{before}\n\n{code}" if before else code
+            return {"step_id": i, "step_code": code, "generated_code": full}
+
+        for chained in (False, True):
+            a = step(1, "시작")
+            b = step(2, "메모장", a["generated_code"] if chained else "")
+            same = step(3, "메모장", b["generated_code"] if chained else "")
+            self.assert_equal(extract_step_delta_code(b, a), b["step_code"], f"전체 실행 {chained}")
+            self.assert_equal(extract_step_delta_code(same, b), same["step_code"], "같은 동작 반복")
+
+    def test_285_prompt_sends_only_needed_guides(self):
+        """[2026-12-17] 작업 종류에 맞는 안내만 보내고, 고정 안내는 system 에 모은다(캐시)."""
+        from types import SimpleNamespace
+
+        from core.prompt_builder import PromptBuilder, prompt_scopes
+
+        config = json.loads((PROJECT_ROOT / "config" / "prompts.json").read_text(encoding="utf-8"))
+        pb = PromptBuilder(config)
+
+        def build(req, code="", **kw):
+            steps = [{"step_id": 1, "step_code": code, "generated_code": code}] if code else []
+            return pb.build_step_prompt_split(SimpleNamespace(steps=steps), req, **kw)
+
+        full = len(config["system_context"])
+        selenium = "driver = webdriver.Chrome()"
+        web, web_user = build("가입 버튼 눌러줘", selenium)
+        self.assert_true("26. **웹" in web and "find_and_click(" in web, "웹 안내 포함")
+        self.assert_true("19. **단축키" not in web, "데스크톱 규칙 제외")
+        self.assert_true("UI 자동화 접근법" not in web_user, "고정 안내는 system 에")
+        desk, _ = build("메모장 열어줘")
+        self.assert_true("22. **다른 이름" in desk and "open_app_window" in desk, "데스크톱 안내 포함")
+        self.assert_true("26. **웹" not in desk and "find_and_click(" not in desk, "웹 안내 제외")
+        for text in (web, desk):
+            self.assert_true("3. **try/except" in text and "21. **비밀" in text, "공통 규칙 유지")
+        self.assert_true("21. **비밀" in build("아무거나")[0] and len(build("아무거나")[0]) > full, "모르면 전부")
+        self.assert_equal(prompt_scopes("계산기로 곱해줘", selenium), {"web", "desktop"}, "혼합")
+        self.assert_equal(prompt_scopes("C:/a/names.xlsx 읽어줘", ""), {"file"}, "파일 작업")
+        same = build("확인 눌러줘", selenium)[0]
+        self.assert_equal(same, web, "같은 종류면 앞부분이 글자까지 같다")
+
+    def test_286_web_text_uses_enclosing_html_id(self):
+        """[UX 실측 2026-12-17] 웹의 값(37)을 골라도 id 가 빠져 페이지 전체를 읽던 결함 (37×37)."""
+        from types import SimpleNamespace as NS
+
+        from core.element_inspect import _enclosing_id
+        from core.picked_codegen import web_locators
+
+        def node(aid, rect, parent=None):
+            r = NS(left=rect[0], top=rect[1], right=rect[2], bottom=rect[3])
+            return NS(
+                parent=lambda: parent, rectangle=lambda: r, element_info=NS(automation_id=aid)
+            )
+
+        box = node("order", (0, 0, 800, 600))
+        span = node("qty", (120, 276, 142, 294), box)
+        leaf = node("", (120, 276, 142, 294), span)
+        self.assert_equal(_enclosing_id(leaf, [120, 276, 142, 294]), "qty", "같은 크기 요소의 id")
+        bare = node("", (120, 276, 142, 294), box)
+        self.assert_equal(_enclosing_id(bare, [120, 276, 142, 294]), "", "큰 상자의 id 는 쓰지 않음")
+        exact = [v for _k, v in web_locators("37", "")]
+        self.assert_true(any('normalize-space(text())="37"' in v for v in exact), "정확히 같은 글자 먼저")
+
+    def test_287_store_app_window_owner(self):
+        """[UX 실측 2026-12-17] 계산기는 창의 주인이 ApplicationFrameHost — 앱 이름으로는 못 찾는다."""
+        from core.picked_codegen import find_picked_code
+
+        code = find_picked_code(
+            {
+                "exe_name": "CalculatorApp.exe",
+                "root_exe": "ApplicationFrameHost.exe",
+                "root_class": "ApplicationFrameWindow",
+                "name": "7",
+                "control_type": "Button",
+            }
+        )
+        self.assert_true("exe='ApplicationFrameHost.exe'" in (code or ""), code or "없음")
+
+    def test_288_document_package_names(self):
+        """[UX 실측 2026-12-17] 워드·PPT 모듈은 설치 이름이 다르다 — 그대로 쓰면 엉뚱한 패키지를 받는다."""
+        from core.workflow_engine import CodeSandbox
+
+        box = CodeSandbox()
+        self.assert_equal(box._missing_modules({"json", "no_such_mod_x"}), ["no_such_mod_x"], "판정")
+        self.assert_true(box._install_missing_packages("import PIL\nimport openpyxl") is None, "있음")
+        asked = []
+        box._missing_modules = lambda mods: asked.extend(sorted(mods)) or ["docx", "pptx"]
+        box.python_exe = "no-such-python.exe"
+        log = box._install_missing_packages("from docx import Document\nfrom pptx import Presentation")
+        self.assert_equal(asked, ["docx", "pptx"], "import 이름으로 확인")
+        self.assert_true(log is not None, "설치를 시도하고 실패를 알린다")
+        from core.session_manager import SessionManager
+
+        req = SessionManager._generate_requirements(None, ["docx", "pptx", "openpyxl"])
+        for name in ("python-docx", "python-pptx", "openpyxl"):
+            self.assert_true(name in req.splitlines(), f"내보내기 requirements: {name}")
+
+    def test_289_fill_placeholders_and_append_rows(self):
+        """[UX 실측 2026-12-17] 자리표시 일부만 채우거나 제목과 다르게 쓴 뒤 '완료' 로 끝나면 안 된다."""
+        import importlib.util
+        from datetime import datetime
+
+        import openpyxl
+
+        from core.automation_shim import AUTOMATION_HELPERS_SRC
+
+        ns: dict = {}
+        exec(AUTOMATION_HELPERS_SRC, ns)  # noqa: S102
+        fill, append = ns["fill_placeholders"], ns["append_rows"]
+        row = {"이름": "김하나", "수료일": datetime(2026, 12, 1), "점수": 90.0}
+        self.assert_equal(
+            fill("{이름}님 {{ 수료일 }} {{점수}}점", row), "김하나님 2026-12-01 90점", "모두 채움"
+        )
+        msg = self._error_of(lambda: fill("{이름} {과정}", row))
+        self.assert_true("과정" in msg and "수료일" in msg, f"없는 자리와 쓸 수 있는 제목: {msg!r}")
+        self.assert_true("자리표시" in self._error_of(lambda: fill("안내문", row)), "자리표시 없음")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "환율.xlsx")
+            append(path, [{"날짜": "2026-12-15", "통화": "USD", "환율": 1409.3}])
+            append(path, {"환율": 1412.5, "날짜": "2026-12-17", "통화": "USD"})
+            msg = self._error_of(lambda: append(path, [{"날짜": "2026-12-17", "USD": 1, "JPY": 2}]))
+            self.assert_true("'통화'" in msg and "'USD'" in msg, f"실제 제목을 알려 준다: {msg!r}")
+            msg = self._error_of(lambda: append(path, [{"날짜": "2026-12-17"}]))
+            self.assert_true("빠진 열" in msg and "환율" in msg, f"빈 열로 쓰지 않는다: {msg!r}")
+            wb = openpyxl.load_workbook(path)
+            got = [list(r) for r in wb.active.iter_rows(values_only=True)]
+            self.assert_equal(
+                got,
+                [["날짜", "통화", "환율"], ["2026-12-15", "USD", 1409.3], ["2026-12-17", "USD", 1412.5]],
+                "제목에 맞춰 이어 쓰고, 맞지 않으면 파일을 바꾸지 않는다",
+            )
+
+        if importlib.util.find_spec("docx"):  # 문서 라이브러리는 선택 설치
+            from docx import Document
+
+            d = Document()
+            p = d.add_paragraph("성명: ")
+            p.add_run("{{이").bold = True
+            p.add_run("름}} 님")
+            d.add_table(rows=1, cols=1).cell(0, 0).text = "{{수료일}}"
+            d.sections[0].header.paragraphs[0].text = "{{점수}}"
+            fill(d, row)
+            self.assert_equal(p.text, "성명: 김하나 님", "조각난 자리표시")
+            self.assert_true(p.runs[1].bold and p.runs[1].text == "김하나", "첫 조각의 서식 유지")
+            self.assert_equal(d.tables[0].cell(0, 0).text, "2026-12-01", "표")
+            self.assert_equal(d.sections[0].header.paragraphs[0].text, "90", "머리글")
+        if importlib.util.find_spec("pptx"):
+            from pptx import Presentation
+
+            prs = Presentation()
+            for text in ("{{이름}} 님", "끝"):
+                prs.slides.add_slide(prs.slide_layouts[5]).shapes.title.text = text
+            ns["fill_slides"](prs, [{"이름": n} for n in ("가", "나", "다")])
+            titles = [s.shapes.title.text for s in prs.slides]
+            self.assert_equal(titles, ["가 님", "나 님", "다 님", "끝"], "사람마다 다른 슬라이드, 순서 유지")
+
+    def test_290_helper_hints_next_to_request(self):
+        """[UX 실측 2026-12-17] 긴 규칙 속 함수 안내는 무시됐다 — 요청에 맞는 것만 요청 옆에 둔다."""
+        from core.prompt_builder import helper_hints
+
+        def names(req, scopes=("web",), picked=""):
+            return [n for n in ("fill_slides", "fill_placeholders", "append_rows", "fill_form", "page_items")
+                    if any(n + "(" in h for h in helper_hints(req, set(scopes), picked))]
+
+        self.assert_equal(names("상장.pptx 를 복사해 {{이름}} 을 채워줘"), ["fill_slides"], "PPT")
+        self.assert_equal(names("본문.txt 내용을 채워서 메일로 만들어줘"), ["fill_placeholders"], "본문")
+        self.assert_equal(names("판매.xlsx 맨 아래에 이어서 적어줘"), ["append_rows"], "누적")
+        self.assert_equal(names("고객.xlsx 각 줄을 같은 이름 칸에 넣어줘"), ["fill_form"], "폼")
+        self.assert_equal(names("위에서부터 기사 5개의 제목을 저장해줘"), ["page_items"], "목록")
+        rest = helper_hints("다운로드 폴더 정리해줘. pdf 는 '문서', 그 밖은 '기타' 폴더로", {"web"})
+        self.assert_true(any("말한 종류에만" in h for h in rest), "분류 범위")
+        shown = helper_hints("화면에 나온 등록 결과 문구를 a.txt 에 저장해줘", {"web"})
+        self.assert_true(any("page_new_lines" in h for h in shown), "결과 문구")
+        for plain in ("메모장 켜줘", "이 버튼 클릭해줘", "엑셀 파일을 합쳐줘", "로그인해줘",
+                      "엑셀을 합치고 맨 앞 열에 '지점' 을 추가해줘"):
+            self.assert_equal(names(plain), [], f"무관한 요청에는 붙이지 않음: {plain}")
+        form = "고객.xlsx 각 줄을 같은 이름 칸에 넣어줘"
+        self.assert_equal(names(form, ("desktop",)), [], "데스크톱 작업에 웹 함수 안내 금지")
+        self.assert_equal(names(form, ("web", "desktop"), "desktop"), [], "데스크톱 요소를 고른 경우")
+
+    def test_291_page_changes_refreshes_shared_result(self):
+        """[UX 실측 2026-12-17] 다른 이름에 담아도 다음 스텝이 읽는 page_new_lines 는 최신이어야 한다."""
+        import types
+
+        from core.automation_shim import AUTOMATION_HELPERS_SRC
+
+        ns: dict = {"page_new_lines": ["예전 결과"]}
+        exec(AUTOMATION_HELPERS_SRC, ns)  # noqa: S102
+        page = types.SimpleNamespace(text="제목\n등록 완료")
+        drv = types.SimpleNamespace(find_element=lambda *_a: page)
+        exec("other = page_changes(drv, '제목')", {**ns, "drv": drv})  # noqa: S102
+        self.assert_equal(ns["page_new_lines"], ["등록 완료"], "최신 결과로 갱신")
+
+    def test_292_file_outline_sends_names_only(self):
+        """[사용자 결정 2026-12-17] 생성 전에 엑셀 제목·빈칸 이름만 보낸다 — 셀 값·본문·폴더 내용은 안 보낸다."""
+        import zipfile
+
+        import openpyxl
+        from openpyxl.styles import Font
+
+        from core.file_outline import file_outline, request_files
+        from core.prompt_builder import PromptBuilder
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / "지점 자료"
+            base.mkdir()
+
+            def xlsx(name, rows, bold=False):
+                wb = openpyxl.Workbook()
+                wb.active.title = "비밀시트"
+                for r in rows:
+                    wb.active.append(r)
+                if bold:
+                    for c in wb.active[1]:
+                        c.font = Font(bold=True)
+                wb.save(base / name)
+                return f"{base}\\{name}"
+
+            rate = xlsx("환율.xlsx", [["날짜", "통화", "환율"], ["2026-12-15", "USD", 1409.3]])
+            titled = xlsx("대장.xlsx", [["가나상사 급여"], ["성명", "월급"], ["김하나", 3100000]])
+            custom = xlsx("기타.xlsx", [["담당", "색깔"], ["김하나", "빨강"]], bold=True)
+            raw1 = xlsx("무제1.xlsx", [["김하나", "서울", 900], ["이두리", "부산", 800]])
+            raw2 = xlsx("무제2.xlsx", [["김하나", "영업부"], ["이두리", "총무부"]])
+            raw3 = xlsx("무제3.xlsx", [["김하나", "hana@example.com"], ["이두리", "duri@example.com"]])
+            body = base / "본문.txt"
+            body.write_text("{이름}님 비밀본문 {{과정}} {이름}", encoding="utf-8")
+            (base / "일반.txt").write_text("비밀본문", encoding="utf-8")
+            docx = base / "틀.docx"
+            with zipfile.ZipFile(docx, "w") as z:  # 문서 라이브러리가 없어도 읽어야 한다
+                z.writestr(
+                    "word/document.xml",
+                    '<w:d xmlns:w="urn:w"><w:p><w:t>성명 {{이</w:t><w:t>름}} 비밀본문</w:t></w:p></w:d>',
+                )
+            (base / "손상.xlsx").write_text("x", encoding="utf-8")
+
+            self.assert_equal(request_files(f"{rate}의 맨 아래에 적어줘"), [rate], "공백 경로 + 조사")
+            self.assert_equal(request_files(f"{base} 폴더를 정리해줘"), [], "폴더 속 파일은 보지 않음")
+            out = file_outline(f"{rate} 에 적고 {titled} 와 {custom} 도 봐줘")
+            for want in ("['날짜', '통화', '환율']", "2번째 줄이 제목 ['성명', '월급']", "['담당', '색깔']"):
+                self.assert_true(want in out, f"{want}: {out}")
+            for say in ("에 저장해줘", "에 정리해줘. 합계는 숫자로", " 로 만들어줘"):
+                self.assert_equal(file_outline(f"기사 5개를 {rate}{say}"), "", "새로 만들 결과 파일의 제목은 안 보냄")
+            for say in (" 맨 아래에 이어서 저장해줘", "에 새 줄로 기록해줘", " 에서 USD 만 골라줘"):
+                self.assert_true("'통화'" in file_outline(f"{rate}{say}"), f"읽거나 이어 쓸 파일: {say}")
+            for path in (raw1, raw2, raw3):
+                text = file_outline(f"{path} 정리해줘")
+                self.assert_true("확인하지 못함" in text and "김하나" not in text, f"제목 없는 표: {text}")
+            slots = file_outline(f"{body} 와 {docx} 를 채워줘")
+            self.assert_true("['이름', '과정']" in slots and "['이름']" in slots, slots)
+            self.assert_true("fill_placeholders(" in slots, "요청에 빈칸 이야기가 없어도 함수를 안내")
+            self.assert_equal(file_outline(f"{base}\\일반.txt 읽고 {base}\\손상.xlsx 도"), "", "없으면 조용히")
+
+            from core.file_outline import folder_headers
+
+            read = "pd.read_excel(f)"
+            heads = folder_headers(f"{base} 안의 엑셀을 모두 합쳐서 {tmp}\\결과.txt 에 적어줘", read)
+            self.assert_true("['날짜', '통화', '환율']" in heads, f"실패한 스텝의 폴더 속 제목: {heads}")
+            for leak in ("환율.xlsx", "김하나", "1409", "가나상사"):
+                self.assert_true(leak not in heads, f"파일 이름·내용은 안 나감: {leak}")
+            self.assert_equal(folder_headers(f"{base} 의 엑셀을 옮겨줘", "shutil.move(a, b)"), "", "정리 작업")
+            self.assert_equal(folder_headers(f"{base}\\없는폴더 안의 엑셀", read), "", "위 폴더로 넘어가지 않음")
+
+            class _Sess:
+                steps: list = []
+                project_type = "auto"
+
+            _sys, user = PromptBuilder().build_step_prompt_split(
+                _Sess(), "기록해줘", file_outline=out + slots
+            )
+            self.assert_true("'통화'" in user, "프롬프트에 포함")
+            for leak in ("1409", "USD", "가나상사", "김하나", "3100000", "비밀본문", "비밀시트", "빨강"):
+                self.assert_true(leak not in out + slots, f"내용이 나가면 안 됨: {leak}")
+
+    def test_293_failure_output_is_masked(self):
+        """[사용자 결정 2026-12-17] 재생성 때 실행 출력·오류의 실제 값을 가린다."""
+        from core.failure_masking import mask_failure
+
+        req = r"C:\work\고객.xlsx 각 줄을 화면에 넣어줘"
+        code = "print(f'총 {len(rows)}건 입력 시작: {rows}')\nfill_form(driver, row)\nrow['이름']"
+        head = 'Traceback (most recent call last):\n  File "C:\\Users\\hong\\core\\kernel_worker.py", line 160, in _run_loop\n    exec(compiled)\n    ^^^^\n  File "<kernel_block>", line 29, in <module>\n'
+        printed = (
+            "총 4건 입력 시작: [{'이름': '김하나', '주소': '서울시 중구 1', '이메일': 'hana@example.com', "
+            "'전화': '02-111-2222', '영문': 'John smith', '급여': 3100000, '금액': '1,650,000'}]\n"
+        )
+        secrets = ("김하나", "서울시", "hana", "example", "111", "2222", "John", "smith", "3100000", "650", "hong")
+        out, err = mask_failure(printed, printed + head + "RuntimeError: 넣지 못함 김하나 John smith", req, code)
+        for leak in secrets:
+            self.assert_true(leak not in out + err, f"값이 나가면 안 됨: {leak} / {err}")
+        for keep in ("총 4건 입력 시작", "'이름'", 'File "<kernel_block>", line 29', "RuntimeError: "):
+            self.assert_true(keep in err, f"고치는 데 필요한 말: {keep} / {err}")
+
+        def last(msg, frames=""):
+            return mask_failure("", head + frames + msg, req, code)[1].splitlines()[-1]
+
+        lib = '  File "C:\\py\\Lib\\email\\message.py", line 441, in get\n    secret_source("김하나")\n'
+        for msg in (
+            "TypeError: 'Header' object is not subscriptable",
+            "ModuleNotFoundError: No module named 'docx'",
+            "KeyError: '이름'",
+        ):
+            self.assert_equal(last(msg), msg, "파이썬 오류 문장은 그대로")
+        self.assert_equal(last("KeyError: '김하나'"), "KeyError: '<글자>'", "코드에 없는 키")
+        self.assert_true("김하나" not in mask_failure("", head + lib + "ValueError: bad", req, code)[1], "소스")
+        path = last(r"FileNotFoundError: [Errno 2] No such file: 'C:\\Users\\hong\\고객.xlsx'")
+        self.assert_true("hong" not in path and "고객.xlsx" in path, path)
+        path = last(r"FileNotFoundError: 파일 없음: C:\Users\hong\고객.xlsx")
+        self.assert_true("hong" not in path, path)
+        form = '  File "<kernel_block>", line 1300, in fill_form\n'
+        msg = "RuntimeError: 입력칸을 찾지 못했습니다: ['이름'] / 화면의 칸 이름: ['성함', 'a@b.com']"
+        self.assert_true("'성함'" in last(msg, form) and "a@b.com" not in last(msg, form), last(msg, form))
+        self.assert_true("성함" not in last(msg), "그 함수가 낸 오류가 아니면 남기지 않음")
+        many = mask_failure("", head + "RuntimeError: 못 찾음\nabc123 john\nValueError: kim lee", req, code)[1]
+        for leak in ("abc123", "john", "kim"):
+            self.assert_true(leak not in many, f"여러 줄 오류의 다음 줄도 가림: {many}")
+        for own in ("실행 시간 초과 (<숫자>초). 커널이 재시작되었습니다.", "커널 프로세스가 예기치 않게 종료되었습니다."):
+            self.assert_equal(mask_failure("", own.replace("<숫자>", "120"), req, code)[1], own, "실행기 안내")
+        self.assert_true("'cp949'" in last("UnicodeDecodeError: 'cp949' codec can't decode byte"), "인코딩 이름")
+        self.assert_true("김하나" not in mask_failure("", printed + head + printed, req, code)[1], "찍힌 추적")
 
 
 if __name__ == "__main__":

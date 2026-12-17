@@ -24,6 +24,7 @@ export interface Step {
   step_code: string;
   required_packages: string[];
   validation_warnings: { kind: string; message: string; line: number }[];
+  execution_result?: { success?: boolean; error?: string | null; output?: string } | null;
   captures?: string[]; // 요소/영역 캡처 이미지 절대경로 (handoff §60/§66) — 표시용
 }
 
@@ -116,6 +117,7 @@ export interface PickResult {
   label?: string;
   is_browser_element?: boolean;
   image?: string; // 선택 요소 스크린샷 절대경로 (handoff §66, session_id 줬을 때)
+  can_act?: boolean; // 동작 버튼으로 AI 없이 단계를 만들 수 있는 요소인가
   element_context?: string; // AI 프롬프트용 풍부한 "## 선택된 UI 요소" 컨텍스트 (handoff §67)
   error?: string;
   cancelled?: boolean;
@@ -125,7 +127,30 @@ export interface PendingElement {
   label: string; // 한 줄 라벨 (칩 표시용)
   isBrowser: boolean;
   imagePath?: string; // pick 시 캡처된 요소 스크린샷 경로 (생성 후 step 에 attach)
+  element?: Record<string, unknown>; // 고른 요소 정보 — 동작 버튼이 서버로 되돌려 보낸다
+  canAct?: boolean;
   elementContext?: string; // AI 에 보낼 풍부한 컨텍스트 (없으면 label 폴백, handoff §67)
+}
+
+export type PickAction = "click" | "double_click" | "right_click" | "type" | "drag";
+
+/** 고른 요소 + 동작 → 단계 추가 (AI 호출 없음). drag 는 target(놓을 곳) 필요. */
+export function addActionStep(
+  sessionId: string,
+  action: PickAction,
+  pending: PendingElement,
+  opts: { text?: string; target?: PendingElement } = {},
+): Promise<GenerateResult> {
+  return apiFetch<GenerateResult>(`/sessions/${sessionId}/steps/action`, {
+    method: "POST",
+    body: JSON.stringify({
+      action,
+      element: pending.element ?? {},
+      target: opts.target?.element ?? null,
+      text: opts.text ?? "",
+      image: pending.imagePath ?? null,
+    }),
+  });
 }
 
 export function generateStep(

@@ -255,6 +255,10 @@ class OpenAICompatAdapter(BaseAIAdapter):
 
         usage = data.get("usage") or {}
         tokens = int(usage.get("total_tokens", 0) or 0)
+        # DeepSeek: prompt_cache_hit_tokens / OpenAI 등: prompt_tokens_details.cached_tokens
+        cached = usage.get("prompt_cache_hit_tokens") or (
+            usage.get("prompt_tokens_details") or {}
+        ).get("cached_tokens")
 
         code = self.extract_code_from_response(raw_text)
         if code:
@@ -269,6 +273,7 @@ class OpenAICompatAdapter(BaseAIAdapter):
             packages=packages,
             raw_response=raw_text,
             tokens_used=tokens,
+            cached_tokens=int(cached or 0),
             response_time_ms=elapsed_ms,
             success=True,
             partial=self.detect_partial_response(raw_text),

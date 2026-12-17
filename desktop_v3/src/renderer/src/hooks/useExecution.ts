@@ -5,6 +5,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { runExecution, type ExecHandle, type RunMode } from "@/api/ws";
 import { useExecStore } from "@/store/execStore";
 import { toast } from "@/store/toastStore";
+import { failureReason } from "@/lib/failure";
 import i18n from "@/i18n";
 
 export function useExecution(sessionId: string) {
@@ -26,6 +27,7 @@ export function useExecution(sessionId: string) {
       const cached = qc.getQueryData<{ steps?: unknown[] }>(["session", sessionId]);
       const fxTotal = mode === "all" ? (cached?.steps?.length ?? 0) : 1;
       let fxDone = 0;
+      let failed = 0;
       const fxProgress = () =>
         void window.ohdo
           .runFxProgress({
@@ -42,14 +44,16 @@ export function useExecution(sessionId: string) {
           onStepDone: (sid, r) => {
             fxDone += 1;
             fxProgress();
-            appendLog(
-              "step_done",
-              i18n.t("console.stepResult", {
-                id: sid,
-                status: r.success ? i18n.t("console.success") : i18n.t("console.fail"),
-                error: r.error ? ` — ${r.error}` : "",
-              }),
-            );
+            if (r.success) {
+              appendLog("step_done", i18n.t("console.stepResult", { id: sid }));
+            } else {
+              // 전체 오류는 바로 위 실행 로그에 이미 있다 — 여기엔 이유 한 줄만.
+              failed += 1;
+              appendLog(
+                "error",
+                i18n.t("console.stepFailed", { id: sid, reason: failureReason(r.error as string) }),
+              );
+            }
           },
           onError: (m) => {
             appendLog("error", `⚠ ${m}`);
@@ -63,10 +67,11 @@ export function useExecution(sessionId: string) {
           onDone: () => {
             if (useExecStore.getState().running) {
               appendLog("done", i18n.t("console.runEnd"));
-              toast.success(i18n.t("console.runComplete"));
+              if (failed) toast.error(i18n.t("console.runFailed", { count: failed }));
+              else toast.success(i18n.t("console.runComplete"));
             }
             setRunning(false);
-            void window.ohdo.runFxStop({ success: true }).catch(() => {});
+            void window.ohdo.runFxStop({ success: failed === 0 }).catch(() => {});
             qc.invalidateQueries({ queryKey: ["session", sessionId] });
             qc.invalidateQueries({ queryKey: ["sessions"] });
             // 실행된 코드가 띄운 대상 앱이 포커스를 가져갔으므로 ohdo 창을 앞으로 (§49).

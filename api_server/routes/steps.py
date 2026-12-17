@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
@@ -46,6 +48,13 @@ def _rebuild_generated_code_chain(service, session_id: str) -> None:
             accumulated = sc
         s["generated_code"] = accumulated
     service.save_session(session)
+
+
+def is_selenium_session(session) -> bool:
+    """이전 스텝이 Selenium ``driver`` 로 브라우저를 열었는가."""
+    return any(
+        "webdriver." in (_step_field(s, "step_code") or "") for s in getattr(session, "steps", [])
+    )
 
 
 class AttachCaptureRequest(BaseModel):
@@ -220,26 +229,41 @@ def insert_step(
     }
 
 
-def failure_context(step) -> "str | None":
+def failure_context(step, user_request: str = "") -> "str | None":
     """마지막 실행이 실패한 step 이면 재생성 프롬프트에 넣을 실패 내용 (코드 + 출력 + 오류).
 
     AI 는 실행 전에 코드를 만들어 실제 화면/페이지를 보지 못한다. 실패한 실행의 출력에는
     보통 그 단서(예: 읽은 페이지 텍스트)가 있으므로, 재생성 때 이를 넘겨야 같은 짐작을
     되풀이하지 않는다(실측 2026-12-16). 재생성 대상 step 은 문맥에서 빠지므로 코드도 함께 넣는다.
+    출력·오류의 실제 값은 가린다(사용자 결정 2026-12-17) — AI 가 이미 아는 말만 남는다.
     """
+    from core.failure_masking import MASK_NOTE, mask_failure
+    from core.file_outline import file_outline, folder_headers
+
     result = _step_field(step, "execution_result") or {}
     if not isinstance(result, dict) or result.get("success", True):
         return None
-    code = (_step_field(step, "step_code") or "").strip()
+    code = (_step_field(step, "step_code") or "").strip()[-3000:]
     output = (result.get("output") or "").strip()
     error = (result.get("error") or "").strip()
-    parts = ["이 스텝의 이전 코드가 실행 중 실패했습니다. 아래 실행 결과를 근거로 고치세요."]
+    if output in error:
+        output = ""
+    user_request = user_request or _step_field(step, "user_request") or ""
+    headers = folder_headers(user_request, code)
+    output, error = mask_failure(
+        output, error, user_request, code, file_outline(user_request), headers
+    )
+    parts = [
+        "이 스텝의 이전 코드가 실행 중 실패했습니다. 아래 실행 결과를 근거로 고치세요. " + MASK_NOTE
+    ]
     if code:
-        parts.append("[이전 코드]\n" + code[-3000:])
-    if output and output not in error:
+        parts.append("[이전 코드]\n" + code)
+    if output:
         parts.append("[실행 출력]\n" + output[-1500:])
     if error:
         parts.append("[오류]\n" + error[-2000:])
+    if headers:
+        parts.append("[실제 엑셀 제목 — 이 이름을 그대로 쓰세요]\n" + headers)
     return "\n\n".join(parts)
 
 
@@ -275,6 +299,7 @@ async def regenerate_step(
     if not user_request:
         raise HTTPException(status_code=400, detail="재생성할 user_request 가 없습니다.")
 
+    failure = await asyncio.to_thread(failure_context, step, user_request)
     new_step, response = await service.generate_step(
         session=session,
         user_request=user_request,
@@ -282,7 +307,7 @@ async def regenerate_step(
         element_context=body.element_context,
         is_browser_element=body.is_browser_element,
         replaces_step_id=step_id,
-        error_context=failure_context(step),
+        error_context=failure,
     )
     drop_kernel(app, session_id)
     if new_step is None or not response.success:
@@ -297,3 +322,63 @@ async def regenerate_step(
         "session": to_dict(service.get_session(session_id)),
         "description": response.description or "",
     }
+
+
+class PickActionRequest(BaseModel):
+    """고른 요소 + 동작 → 스텝 (AI 호출 없음). drag 는 target(놓을 곳)이 필요하다."""
+
+    action: Literal["click", "double_click", "right_click", "type", "drag"]
+    element: dict
+    target: dict | None = None
+    text: str = ""
+    image: str | None = None
+
+
+@router.post("/sessions/{session_id}/steps/action")
+def add_action_step(
+    session_id: str,
+    body: PickActionRequest,
+    request: Request,
+    _: None = Depends(require_token),
+) -> dict:
+    """동작 버튼으로 스텝 추가 — 고른 요소를 그대로 코드로 만든다."""
+    from core.picked_codegen import action_code, action_request
+    from core.session_manager import Step
+
+    service = get_app_service(request.app)
+    try:
+        session = service.get_session(session_id)
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail=f"session not found: {session_id}")
+    if body.action == "type" and not body.text:
+        raise HTTPException(status_code=422, detail="입력할 내용을 적어 주세요.")
+    if (
+        body.action == "type"
+        and body.element.get("is_password_field")
+        and "{{secret:" not in body.text.replace(" ", "")
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail="비밀번호 칸입니다. 비밀번호를 그대로 저장하지 않도록 {{secret:이름}} 으로 입력해 주세요.",
+        )
+    selenium = is_selenium_session(session)
+    code = action_code(body.action, body.element, body.target, body.text, selenium=selenium)
+    if not code:
+        raise HTTPException(
+            status_code=422,
+            detail="이 요소는 버튼으로 만들 수 없습니다. 아래 입력창에 원하는 동작을 적어 주세요.",
+        )
+    service.add_step(
+        session_id,
+        Step(
+            status="pending",
+            user_request=action_request(body.action, body.element, body.target, body.text),
+            ai_description="고른 요소로 바로 만든 단계입니다 (AI 사용 안 함).",
+            step_code=code,
+            generated_code=code,
+            captures=[body.image] if body.image else [],
+        ),
+    )
+    _rebuild_generated_code_chain(service, session_id)
+    fresh = service.get_session(session_id)
+    return {"success": True, "step": to_dict(fresh.steps[-1]), "session": to_dict(fresh)}

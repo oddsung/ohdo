@@ -48,6 +48,11 @@ class RecordingActiveError(RuntimeError):
     """이미 녹화(펌프 스레드)가 활성인데 start 재호출."""
 
 
+def _cursor_pos() -> "tuple[int, int] | None":
+    pt = ctypes.wintypes.POINT()
+    return (pt.x, pt.y) if ctypes.windll.user32.GetCursorPos(ctypes.byref(pt)) else None
+
+
 class RecordingController:
     """녹화 lifecycle 을 단일 펌프 스레드로 오케스트레이션.
 
@@ -142,6 +147,7 @@ class RecordingController:
             service.start_recording(  # type: ignore[attr-defined]
                 target_session_id=self._session_id,
                 element_capture_fn=capture_element_at,
+                cursor_pos_fn=_cursor_pos,
             )
         except BaseException as exc:  # noqa: BLE001 — 호출자에게 전달
             self._start_error = exc

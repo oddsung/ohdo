@@ -17,10 +17,20 @@
 
 # 생성 코드가 호출할 수 있는 공개 헬퍼 이름. 내보내기/샌드박스가 주입 필요 여부를 판단한다.
 PUBLIC_HELPERS = (
+    "find_picked",
+    "click_picked",
+    "type_picked",
+    "drag_picked",
+    "picked_value",
     "find_and_click",
     "open_app_window",
     "page_changes",
     "labeled_value",
+    "page_items",
+    "fill_form",
+    "fill_placeholders",
+    "fill_slides",
+    "append_rows",
     "type_into",
     "ensure_foreground",
     "input_text",
@@ -819,6 +829,9 @@ def page_changes(driver, page_before, timeout=5):
         after = _lines(driver.find_element(By.TAG_NAME, "body").text)
         new = [ln for ln in after if ln not in before]
         if new or _t.time() >= deadline:
+            # 다음 스텝은 page_new_lines 를 읽는다. 이번 코드가 다른 이름에 담아도 예전 동작의 결과가
+            # 남지 않게 여기서 갱신한다 (실측 2026-12-17: 낡은 값을 결과 파일에 저장하고 '완료').
+            globals()["page_new_lines"] = new
             return new
         _t.sleep(0.2)
 
@@ -836,6 +849,16 @@ for (var i = 0; i < all.length; i++) {
     if ((el.children[j].innerText || '').indexOf(label) >= 0) { deeper = true; break; }
   }
   if (deeper) continue;
+  // 표: 라벨 칸의 다음 칸(제목 줄이면 바로 아래 칸)이 값이다 — '일본 JPY (100엔)' 의 100 은 값이 아니다
+  var cell = el.closest('td,th');
+  if (cell && !/^\\s*[:：=]/.test(t.slice(t.indexOf(label) + label.length))) {
+    var tr = cell.parentElement, next = cell.nextElementSibling;
+    if (cell.tagName === 'TH' && !tr.querySelector('td')) {
+      var below = cell.closest('table').rows[tr.rowIndex + 1];
+      next = below ? below.cells[cell.cellIndex] : null;
+    }
+    if (next) { out.push([label, next.innerText || '']); continue; }
+  }
   var sib = el.nextElementSibling;
   out.push([t, sib ? (sib.innerText || sib.value || '') : '']);
 }
@@ -930,4 +953,656 @@ def type_into(driver, locators, text, timeout=10):
         except Exception:
             continue
     raise RuntimeError(f"입력칸에 '{text[:30]}' 을(를) 넣지 못했습니다 {locators}. 페이지의 입력칸: {fields}")
+
+
+_OHDO_ITEMS_JS = r"""
+var priced = arguments[0];
+var PRICE = /(?:₩|\$|€)\s*\d[\d,]*(?:\.\d+)?|\d[\d,]*\s*원/;
+// 할인 전 가격(취소선)·배송비·단위 가격을 뺀 글자만 모은다
+function texts(root) {
+  var out = [], w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), n;
+  while ((n = w.nextNode())) {
+    var t = n.nodeValue.trim(); if (!t) continue;
+    var skip = false;
+    for (var e = n.parentElement; e; e = e.parentElement) {
+      var st = getComputedStyle(e);
+      if (/^(SCRIPT|STYLE|DEL|S|STRIKE)$/.test(e.tagName) || st.textDecorationLine.indexOf('line-through') >= 0
+          || st.display === 'none' || st.visibility === 'hidden') { skip = true; break; }
+      if (e === root) break;
+    }
+    if (!skip) out.push(t);
+  }
+  return out;
+}
+function clean(list) {
+  return list.join('\n').replace(/(?:배송비?|택배비?|적립금?|쿠폰|할인\s*금액|shipping)[^\d\n]{0,8}\n?\s*[\d,]+\s*원?/gi, '')
+    .replace(/당\s*[\d,]+\s*원/g, '');
+}
+function title(el) {
+  var c = el.querySelectorAll('h1,h2,h3,h4,h5,h6,a'), best = '';
+  if (el.tagName === 'A' && !c.length) c = [el];
+  for (var i = 0; i < c.length; i++) {
+    var t = (c[i].innerText || '').trim().split('\n')[0].trim();
+    if (t.length > 1 && !PRICE.test(t) && t.length > best.length) best = t;
+  }
+  return best;
+}
+var best = null, all = document.body ? document.body.querySelectorAll('*') : [];
+for (var i = 0; i < all.length; i++) {
+  var groups = {}, kids = all[i].children;
+  if (kids.length < 2 || all[i].closest('nav,header,footer')) continue;
+  for (var j = 0; j < kids.length; j++) {
+    var k = kids[j];
+    if (!k.offsetParent && getComputedStyle(k).position !== 'fixed') continue;
+    var key = k.tagName + '.' + (k.classList[0] || '');
+    (groups[key] = groups[key] || []).push(k);
+  }
+  for (var g in groups) {
+    if (groups[g].length < 2) continue;
+    var hit = groups[g].filter(function (e) {
+      return priced ? PRICE.test(clean(texts(e))) : title(e).length >= 8;
+    });
+    if (hit.length < 2) continue;
+    if (!best || hit.length > best.length) best = hit;
+  }
+}
+return (best || []).map(function (e) {
+  var ts = texts(e), a = e.tagName === 'A' ? e : e.querySelector('a[href]');
+  var plain = ts.filter(function (t) { return !/^[\d,.%\s원₩$€+\-]*$/.test(t); });
+  return { name: title(e) || plain[0] || '', clean: clean(ts), text: ts.join(' '), link: a ? a.href : '' };
+});
+"""
+
+
+def page_items(driver, limit=None, priced=True, timeout=10):
+    """웹 페이지에서 반복되는 목록(상품·기사 등)을 화면 순서대로 읽는다.
+
+    돌려주는 값: [{"name", "price"(숫자), "text", "link"}, ...]. priced=False 면 가격 없는 목록(기사 등)이고
+    price 는 None. 할인 전 가격(취소선)과 배송비는 가격으로 보지 않는다.
+    실측(2026-12-17): 화면 구조를 짐작한 코드가 페이지 제목을 상품명으로 저장하고 '완료' 로 끝났다.
+    못 찾으면 예외 (짐작한 값을 돌려주지 않는다).
+    """
+    import re as _re
+    import time as _t
+
+    deadline, last, rows = _t.time() + timeout, -1, []
+    while True:
+        rows = driver.execute_script(_OHDO_ITEMS_JS, bool(priced)) or []
+        steady = rows and len(rows) == last  # 늦게 그려지는 목록 — 개수가 그대로일 때까지
+        if steady and (not limit or len(rows) >= limit):
+            break
+        if _t.time() >= deadline:
+            break
+        if steady:  # 더 필요하면 아래로 내려 이어서 불러온다
+            driver.execute_script("window.scrollTo(0, document.body.scrollHeight)")
+        last = len(rows)
+        _t.sleep(0.6)
+    if not rows:
+        kind = "가격이 있는 목록" if priced else "목록"
+        raise RuntimeError(f"페이지에서 {kind}을 찾지 못했습니다 (제목: {driver.title})")
+    out = []
+    for r in rows[:limit] if limit else rows:
+        price = None
+        if priced:
+            m = _re.search(
+                r"(?:₩|\$|€)\s*(\d[\d,]*(?:\.\d+)?)|(\d[\d,]*)\s*원", r["clean"]
+            )
+            num = (m.group(1) or m.group(2)).replace(",", "")
+            price = float(num) if "." in num else int(num)
+        out.append({"name": r["name"], "price": price, "text": r["text"], "link": r["link"]})
+    if limit and len(out) < limit:
+        print(f"참고: {limit}개를 요청했지만 페이지에는 {len(out)}개뿐입니다")
+    return out
+
+
+def _ohdo_cell_text(value):
+    """엑셀 값 → 문서에 넣을 글자 (날짜는 2026-12-17, 12.0 은 12)."""
+    if value is None or value != value:  # None · NaN
+        return ""
+    if hasattr(value, "strftime"):
+        has_time = any(getattr(value, k, 0) for k in ("hour", "minute", "second"))
+        return value.strftime("%Y-%m-%d %H:%M" if has_time else "%Y-%m-%d")
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value)
+
+
+def _ohdo_fill_text(text, values, missing):
+    import re as _re
+
+    count = 0
+
+    def put(m):
+        nonlocal count
+        key = (m.group(1) or m.group(2)).strip()
+        if key.replace(" ", "") not in values:
+            missing.add(key)
+            return m.group()
+        count += 1
+        return values[key.replace(" ", "")]
+
+    pattern = r"\{\{\s*([^{}\n]{1,40}?)\s*\}\}|\{\s*([^\W\d][\w ]{0,39}?)\s*\}"
+    return _re.sub(pattern, put, text), count
+
+
+def fill_placeholders(target, row):
+    """{{이름}} 또는 {이름} 자리를 row(제목→값)의 값으로 모두 채운다.
+
+    target: 글자(str) → 채운 글자를 돌려준다 / 워드 Document·파워포인트 슬라이드 → 서식을 지키며 그 자리에서 채운다.
+    표·머리글·글상자 안도 채우고, 자리표시가 여러 조각으로 나뉘어 있어도 찾는다.
+    채우지 못한 자리가 하나라도 남거나 자리표시가 아예 없으면 예외.
+    실측(2026-12-17): {이름} 만 바꾸고 {과정}·{수료일} 이 그대로 남은 메일이 '완료' 로 저장됐다.
+    """
+    values = {str(k).replace(" ", ""): _ohdo_cell_text(v) for k, v in dict(row).items()}
+    missing: set = set()
+    total = 0
+    result = target
+    if isinstance(target, str):
+        result, total = _ohdo_fill_text(target, values, missing)
+    else:
+        if hasattr(target, "sections") and hasattr(target, "element"):  # 워드
+            roots = [target.element.body]
+            for sec in target.sections:
+                for part in (sec.header, sec.footer, sec.first_page_header, sec.first_page_footer):
+                    if not part.is_linked_to_previous:
+                        roots.append(part._element)
+        else:  # 파워포인트 슬라이드
+            roots = [target._element]
+        for root in roots:
+            for para in root.iter():
+                if not str(para.tag).endswith("}p"):
+                    continue
+                total += _ohdo_fill_paragraph(para, values, missing)
+    if missing:
+        raise RuntimeError(f"채울 값이 없는 자리: {sorted(missing)} / 쓸 수 있는 제목: {sorted(values)}")
+    if not total:
+        raise RuntimeError("문서에서 {{이름}} 같은 자리표시를 찾지 못했습니다")
+    return result
+
+
+def _ohdo_fill_paragraph(para, values, missing):
+    """한 문단의 자리표시를 채운다 — 첫 조각의 서식을 쓴다."""
+    import re as _re
+
+    nodes = []
+    for t in para.iter():
+        if not str(t.tag).endswith("}t"):
+            continue
+        up = t.getparent()
+        while not str(up.tag).endswith("}p"):
+            up = up.getparent()
+        if up is para:  # 글상자 안 문단은 그 문단 차례에 처리한다
+            nodes.append(t)
+    joined = "".join(t.text or "" for t in nodes)
+    total = 0
+    for m in reversed(list(_re.finditer(r"\{\{[^{}\n]*\}\}|\{[^{}\n]*\}", joined))):
+        new, n = _ohdo_fill_text(m.group(), values, missing)
+        if not n:
+            continue
+        total += n
+        pos, first = 0, True
+        for t in nodes:
+            text = t.text or ""
+            a, b = max(m.start() - pos, 0), min(m.end() - pos, len(text))
+            pos += len(text)
+            if a >= b:
+                continue
+            t.text = text[:a] + (new if first else "") + text[b:]
+            first = False
+            if t.text != t.text.strip() and "wordprocessingml" in str(t.tag):
+                t.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+    return total
+
+
+def fill_slides(prs, rows, slide_index=0):
+    """prs 의 한 슬라이드를 rows 수만큼 복사하고 각각 {{제목}} 자리를 채운다 (저장은 prs.save).
+
+    그림·서식까지 복사한다. 실측(2026-12-17): 원본을 먼저 채운 뒤 복사해 모든 슬라이드가 첫 사람이 됐다.
+    """
+    import copy as _copy
+
+    rows = [dict(r) for r in rows]
+    if not rows:
+        raise RuntimeError("채울 자료가 비어 있습니다")
+    source = prs.slides[slide_index]
+    slides = [source]
+    ids = prs.slides._sldIdLst
+    for i in range(1, len(rows)):
+        new = prs.slides.add_slide(source.slide_layout)
+        rel_map = {}
+        for rid, rel in source.part.rels.items():
+            if rel.reltype.endswith(("/slideLayout", "/notesSlide")):
+                continue
+            if rel.is_external:
+                rel_map[rid] = new.part.relate_to(rel.target_ref, rel.reltype, is_external=True)
+            else:
+                rel_map[rid] = new.part.relate_to(rel.target_part, rel.reltype)
+        tree = new.shapes._spTree  # 객체는 그대로 두고 내용만 바꾼다
+        for el in list(tree):
+            tree.remove(el)
+        for el in source.shapes._spTree:
+            tree.append(_copy.deepcopy(el))
+        bg = source._element.cSld.find("{http://schemas.openxmlformats.org/presentationml/2006/main}bg")
+        if bg is not None:
+            new._element.cSld.insert(0, _copy.deepcopy(bg))
+        for el in new._element.cSld.iter():
+            for key, val in list(el.attrib.items()):
+                if "officeDocument/2006/relationships" in key and val in rel_map:
+                    el.set(key, rel_map[val])
+        moved = ids[-1]  # 원본 바로 뒤에 순서대로 둔다
+        ids.remove(moved)
+        ids.insert(slide_index + i, moved)
+        slides.append(new)
+    for slide, row in zip([prs.slides[slide_index + i] for i in range(len(rows))], rows):
+        fill_placeholders(slide, row)
+    return slides
+
+
+def append_rows(path, rows, sheet=None):
+    """엑셀 파일 맨 아래에 rows([{제목: 값}, ...])를 이어 쓴다 — 기존 제목 줄에 맞춰 넣는다.
+
+    파일이 없으면 제목 줄부터 새로 만든다. 파일의 제목과 맞지 않으면 실제 제목을 알려 주고 예외.
+    실측(2026-12-17): 제목이 날짜·통화·환율인 파일에 [날짜, 달러값, 엔화값] 을 넣고 '완료' 로 끝났다.
+    """
+    import os as _os
+
+    import openpyxl as _xl
+
+    rows = [dict(r) for r in ([rows] if isinstance(rows, dict) else rows)]
+    if not rows:
+        raise RuntimeError("추가할 내용이 비어 있습니다")
+    keys = list(dict.fromkeys(str(k) for r in rows for k in r))
+    if _os.path.exists(path):
+        wb = _xl.load_workbook(path)
+        ws = wb[sheet] if sheet else wb.active
+    else:
+        wb = _xl.Workbook()
+        ws = wb.active
+        if sheet:
+            ws.title = sheet
+    filled = [r for r in ws.iter_rows() if any(c.value is not None for c in r)]
+    if not filled:
+        for i, k in enumerate(keys, 1):
+            ws.cell(1, i, k)
+        head, last, sample = {k: i for i, k in enumerate(keys, 1)}, 1, None
+    else:
+        # 제목 줄 = 추가할 제목이 가장 많이 들어 있는 줄 (위에 큰 제목이 따로 있는 표도 있다)
+        def names(r):
+            return {str(c.value).strip(): c.column for c in r if c.value is not None}
+
+        head = max((names(r) for r in filled[:10]), key=lambda h: sum(k in h for k in keys))
+        unknown = [k for k in keys if k not in head]
+        if unknown:
+            raise RuntimeError(
+                f"엑셀 제목과 맞지 않습니다: {unknown} / 파일의 제목: {list(names(filled[0]))}"
+            )
+        last, sample = filled[-1][0].row, filled[-1][0].row
+        # 지금까지 늘 채워져 있던 열을 빼먹은 줄은 쓰지 않는다 (일부러 비우려면 None 을 넣는다)
+        top = next(r[0].row for r in filled if names(r) == head)
+        body = [r[0].row for r in filled if r[0].row > top]
+        full = [
+            k for k, col in head.items()
+            if body and all(ws.cell(n, col).value is not None for n in body)
+        ]
+        for r in rows:
+            blank = [k for k in full if k not in {str(x).strip() for x in r}]
+            if blank:
+                raise RuntimeError(f"빠진 열이 있어 쓰지 않았습니다: {blank} / 파일의 제목: {list(head)}")
+    for n, r in enumerate(rows, 1):
+        for k, v in r.items():
+            col = head[str(k)]
+            cell = ws.cell(last + n, col, v)
+            if sample and len(filled) > 1 and ws.cell(sample, col).has_style:
+                cell.number_format = ws.cell(sample, col).number_format
+    wb.save(path)
+    print(f"{len(rows)}줄 추가: {path}")
+
+
+_OHDO_FIELD_JS = r"""
+var want = arguments[0].replace(/\s+/g, ''), FIELD = 'input:not([type=hidden]):not([type=submit]):not([type=button]),textarea,select';
+function norm(s) { return (s || '').replace(/[\s:：*]+/g, ''); }
+function ok(e) { return e && e.getClientRects().length && !e.disabled; }
+var fields = [].slice.call(document.querySelectorAll(FIELD)).filter(ok), i, e;
+// 1) 라벨 태그가 가리키는 칸  2) 칸 자체의 이름
+var labels = [].slice.call(document.querySelectorAll('label'));
+for (i = 0; i < labels.length; i++)
+  if (norm(labels[i].innerText) === want && ok(labels[i].control)) return labels[i].control;
+for (i = 0; i < fields.length; i++) {
+  e = fields[i];
+  if ([e.getAttribute('aria-label'), e.placeholder, e.name, e.id, e.title].some(function (v) { return norm(v) === want; })) return e;
+}
+// 3) 같은 글자를 직접 가진 요소에서 가장 가까운 상자의, 글자 뒤 첫 칸
+var all = document.body.querySelectorAll('*');
+for (i = 0; i < all.length; i++) {
+  var own = [].filter.call(all[i].childNodes, function (n) { return n.nodeType === 3; }).map(function (n) { return n.nodeValue; }).join('');
+  if (norm(own) !== want || !all[i].getClientRects().length) continue;
+  for (var box = all[i]; box && box !== document.body; box = box.parentElement) {
+    var inside = fields.filter(function (f) { return box.contains(f); });
+    if (!inside.length) continue;
+    var after = inside.filter(function (f) { return all[i].compareDocumentPosition(f) & 4; });
+    if (after.length) return after[0];
+    if (inside.length === 1) return inside[0];
+    break;
+  }
+}
+return null;
+"""
+
+
+def fill_form(driver, values, timeout=10):
+    """웹 폼의 칸을 이름(라벨)으로 찾아 values({칸 이름: 값})를 모두 넣고, 들어간 값을 다시 읽어 확인한다.
+
+    제출은 하지 않는다 (이어서 find_and_click). 칸 위치·id 가 매번 바뀌어도 된다. 선택 상자와 체크박스도 처리한다.
+    실측(2026-12-17): 바깥 상자를 라벨로 착각해 모든 값을 첫 칸에 덮어쓰고 '완료' 로 끝났다.
+    """
+    import time as _t
+
+    from selenium.webdriver.support.ui import Select
+
+    values = {str(k): _ohdo_cell_text(v) for k, v in dict(values).items()}
+    deadline = _t.time() + timeout
+    while True:
+        found = {k: driver.execute_script(_OHDO_FIELD_JS, k) for k in values}
+        lost = [k for k, el in found.items() if el is None]
+        if not lost or _t.time() >= deadline:
+            break
+        _t.sleep(0.4)
+    if lost:
+        names = driver.execute_script(
+            "return [].slice.call(document.querySelectorAll('label')).map(e => e.innerText.trim())"
+        )
+        raise RuntimeError(f"입력칸을 찾지 못했습니다: {lost} / 화면의 칸 이름: {names}")
+    radios = [k for k, el in found.items() if (el.get_attribute("type") or "") == "radio"]
+    same = [k for k in found if k not in radios]
+    if len({found[k].id for k in same}) != len(same):
+        raise RuntimeError(f"서로 다른 이름이 같은 입력칸을 가리킵니다: {same}")
+
+    def checked(value):
+        return value.strip().lower() not in ("", "0", "false", "no", "n", "x", "아니오", "아니요")
+
+    for key, value in values.items():
+        el = found[key]
+        kind = (el.get_attribute("type") or "").lower()
+        if el.tag_name == "select":
+            Select(el).select_by_visible_text(value)
+        elif kind in ("checkbox", "radio"):
+            if el.is_selected() != checked(value):
+                driver.execute_script("arguments[0].click()", el)
+        elif kind in ("date", "time", "month", "datetime-local"):
+            driver.execute_script(
+                "arguments[0].value = arguments[1];"
+                "['input','change'].forEach(n => arguments[0].dispatchEvent(new Event(n, {bubbles: true})))",
+                el, value,
+            )
+        else:
+            el.clear()
+            el.send_keys(value)
+    wrong = []
+    for key, value in values.items():
+        el = found[key]
+        kind = (el.get_attribute("type") or "").lower()
+        if el.tag_name == "select":
+            got = Select(el).first_selected_option.text.strip()
+        elif kind in ("checkbox", "radio"):
+            got = value if el.is_selected() == checked(value) else "선택 상태 다름"
+        else:
+            got = el.get_attribute("value") or ""
+        if got.strip().replace("\r\n", "\n") != value.strip().replace("\r\n", "\n"):
+            wrong.append(key)
+    if wrong:  # 오류 문구는 재생성 때 AI 로 간다 — 값은 넣지 않는다
+        raise RuntimeError(f"입력한 값이 화면에 그대로 들어가지 않은 칸: {wrong}")
+    print(f"입력 확인: {list(values)}")
+
+
+# 마지막으로 누른 것 {exe, before(그때 있던 창들)} — 눌러서 새로 뜬 창과 원래 있던 창을 구별한다.
+_ohdo_last_click = globals().get("_ohdo_last_click") or {}
+
+
+def _ohdo_dpi_aware():
+    import ctypes as c
+
+    try:
+        c.windll.user32.SetProcessDpiAwarenessContext(c.c_void_p(-4))
+    except Exception:
+        pass
+
+
+def _ohdo_root_at(x, y):
+    """화면 좌표에 실제로 보이는 최상위 창 hwnd (0 이면 없음)."""
+    import ctypes as c
+    from ctypes import wintypes as w
+
+    u = c.WinDLL("user32")
+    u.WindowFromPoint.argtypes = [w.POINT]
+    u.WindowFromPoint.restype = w.HWND
+    hwnd = u.WindowFromPoint(w.POINT(int(x), int(y)))
+    return int(_ohdo_u32().GetAncestor(hwnd, 2) or hwnd) if hwnd else 0
+
+
+def _ohdo_pick_roots(exe, window_class, window_title):
+    """고른 요소가 있을 수 있는 창들 — 같은 프로그램의 보이는 창(펼친 메뉴의 임시 창 포함)."""
+    import ctypes as c
+
+    shown = _ohdo_windows()
+    if window_class:  # 작업 표시줄은 EnumWindows 목록에 나오지 않는 PC 가 있다(실측 Windows 11)
+        u = c.WinDLL("user32")
+        u.FindWindowExW.restype = c.c_void_p
+        u.FindWindowExW.argtypes = [c.c_void_p, c.c_void_p, c.c_wchar_p, c.c_wchar_p]
+        h = u.FindWindowExW(None, None, window_class, None)
+        while h:
+            if int(h) not in shown and _ohdo_u32().IsWindowVisible(int(h)):
+                shown.append(int(h))
+            h = u.FindWindowExW(None, h, window_class, None)
+    same = [h for h in shown if _ohdo_exe_name(_ohdo_pid(h)) == exe.lower()]
+    app = window_title.split(" - ")[-1].strip()
+
+    def rank(h):
+        return (_ohdo_class(h) != window_class, not _ohdo_title(h).endswith(app))
+
+    return sorted(same, key=rank)  # 같은 순위는 앞에 있는 창부터 (EnumWindows 순서 유지)
+
+
+def _ohdo_pick_match(infos, name, control_type, auto_id, class_name, stable_id):
+    """요소 목록에서 고른 요소를 찾는다 → (순위, 요소) 또는 None. 작을수록 정확하다."""
+
+    def val(i, attr):
+        try:
+            return str(getattr(i, attr) or "")
+        except Exception:
+            return ""
+
+    same_type = [i for i in infos if val(i, "control_type") == control_type]
+    if name and auto_id:
+        hit = [i for i in same_type if val(i, "name") == name and val(i, "automation_id") == auto_id]
+        if hit:
+            return 0, hit[0]
+    if name:
+        hit = [i for i in same_type if val(i, "name") == name]
+        if hit:
+            return 1, hit[0]
+    if auto_id and stable_id:
+        hit = [i for i in same_type if val(i, "automation_id") == auto_id]
+        if len(hit) == 1:
+            return 2, hit[0]
+    if class_name:  # 글자가 바뀌는 요소(문서 영역 등) — 하나뿐일 때만 같은 것으로 본다
+        hit = [i for i in same_type if val(i, "class_name") == class_name]
+        if len(hit) == 1:
+            return 3, hit[0]
+    return None
+
+
+def find_picked(
+    exe, window_class="", window_title="", name="", control_type="", auto_id="", class_name="",
+    timeout=15,
+):
+    """사용자가 화면에서 고른 요소를 다시 찾는다 → (win, element).
+
+    못 찾으면 **비슷한 다른 요소를 대신 고르지 않고** 예외 — 엉뚱한 곳을 누르고 성공으로
+    표시되는 것을 막는다(실측 2026-12-16: 저장 버튼 대신 다른 버튼을 누르고 완료 표시).
+    """
+    import time as _t
+
+    from pywinauto.controls.uiawrapper import UIAWrapper
+    from pywinauto.uia_element_info import UIAElementInfo
+
+    _ohdo_dpi_aware()
+    # 숫자 ID 는 보통 매번 바뀌지만 표준 다이얼로그(#32770)의 컨트롤 ID 는 고정이다.
+    stable_id = not auto_id.isdigit() or window_class == "#32770"
+    prev, before = _ohdo_last_click.get("exe"), _ohdo_last_click.get("before") or set()
+    launched = prev in ("startmenuexperiencehost.exe", "searchhost.exe") and prev != exe.lower()
+    if launched:
+        timeout = max(timeout, 30)  # 스토어 앱 첫 실행은 10초 넘게 걸릴 수 있다
+    deadline = _t.time() + timeout
+    seen = []
+    while True:
+        best = None
+        for root in _ohdo_pick_roots(exe, window_class, window_title):
+            if launched and root in before and _ohdo_fg() != root:
+                continue  # 방금 실행한 앱의 새 창을 기다린다 — 원래 열려 있던 창은 쓰지 않는다
+            try:
+                infos = UIAElementInfo(root).descendants()
+            except Exception:
+                continue
+            shown = []
+            for i in infos:
+                try:
+                    r = i.rectangle
+                    if r.width() > 0 and r.height() > 0 and i.visible:
+                        shown.append(i)
+                except Exception:
+                    continue
+            if _ohdo_class(root) == window_class:
+                # 오류 내용은 재생성 때 AI 로 간다 — 고른 요소와 같은 창·같은 종류의 이름만 남긴다
+                # (같은 프로그램의 다른 창에는 바탕 화면 파일 이름 같은 개인 정보가 있다).
+                names = [i.name[:40] for i in shown if i.name and i.control_type == control_type]
+                seen = names[:15] or seen
+            m = _ohdo_pick_match(shown, name, control_type, auto_id, class_name, stable_id)
+            if m and (best is None or m[0] < best[0]):
+                best = (m[0], root, m[1])
+                if m[0] == 0:
+                    break
+        if best:
+            return _ohdo_attach(best[1], "uia")[1], UIAWrapper(best[2])
+        if _t.time() >= deadline:
+            break
+        _t.sleep(0.3)
+    if _ohdo_screen_locked():
+        raise RuntimeError(_OHDO_LOCKED_MSG)
+    raise RuntimeError(
+        f"고른 요소를 화면에서 찾지 못했습니다: [{control_type}] '{name or auto_id or class_name}' "
+        f"({exe}). 앞 단계에서 그 화면이나 메뉴가 열렸는지 확인하세요. 그 창에 보이는 {control_type}: {seen}"
+    )
+
+
+def click_picked(win, element, button="left", double=False):
+    """고른 요소의 가운데를 실제 마우스로 누른다. 다른 프로그램의 창에 가려져 있으면 예외."""
+    import time as _t
+
+    import pyautogui as _p
+
+    root = _ohdo_hwnd(win)
+    pid = _ohdo_pid(root)
+    # 메뉴·창이 열리는 애니메이션 중에 누르면 빗나간다(실측: 시작 메뉴의 앱이 안 열림) —
+    # 위치가 0.3초 동안 그대로일 때까지(최대 3초) 기다린다.
+    still, last, deadline = 0, None, _t.time() + 3
+    while still < 2 and _t.time() < deadline:
+        r = element.rectangle()
+        now = (r.left, r.top, r.right, r.bottom)
+        still, last = (still + 1 if now == last else 0), now
+        _t.sleep(0.15)
+    for attempt in range(3):
+        r = element.rectangle()
+        x, y = (r.left + r.right) // 2, (r.top + r.bottom) // 2
+        top = _ohdo_root_at(x, y)
+        # 이미 보이면 창을 활성화하지 않는다 — 활성화하면 펼쳐 둔 메뉴가 닫힐 수 있다.
+        if top and _ohdo_pid(top) == pid:
+            break
+        if _ohdo_screen_locked():
+            raise RuntimeError(_OHDO_LOCKED_MSG)
+        _ohdo_activate(root)
+        _t.sleep(0.4)
+    else:
+        raise RuntimeError(
+            f"누를 위치 ({x}, {y}) 가 다른 창 '{_ohdo_title(top)}' 에 가려져 있어 누르지 않았습니다."
+        )
+    _ohdo_last_click.update(exe=_ohdo_exe_name(pid), before=set(_ohdo_windows()))
+    _p.FAILSAFE = False
+    _p.moveTo(x, y, duration=0.15)
+    _p.click(x, y, clicks=2 if double else 1, interval=0.1, button=button)
+    _t.sleep(0.4)
+    return x, y
+
+
+def type_picked(win, element, text):
+    """고른 입력칸/문서를 눌러 text 를 넣고 확인한다. 한 줄 입력칸은 기존 내용을 바꾼다."""
+    text = str(text)
+    click_picked(win, element)
+    kind = element.element_info.control_type
+    if kind in ("Edit", "ComboBox"):
+        send_keys_to(win, "ctrl", "a")
+    input_text(win, text)
+    if kind == "Edit" and not element.element_info.element.CurrentIsPassword:
+        try:
+            got = element.iface_value.CurrentValue
+        except Exception:
+            return  # 값을 읽을 수 없는 입력칸 — input_text 의 확인까지만
+        if (got or "").strip() != text.strip():
+            raise RuntimeError(f"입력칸의 값이 다릅니다. 넣으려던 값='{text}', 실제='{got}'")
+
+
+def drag_picked(win, element, to_win=None, to_element=None, to_point=None):
+    """고른 요소를 끌어 다른 요소(to_win, to_element) 또는 화면 좌표(to_point=(x, y))에 놓는다.
+
+    누르기 전에 대상 창이 실제로 앞에 보이는지 확인한다(다른 창을 끄는 것 방지). 도중에 오류가
+    나도 마우스 버튼은 반드시 뗀다.
+    """
+    import time as _t
+
+    import pyautogui as _p
+
+    def center(w, el):
+        pid, r = _ohdo_pid(_ohdo_hwnd(w)), el.rectangle()
+        x, y = (r.left + r.right) // 2, (r.top + r.bottom) // 2
+        top = _ohdo_root_at(x, y)
+        if not top or _ohdo_pid(top) != pid:
+            raise RuntimeError(f"드래그할 위치 ({x}, {y}) 가 다른 창에 가려져 있습니다.")
+        return x, y
+
+    if _ohdo_screen_locked():
+        raise RuntimeError(_OHDO_LOCKED_MSG)
+    if to_point is None and to_element is None:
+        raise ValueError("놓을 곳이 없습니다 — to_win/to_element 또는 to_point=(x, y) 를 주세요.")
+    if to_point is not None or _ohdo_pid(_ohdo_hwnd(win)) == _ohdo_pid(_ohdo_hwnd(to_win)):
+        ensure_foreground(win)
+        _t.sleep(0.2)
+    x1, y1 = center(win, element)
+    x2, y2 = to_point if to_point is not None else center(to_win, to_element)
+    _p.FAILSAFE = False
+    _p.moveTo(x1, y1, duration=0.2)
+    _p.mouseDown()
+    try:
+        _t.sleep(0.2)
+        _p.moveTo(x1 + (12 if x2 >= x1 else -12), y1, duration=0.1)  # 드래그 시작으로 인식시킨다
+        _p.moveTo(x2, y2, duration=0.8)
+        _t.sleep(0.2)
+    finally:
+        _p.mouseUp()
+    _t.sleep(0.4)
+
+
+def picked_value(element):
+    """고른 요소의 **현재 값** — 슬라이더는 숫자, 체크박스는 True/False, 입력칸은 내용, 그 밖은 글자.
+
+    ``window_text()`` 는 슬라이더·입력칸에서 값이 아니라 이름('음량')을 돌려준다.
+    """
+    for attr, read in (
+        ("iface_range_value", lambda p: p.CurrentValue),
+        ("iface_toggle", lambda p: p.CurrentToggleState == 1),
+        ("iface_value", lambda p: p.CurrentValue),
+    ):
+        try:
+            return read(getattr(element, attr))
+        except Exception:
+            continue
+    return element.window_text()
 '''

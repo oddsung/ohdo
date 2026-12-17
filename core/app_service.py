@@ -363,6 +363,7 @@ class AppService:
         target_session_id: Optional[str] = None,
         element_capture_fn: Optional[Callable[[int, int], Optional[dict]]] = None,
         stop_hotkey_callback: Optional[Callable[[], None]] = None,
+        cursor_pos_fn: Optional[Callable[[], Optional[tuple[int, int]]]] = None,
     ) -> str:
         """녹화 시작. 신규 RecordingSession id 반환.
 
@@ -387,6 +388,7 @@ class AppService:
             hook_manager=get_hook_manager(),
             element_capture_fn=element_capture_fn,
             stop_hotkey_callback=stop_hotkey_callback,
+            cursor_pos_fn=cursor_pos_fn,
         )
         rec_session = self._recorder.start(target_session_id=target_session_id)
         self._emit_recording_event(
@@ -968,7 +970,19 @@ class AppService:
                 if ((s.get("step_id") if isinstance(s, dict) else getattr(s, "step_id", 0)) or 0)
                 < replaces_step_id
             ]
+        import asyncio
+
+        from .file_outline import file_outline
+
+        extra = {}
+        try:  # 느린 드라이브 때문에 생성이 멈추지 않게 한다
+            outline = await asyncio.wait_for(asyncio.to_thread(file_outline, user_request), 5)
+            if outline:
+                extra["file_outline"] = outline
+        except Exception:
+            pass
         system_text, user_text = prompt_builder.build_step_prompt_split(
+            **extra,
             session=prompt_session,
             user_request=user_request,
             image_paths=None,
@@ -1060,6 +1074,13 @@ class AppService:
             delta_body = marker_body
         delta_imports = _eid(separated_imports, prev_imports)
 
+        # 이번 단계의 코드가 없으면 빈 스텝을 저장하지 않고 실패로 알린다. 픽 요소가 있으면
+        # 호출측 step_guard 가 템플릿으로 보정하므로 그대로 둔다.
+        if not delta_body.strip() and not element_context:
+            response.success = False
+            response.error = "AI 응답에 이번 단계에서 실행할 코드가 없습니다. 다시 요청해 주세요."
+            return None, response
+
         # G7-B (Phase 1.8): AI 가 생성한 delta_body 정적 분석. DeepSeek 같은
         # 모델이 system_context 가이드를 100% 안 따르는 케이스 (변수 재정의 /
         # try-except 누락 / import 위치 위반 / SyntaxError) 를 사용자에게 경고.
@@ -1072,6 +1093,8 @@ class AppService:
             prev_step_codes_for_check: list[str] = []
             for ls_data in steps_for_prev:
                 ls = ls_data if isinstance(ls_data, dict) else {}
+                if replaces_step_id is not None and (ls.get("step_id") or 0) >= replaces_step_id:
+                    continue  # 재생성 대상 자신과 뒤 스텝은 '이전 step' 이 아니다 (거짓 경고)
                 sc = ls.get("step_code") or ""
                 if sc:
                     prev_step_codes_for_check.append(sc)
@@ -1191,6 +1214,7 @@ class AppService:
                 f"- **응답 partial**: {getattr(response, 'partial', False)}",
                 f"- **소요 시간**: {getattr(response, 'response_time_ms', 0)} ms",
                 f"- **토큰 사용량**: {getattr(response, 'tokens_used', 0)}",
+                f"- **캐시 적중 토큰**: {getattr(response, 'cached_tokens', 0)}",
             ]
         )
         if not response.success:
