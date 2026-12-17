@@ -251,7 +251,57 @@ def check_wiki():
     return _result(bad, "면적·인구·높이·한국어/영어 첫 문단 일치")
 
 
+# ── 맞춰 본 적 없는 사이트: 이 시나리오의 결과를 보고 제품을 고치지 않는다 (고쳤으면 새 사이트로 바꾼다) ──
+
+
+def check_python():
+    from lxml import html
+
+    def squash(s: str) -> str:
+        return re.sub(r"[\s\u00b6]+", " ", s).strip()
+
+    bad = []
+    home = html.fromstring(_get("https://www.python.org/"))
+    news = [squash(a.text_content()) for a in home.xpath("//div[contains(@class,'blog-widget')]//li/a")]
+    found = html.fromstring(_get("https://www.python.org/search/?q=csv"))
+    hits = [squash(a.text_content()) for a in found.xpath("//ul[contains(@class,'list-recent-events')]//h3/a")][:5]
+    for name, want in (("소식.txt", news[:5]), ("검색.txt", hits)):
+        got = [squash(re.sub(r"^\d+[.)]\s*", "", x)) for x in (S._read(name) or "").splitlines() if x.strip()]
+        if not want or got != want:
+            bad.append(f"{name}: 실제 {got[:5]} 기대 {want}")
+    doc = html.fromstring(_get("https://docs.python.org/3/library/struct.html"))
+    for name, at in (("정렬표.xlsx", 0), ("형식표.xlsx", 1)):
+        rows = _cells(name)
+        table = doc.xpath("//table[.//th]")[at]
+        want = [[squash(c.text_content()) for c in tr.xpath("./td")] for tr in table.xpath(".//tbody/tr")]
+        # 첫 세 열이 같은 줄에 순서대로 있어야 한다
+        miss = [w for w in want if not any([squash(c) for c in r[:3]] == w[:3] for r in rows)]
+        if miss or len(rows) != len(want) + 1:
+            bad.append(f"{name}: {len(miss)}/{len(want)}줄 틀림, 저장 {len(rows)}줄, 예) {miss[:1]} 실제 {rows[:2]}")
+    if "Comma Separated Values" not in (S._read("csv설명.txt") or ""):
+        bad.append(f"csv설명={(S._read('csv설명.txt') or '')[:150]!r}")
+    return _result(bad, "소식 5·검색 5·표 2개·설명 일치")
+
+
+PY, DOCS = "Welcome to Python.org", "Python documentation|Python 문서|Documentation"
 SCENARIOS = {
+    "site_python": {
+        "steps": [
+            _say("크롬으로 https://www.python.org 열어줘"),
+            _say(f"Latest News 에 있는 글 제목 5개를 {W}\\소식.txt 에 한 줄에 하나씩 저장해줘"),
+            _p(PY, "id-search-field", "여기에 csv 입력해줘"),
+            _p(PY, "submit"),
+            _say(f"검색 결과 제목을 위에서부터 5개 {W}\\검색.txt 에 한 줄에 하나씩 저장해줘"),
+            _say("https://docs.python.org/3/library/struct.html 로 이동해줘"),
+            _say(f"첫 번째 표에서 Character, Byte order, Size 를 전부 {W}\\정렬표.xlsx 에 저장해줘"),
+            _say(f"그 아래 Format 표에서 Format, C Type, Python type 도 전부 {W}\\형식표.xlsx 에 저장해줘"),
+            _say("https://docs.python.org/3/ 로 이동해줘"),
+            _p(DOCS, "name:Library reference|Hyperlink"),
+            _say("csv 모듈 설명 페이지로 들어가줘"),
+            _say(f"이 페이지 본문의 첫 문단을 {W}\\csv설명.txt 에 저장해줘"),
+        ],
+        "check": check_python,
+    },
     "site_shop": {
         "steps": [
             _say("크롬으로 https://www.saucedemo.com 열어줘"),
