@@ -77,6 +77,14 @@ curl.exe -H "Authorization: Bearer smoketest" http://127.0.0.1:9123/environment
 
 확인 후 `Ctrl+C` 또는 `taskkill /F /IM ohdo-bridge.exe`.
 
+**생성 코드용 라이브러리 확인** — AI 가 만든 코드는 빌드 때 없으므로 빠진 모듈이 빌드 오류로 드러나지 않는다
+(2026-12-17 까지 selenium 이 빠져 있었다). freeze 할 때마다 실행기 안에서 실제로 돌려 본다:
+
+```powershell
+.venv\Scripts\python.exe -X utf8 devloop\scenarios\ux\frozen_check.py
+# 엑셀·워드·파워포인트·PDF·메일·크롬(창 없음) 이 모두 PASS 여야 한다
+```
+
 > ImportError 로 즉시 죽으면 hidden import 누락이다. 콘솔의 누락 모듈명을
 > `desktop_v3/build/ohdo-bridge.spec` 의 `hiddenimports` 에 추가하고 다시 freeze.
 > (배포명과 import 모듈명이 다른 경우 주의 — 예: PyPI `pywinpty` → import 는 `winpty`.)
@@ -152,7 +160,7 @@ npm run dist:dir      # → release/win-unpacked/ohdo.exe
   은 개발자 유지 콘텐츠라 항상 번들에서 읽는다 (앱 업데이트가 새 프롬프트를 전달).
   spec 은 config 를 통째 동봉하지 않고 위 2개 파일만 명시 동봉 — **빌드 머신의
   `config/settings.json`(API 키 포함, gitignore 대상)이 설치본에 유출되지 않게** (test_247).
-- **freeze 크기**: pandas/opencv/PySide6 제외에도 onedir 가 수백 MB. 필요 시 spec `excludes`
+- **freeze 크기**: 2026-12-17 기준 약 290 MB (selenium·워드·PPT·PDF·표준 라이브러리 전체를 넣어 226 → 290 MB). 필요 시 spec `excludes`
   추가로 다이어트 가능 (단, hidden import 깨지지 않게 검증 필수).
 
 ---

@@ -41,10 +41,40 @@ hiddenimports = [
 ]
 
 # comtypes 가 런타임 생성하는 typelib 캐시 + uiautomation 데이터는 collect_all 권장.
-from PyInstaller.utils.hooks import collect_submodules, collect_data_files  # noqa: E402
+from PyInstaller.utils.hooks import (  # noqa: E402
+    collect_all,
+    collect_data_files,
+    collect_submodules,
+)
 
 hiddenimports += collect_submodules("comtypes")
 datas = []
+binaries = []
+
+# AI 가 만든 코드는 빌드 때 존재하지 않아 정적 분석에 잡히지 않는다 — 설치된 PC 에는 이 안에 든
+# 모듈이 전부다. 생성 코드가 쓰는 라이브러리는 데이터(템플릿·글꼴·selenium-manager)까지 통째로 넣는다.
+for pkg in ("selenium", "docx", "pptx", "openpyxl", "pdfplumber", "pdfminer", "pypdf",
+            "pypdfium2", "pypdfium2_raw", "reportlab"):
+    d, b, h = collect_all(pkg)
+    datas += d
+    binaries += b
+    hiddenimports += h
+hiddenimports += ["pyperclip", "requests", "lxml.etree", "lxml.html", "xlsxwriter",
+                  "win32com.client", "win32com.client.dynamic", "win32com.client.gencache",
+                  "win32ui", "win32event", "win32file", "win32print", "pythoncom", "pywintypes"]
+
+# 표준 라이브러리도 쓰인 것만 들어가므로 전부 명시한다 (예: smtplib, csv, zipfile, sqlite3).
+import pkgutil  # noqa: E402
+import sys  # noqa: E402
+
+_SKIP_STDLIB = {"antigravity", "this", "idlelib", "lib2to3", "tkinter", "turtle", "turtledemo",
+                "test", "ensurepip", "venv", "pydoc_data"}
+_available = {m.name for m in pkgutil.iter_modules()} | set(sys.builtin_module_names)
+for name in sorted((sys.stdlib_module_names & _available) - _SKIP_STDLIB):
+    hiddenimports.append(name)
+for pkg in ("email", "xml", "html", "http", "urllib", "json", "logging", "concurrent", "sqlite3",
+            "encodings", "zoneinfo", "importlib", "multiprocessing", "asyncio"):
+    hiddenimports += collect_submodules(pkg)
 datas += collect_data_files("uiautomation")
 
 # config 는 개발자 유지 파일만 **명시적으로** 동봉한다 (handoff §81).
@@ -60,7 +90,7 @@ datas += [
 a = Analysis(
     [ENTRY],
     pathex=[PROJECT_ROOT],
-    binaries=[],
+    binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,
     hookspath=[],

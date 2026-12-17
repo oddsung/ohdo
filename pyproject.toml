@@ -46,6 +46,13 @@ dependencies = [
     # Data Processing
     "pandas>=2.0.0",
     "openpyxl>=3.1.0",
+    # 문서 자동화 — 생성된 코드가 import 한다 (워드·PPT·PDF). 배포본에도 동봉 (ohdo-bridge.spec)
+    "python-docx>=1.2.0",
+    "python-pptx>=1.0.2",
+    "pypdf>=5.0.0",
+    # pdfplumber 0.11.11 부터 Pillow 13 을 요구 — 화면 캡처 쪽 검증 전까지 묶어 둔다
+    "pdfplumber>=0.11.0,<0.11.11",
+    "reportlab>=4.2.0",
     # Network
     "requests>=2.31.0",
     # desktop_v3 (TS UI v3) Python 브리지 — handoff §37 Phase A.

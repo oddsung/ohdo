@@ -41,6 +41,11 @@ def _build_env_info_lines() -> list[str]:
             lines.append(f"- {lib}: {ver}")
         except ImportError:
             pass
+    from importlib.util import find_spec
+
+    files = ("pandas", "openpyxl", "docx", "pptx", "pypdf", "pdfplumber", "reportlab", "win32com")
+    if have := [m for m in files if find_spec(m)]:
+        lines.append(f"- 파일·문서용 (import 이름): {', '.join(have)}")
     return lines
 
 

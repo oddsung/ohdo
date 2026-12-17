@@ -15715,6 +15715,32 @@ if __name__ == "__main__":
         self.assert_true("'cp949'" in last("UnicodeDecodeError: 'cp949' codec can't decode byte"), "인코딩 이름")
         self.assert_true("김하나" not in mask_failure("", printed + head + printed, req, code)[1], "찍힌 추적")
 
+    def test_294_generated_code_libraries_are_bundled(self):
+        """[실측 2026-12-17] 배포본에 selenium 이 빠져 설치한 PC 에서 웹 자동화가 전혀 안 됐다.
+
+        생성 코드가 쓰는 라이브러리는 정적 분석에 안 잡히므로 spec·의존성 선언에 모두 있어야 한다.
+        실제 동작은 빌드 뒤 devloop/scenarios/ux/frozen_check.py 로 확인한다.
+        """
+        import tomllib
+
+        root = Path(__file__).resolve().parent.parent
+        spec = (root / "desktop_v3" / "build" / "ohdo-bridge.spec").read_text(encoding="utf-8")
+        deps = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"]["dependencies"]
+        reqs = (root / "requirements.txt").read_text(encoding="utf-8")
+        for module, package in (
+            ("selenium", "selenium"),
+            ("docx", "python-docx"),
+            ("pptx", "python-pptx"),
+            ("pdfplumber", "pdfplumber"),
+            ("pypdf", "pypdf"),
+            ("reportlab", "reportlab"),
+            ("openpyxl", "openpyxl"),
+        ):
+            self.assert_true(f'"{module}"' in spec, f"spec 동봉: {module}")
+            self.assert_true(any(d.startswith(package) for d in deps), f"pyproject: {package}")
+            self.assert_true(package in reqs, f"requirements: {package}")
+        self.assert_true("stdlib_module_names" in spec and "win32com.client" in spec, "표준 모듈·Office")
+
 
 if __name__ == "__main__":
     from tests.test_runner import TestRunner
