@@ -34,6 +34,7 @@ import {
   moveStep,
   insertStep,
   regenerateStep,
+  confirmSaved,
   scanSecrets,
   attachStepCapture,
   addActionStep,
@@ -47,6 +48,7 @@ import { generateStream } from "@/api/ws";
 import { useUiStore } from "@/store/uiStore";
 import { usePickStore } from "@/store/pickStore";
 import { PickActions } from "@/components/PickActions";
+import { SavedCheck } from "@/components/SavedCheck";
 import { failureReason } from "@/lib/failure";
 import { useCaptureStore } from "@/store/captureStore";
 import { useRecordStore } from "@/store/recordStore";
@@ -67,7 +69,8 @@ interface StepCardProps {
   isLast: boolean;
   onRun: (stepId: number) => void;
   onRunFrom: (stepId: number) => void;
-  onRegenerate: (stepId: number) => void;
+  onRegenerate: (stepId: number, wrongResult?: string) => void;
+  onConfirmSaved: (stepId: number) => void;
   onMove: (stepId: number, dir: "up" | "down") => void;
   onInsert: (stepId: number) => void;
   onDelete: (stepId: number) => void;
@@ -176,6 +179,7 @@ function StepCard({
   onRun,
   onRunFrom,
   onRegenerate,
+  onConfirmSaved,
   onMove,
   onInsert,
   onDelete,
@@ -187,8 +191,11 @@ function StepCard({
   const warnings = step.validation_warnings ?? [];
   const pkgs = step.required_packages ?? [];
   const blocked = running || busy || regenerating;
-  const statusColor =
-    step.status === "completed"
+  const saved = step.status === "completed" ? (step.execution_result?.saved ?? []) : [];
+  const needsCheck = saved.length > 0 && step.execution_result?.check === "needed";
+  const statusColor = needsCheck
+    ? "rounded bg-amber-500/30 px-1.5 py-0.5 font-medium text-discord-text"
+    : step.status === "completed"
       ? "text-discord-green"
       : step.status === "failed"
         ? "text-red-400"
@@ -205,7 +212,7 @@ function StepCard({
       <div className="mb-1 flex items-center justify-between gap-1">
         <span className="text-xs font-semibold text-discord-muted">STEP {step.step_id}</span>
         <div className="flex items-center gap-1">
-          <span className={`mr-1 text-xs ${statusColor}`}>{t(`chat.status.${step.status}`, step.status)}</span>
+          <span className={`mr-1 text-xs ${statusColor}`}>{needsCheck ? t("saved.badge") : t(`chat.status.${step.status}`, step.status)}</span>
           {(busy || regenerating) && (
             <Loader2 className="h-3 w-3 animate-spin text-discord-muted" />
           )}
@@ -258,6 +265,16 @@ function StepCard({
             {failureReason(step.execution_result.error)}
           </span>
         </p>
+      )}
+      {saved.length > 0 && (needsCheck || active) && (
+        <SavedCheck
+          stepId={step.step_id}
+          files={saved}
+          needed={needsCheck}
+          disabled={blocked}
+          onConfirm={() => onConfirmSaved(step.step_id)}
+          onWrong={(note) => onRegenerate(step.step_id, note)}
+        />
       )}
       {/* AI 설명은 기본 숨김 (사용자 요청) — step 을 선택했을 때만 표시. */}
       {active && step.ai_description && (
@@ -439,18 +456,20 @@ export function ChatPanel({ sessionId }: { sessionId: string }) {
       },
       t("chat.stepInserted", { id: stepId }),
     );
-  const onRegenerateStep = async (stepId: number) => {
+  const onConfirmSaved = (stepId: number) =>
+    void runStepAction(stepId, () => confirmSaved(sessionId, stepId), t("saved.confirmed", { id: stepId }));
+  const onRegenerateStep = async (stepId: number, wrongResult?: string) => {
     if (running || busyStepId !== null || regenStepId !== null) return;
     setRegenStepId(stepId);
     try {
-      const res = await regenerateStep(sessionId, stepId);
+      const res = await regenerateStep(sessionId, stepId, wrongResult);
       if (!res.success) {
         toast.error(res.error || t("chat.regenFailed"));
         return;
       }
       await qc.invalidateQueries({ queryKey: ["session", sessionId] });
       selectStep(stepId);
-      toast.success(t("chat.stepRegenerated", { id: stepId }));
+      toast.success(t(wrongResult === undefined ? "chat.stepRegenerated" : "saved.redone", { id: stepId }));
     } catch (e) {
       toast.error(t("chat.actionFailed", { message: (e as Error).message }));
     } finally {
@@ -639,6 +658,7 @@ export function ChatPanel({ sessionId }: { sessionId: string }) {
               onRun={(id) => run("single", id)}
               onRunFrom={(id) => run("from", id)}
               onRegenerate={onRegenerateStep}
+                  onConfirmSaved={onConfirmSaved}
               onMove={onMoveStep}
               onInsert={onInsertStep}
               onDelete={onDeleteStep}

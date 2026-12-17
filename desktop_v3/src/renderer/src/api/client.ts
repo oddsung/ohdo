@@ -14,6 +14,19 @@ export interface SessionSummary {
   completed_steps: number;
 }
 
+// core/saved_preview.py — gap: 이 줄 수 뒤에 생략된 줄이 있다
+export interface SavedTable {
+  name: string;
+  columns: string[];
+  rows: string[][];
+  total: number;
+  gap: number | null;
+}
+export interface SavedFile {
+  path: string;
+  tables: SavedTable[];
+}
+
 // core/session_manager.py 의 Step dataclass (asdict) 미러 — Phase B 에서 쓰는 필드만.
 export interface Step {
   step_id: number;
@@ -24,7 +37,13 @@ export interface Step {
   step_code: string;
   required_packages: string[];
   validation_warnings: { kind: string; message: string; line: number }[];
-  execution_result?: { success?: boolean; error?: string | null; output?: string } | null;
+  execution_result?: {
+    success?: boolean;
+    error?: string | null;
+    output?: string;
+    saved?: SavedFile[]; // 웹 작업에서 방금 저장된 파일의 앞뒤 몇 줄 (이 PC 에서만 표시)
+    check?: "needed" | "ok";
+  } | null;
   captures?: string[]; // 요소/영역 캡처 이미지 절대경로 (handoff §60/§66) — 표시용
 }
 
@@ -356,11 +375,20 @@ export async function insertStep(
   );
 }
 
-export function regenerateStep(sessionId: string, stepId: number): Promise<GenerateResult> {
+/** wrongResult: 저장된 값이 틀렸을 때 사용자가 적은 설명 (빈 글 가능). 저장된 값 자체는 보내지 않는다. */
+export function regenerateStep(
+  sessionId: string,
+  stepId: number,
+  wrongResult?: string,
+): Promise<GenerateResult> {
   return apiFetch<GenerateResult>(`/sessions/${sessionId}/steps/${stepId}/regenerate`, {
     method: "POST",
-    body: JSON.stringify({}),
+    body: JSON.stringify(wrongResult === undefined ? {} : { wrong_result: wrongResult }),
   });
+}
+
+export function confirmSaved(sessionId: string, stepId: number): Promise<{ success: boolean }> {
+  return apiFetch(`/sessions/${sessionId}/steps/${stepId}/confirm-saved`, { method: "POST" });
 }
 
 // ── 프로젝트 내보내기/가져오기 (§47 #15) ─────────────

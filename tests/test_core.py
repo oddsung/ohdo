@@ -16100,6 +16100,82 @@ if __name__ == "__main__":
         finally:
             driver.quit()
 
+    def test_307_saved_values_are_shown_for_confirmation(self):
+        """[사용자 결정 2026-12-17] 웹에서 읽어 저장한 값은 사용자가 확인할 때까지 '값 확인 필요'."""
+        import asyncio
+        import types
+
+        import openpyxl
+
+        from core.saved_preview import confirm, without_preview
+        from core.workflow_engine import StepResult, WorkflowEngine
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out, old = Path(tmp) / "보도 자료.xlsx", Path(tmp) / "예전.txt"
+            old.write_text("예전 결과", encoding="utf-8")
+            os.utime(old, (1, 1))
+
+            class _Kernel:
+                executed_steps, library_hash, is_alive = [], None, True
+
+                def execute_block(self, code, step_id=-1, timeout=None, silent=False):
+                    if step_id == 2:
+                        wb = openpyxl.Workbook()
+                        wb.active.append(["제목", "부처"])
+                        for i in range(10):
+                            wb.active.append([f"글{i}", "명실상부"])
+                        wb.save(out)
+                    return StepResult(step_id=step_id, success=True)
+
+            def run(steps):
+                session = types.SimpleNamespace(session_id="s", steps=steps, settings={})
+                asyncio.run(WorkflowEngine().execute_session_blocks(session, _Kernel()))
+                return steps[-1]["execution_result"]
+
+            def steps(first="driver = webdriver.Chrome()"):
+                save = {"step_id": 2, "user_request": f"{old} 말고 {out} 에 저장해줘", "step_code": f"wb.save(r'{out}')"}
+                return [
+                    {"step_id": 1, "step_code": first, "generated_code": "", "wait_after_ms": 0},
+                    {"generated_code": "", "wait_after_ms": 0, **save},
+                ]
+
+            made = steps()
+            result = run(made)
+            self.assert_equal(result["check"], "needed", "확인 필요")
+            self.assert_equal([f["path"] for f in result["saved"]], [str(out)], "이번에 저장된 파일만")
+            table = result["saved"][0]["tables"][0]
+            self.assert_equal(table["columns"], ["제목", "부처"], "제목 줄")
+            self.assert_equal([r[0] for r in table["rows"]], ["글0", "글1", "글2", "글3", "글8", "글9"], "앞뒤 줄")
+            self.assert_equal((table["total"], table["gap"]), (10, 4), "전체 줄 수와 생략 위치")
+
+            self.step("맞아요 → 같은 코드면 다시 묻지 않고, 코드를 고치면 다시 묻는다")
+            self.assert_true(confirm(made[1]), "확인")
+            self.assert_equal(run(made)["check"], "ok", "같은 코드")
+            made[1]["step_code"] += "\nprint(1)"
+            self.assert_equal(run(made)["check"], "needed", "고친 코드")
+            self.assert_true("saved" not in run(steps("x = 1")), "웹을 쓰지 않는 작업에는 묻지 않음")
+            self.assert_true(not confirm({"execution_result": {"success": True}}), "확인할 것이 없음")
+
+            self.step("내보내는 세션에는 저장값이 없다")
+            left = without_preview({"steps": made})["steps"][1]["execution_result"]
+            self.assert_true(left["success"] and not {"saved", "check", "checked_code"} & set(left), str(left))
+
+    def test_308_wrong_result_sends_only_user_note(self):
+        """[사용자 결정 2026-12-17] '틀려요' 는 사용자가 적은 글과 코드만 AI 로 보낸다 (저장된 값 제외)."""
+        from api_server.routes.steps import wrong_result_context
+
+        step = {
+            "step_code": "dept = guess(line)",
+            "execution_result": {
+                "success": True, "output": "김하나 저장", "check": "needed",
+                "saved": [{"path": "C:\\\\a.xlsx", "tables": [{"rows": [["김하나", "명실상부"]]}]}],
+            },
+        }
+        text = wrong_result_context(step, " 부처 칸이 이상해요 ")
+        self.assert_true("부처 칸이 이상해요" in text and "guess(line)" in text, "적은 글과 이전 코드")
+        self.assert_true("명실상부" not in text and "김하나" not in text, "저장된 값·출력은 보내지 않음")
+        self.assert_true("사용자가 말한" not in wrong_result_context(step, ""), "안 적어도 됨")
+
 
 if __name__ == "__main__":
     from tests.test_runner import TestRunner

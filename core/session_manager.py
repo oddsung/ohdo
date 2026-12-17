@@ -658,7 +658,13 @@ class SessionManager:
         src_dir = self.sessions_dir / session.session_id
         src_session_json = src_dir / "session.json"
         if src_session_json.exists():
-            shutil.copy2(src_session_json, output_dir / "session.json")
+            # 저장값 미리보기는 이 PC 의 사용자에게 보여 주려는 것 — 남에게 줄 폴더에는 넣지 않는다
+            from .saved_preview import without_preview
+
+            data = json.loads(src_session_json.read_text(encoding="utf-8"))
+            (output_dir / "session.json").write_text(
+                json.dumps(without_preview(data), ensure_ascii=False, indent=2), encoding="utf-8"
+            )
             for sub in ("captures", "scripts"):
                 src_sub = src_dir / sub
                 if src_sub.exists() and src_sub.is_dir():

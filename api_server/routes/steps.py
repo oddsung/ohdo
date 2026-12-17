@@ -229,6 +229,26 @@ def insert_step(
     }
 
 
+def wrong_result_context(step, feedback: str) -> str:
+    """실행은 됐지만 사용자가 저장된 값이 틀렸다고 한 step 의 재생성 내용.
+
+    사용자가 적은 글과 이전 코드만 보낸다. 저장된 값은 보내지 않는다.
+    """
+    code = (_step_field(step, "step_code") or "").strip()[-3000:]
+    said = feedback.strip()[:500]
+    parts = [
+        "이 스텝의 이전 코드는 오류 없이 끝났지만, 사용자가 저장된 값을 보고 틀렸다고 했습니다. 값을 고르는 방법이 잘못된 "
+        "것이니 같은 방법을 되풀이하지 마세요. 낱말의 끝 글자나 정규식으로 짐작하지 말고 자동 주입 함수"
+        "(labeled_value, page_table, page_items)를 먼저 쓰고, 직접 읽어야 하면 값이 든 요소를 정확히 찾으세요. "
+        "찾지 못하면 짐작한 값을 저장하지 말고 예외를 내세요."
+    ]
+    if said:
+        parts.append("[사용자가 말한 틀린 점]\n" + said)
+    if code:
+        parts.append("[이전 코드]\n" + code)
+    return "\n\n".join(parts)
+
+
 def failure_context(step, user_request: str = "") -> "str | None":
     """마지막 실행이 실패한 step 이면 재생성 프롬프트에 넣을 실패 내용 (코드 + 출력 + 오류).
 
@@ -299,7 +319,10 @@ async def regenerate_step(
     if not user_request:
         raise HTTPException(status_code=400, detail="재생성할 user_request 가 없습니다.")
 
-    failure = await asyncio.to_thread(failure_context, step, user_request)
+    if body.wrong_result is not None:
+        failure = wrong_result_context(step, body.wrong_result)
+    else:
+        failure = await asyncio.to_thread(failure_context, step, user_request)
     new_step, response = await service.generate_step(
         session=session,
         user_request=user_request,
@@ -322,6 +345,31 @@ async def regenerate_step(
         "session": to_dict(service.get_session(session_id)),
         "description": response.description or "",
     }
+
+
+@router.post("/sessions/{session_id}/steps/{step_id}/confirm-saved")
+def confirm_saved(
+    session_id: str,
+    step_id: int,
+    request: Request,
+    _: None = Depends(require_token),
+) -> dict:
+    """사용자가 저장된 값이 맞다고 확인했다 — 같은 코드로 다시 실행하면 또 묻지 않는다."""
+    from core.saved_preview import confirm
+
+    service = get_app_service(request.app)
+    try:
+        session = service.get_session(session_id)
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail=f"session not found: {session_id}")
+    step = _find_step(session, step_id)
+    if step is None:
+        raise HTTPException(status_code=404, detail=f"step not found: {step_id}")
+    step = step if isinstance(step, dict) else to_dict(step)
+    if not confirm(step):
+        raise HTTPException(status_code=409, detail="확인할 저장값이 없습니다.")
+    service.update_step(session_id, step_id, {"execution_result": step["execution_result"]})
+    return {"success": True}
 
 
 class PickActionRequest(BaseModel):

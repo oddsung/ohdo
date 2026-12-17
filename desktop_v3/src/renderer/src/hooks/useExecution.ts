@@ -2,6 +2,7 @@
 // 실행 오케스트레이션 훅 — WS 실행 시작/중단 + 로그 스토어 + 완료 시 세션 invalidate.
 import { useCallback, useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import type { SessionDetail } from "@/api/client";
 import { runExecution, type ExecHandle, type RunMode } from "@/api/ws";
 import { useExecStore } from "@/store/execStore";
 import { toast } from "@/store/toastStore";
@@ -72,7 +73,14 @@ export function useExecution(sessionId: string) {
             }
             setRunning(false);
             void window.ohdo.runFxStop({ success: failed === 0 }).catch(() => {});
-            qc.invalidateQueries({ queryKey: ["session", sessionId] });
+            void qc.invalidateQueries({ queryKey: ["session", sessionId] }).then(() => {
+              // 오류 없이 끝났어도 저장된 값이 틀릴 수 있다 — 확인할 단계가 있으면 알린다
+              const now = qc.getQueryData<SessionDetail>(["session", sessionId]);
+              const count = (now?.steps ?? []).filter(
+                (s) => s.status === "completed" && s.execution_result?.check === "needed",
+              ).length;
+              if (count) toast.info(i18n.t("saved.runCheck", { count }));
+            });
             qc.invalidateQueries({ queryKey: ["sessions"] });
             // 실행된 코드가 띄운 대상 앱이 포커스를 가져갔으므로 ohdo 창을 앞으로 (§49).
             void window.ohdo.focusMainWindow().catch(() => {});

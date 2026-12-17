@@ -21,6 +21,7 @@ from typing import Callable, Optional
 
 from .automation_shim import AUTOMATION_HELPERS_SRC, PUBLIC_HELPERS
 from .package_names import PIP_NAMES
+from .saved_preview import review
 
 # 비주얼 오버레이 스크립트 경로
 _OVERLAY_SCRIPT = Path(__file__).parent / "visual_overlay.py"
@@ -729,6 +730,7 @@ class WorkflowEngine:
 
         # ── 스텝 실행 루프 ──
         prev_step_dict: dict | None = None
+        seen_code = ""  # 여기까지의 스텝 코드 — 웹에서 읽은 값을 저장하는 작업인지 본다
         dead_at = ""  # 실행기가 멈춘 곳 — 뒤 스텝이 이유 없는 오류를 내지 않게 알려 준다
         for step_data in session.steps:
             if self.should_stop:
@@ -764,6 +766,7 @@ class WorkflowEngine:
                     on_log(f"스텝 #{step_id}: 실행할 코드 없음, 건너뜀")
                 continue
             prev_step_dict = step
+            seen_code += delta_code + "\n"
 
             is_silent = (step_id < start_from_step_id) and silent_replay
             already_done = step_id in kernel.executed_steps
@@ -789,6 +792,7 @@ class WorkflowEngine:
             if on_log:
                 on_log(f"스텝 #{step_id} 실행 시작...")
 
+            began = time.time()
             if dead_at:
                 result = StepResult(success=False, error=dead_at)
             else:
@@ -803,6 +807,7 @@ class WorkflowEngine:
             # 이전엔 status 가 'pending' 으로 고착(엔진이 status 미기록 + onDone refetch).
             if isinstance(step_data, dict):
                 step_data["status"] = "completed" if result.success else "failed"
+                check = review(step_data, seen_code, began) if result.success else {}
                 # 실패해도 전체 실행은 계속한다(사용자 결정 2026-12-15) — 대신 결과를 남겨
                 # 실행 후 어느 스텝이 왜 실패했는지 session.json 에서 검토할 수 있게 한다.
                 step_data["execution_result"] = {
@@ -811,6 +816,7 @@ class WorkflowEngine:
                     "error": (result.error or "")[-4000:] or None,
                     "duration_ms": int(result.duration_ms or 0),
                     "finished_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                    **check,
                 }
 
             if result.success:

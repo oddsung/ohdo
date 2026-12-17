@@ -158,6 +158,8 @@ class RegenerateRequest(BaseModel):
     user_request: Optional[str] = None
     element_context: Optional[str] = None
     is_browser_element: bool = False
+    # 사용자가 저장된 값이 틀렸다고 함 — 무엇이 틀렸는지 직접 적은 글 (빈 글이어도 됨)
+    wrong_result: Optional[str] = None
 
 
 class SaveSettingsRequest(BaseModel):
