@@ -16072,6 +16072,34 @@ if __name__ == "__main__":
         finally:
             kernel.stop()
 
+    def test_306_page_items_keeps_short_titles(self):
+        """[python.org 실측 2026-12-17] 'Notes' 처럼 짧은 제목을 말없이 빼고 저장한 뒤 '완료' 로 끝났다."""
+        import urllib.parse
+
+        from core.automation_shim import AUTOMATION_HELPERS_SRC
+
+        try:
+            from selenium import webdriver
+
+            opts = webdriver.ChromeOptions()
+            opts.add_argument("--headless=new")
+            driver = webdriver.Chrome(options=opts)
+        except Exception as exc:  # 크롬이 없는 환경(Linux CI 등)
+            self.step(f"크롬을 쓸 수 없어 건너뜀: {type(exc).__name__}")
+            return
+        titles = ["첫 번째 긴 검색 결과 제목", "공지", "두 번째 긴 검색 결과 제목", "공지"]
+        menu = "".join(f"<li><a href='#'>{m}</a></li>" for m in ("홈", "소식", "자료", "문의", "긴 이름의 메뉴 항목", "설정"))
+        body = "".join(f"<li><h3><a href='#{i}'>{t}</a></h3><p>설명</p></li>" for i, t in enumerate(titles))
+        ns: dict = {}
+        exec(AUTOMATION_HELPERS_SRC, ns)  # noqa: S102
+        try:
+            page = f"<meta charset=utf-8><ul>{menu}</ul><ul class=r>{body}</ul>"
+            driver.get("data:text/html;charset=utf-8," + urllib.parse.quote(page))
+            got = [x["name"] for x in ns["page_items"](driver, priced=False, timeout=2)]
+            self.assert_equal(got, titles, "짧은 제목도 순서대로, 메뉴는 제외")
+        finally:
+            driver.quit()
+
 
 if __name__ == "__main__":
     from tests.test_runner import TestRunner

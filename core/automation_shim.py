@@ -1090,7 +1090,7 @@ function title(el) {
   return best;
 }
 function find(all, label) {
-var best = null;
+var best = null, score = 0;
 for (var i = 0; i < all.length; i++) {
   var groups = {}, kids = all[i].children;
   if (kids.length < 2 || all[i].closest('nav,header,footer')) continue;
@@ -1103,14 +1103,17 @@ for (var i = 0; i < all.length; i++) {
   for (var g in groups) {
     if (groups[g].length < 2) continue;
     var hit = groups[g].filter(function (e) {
-      return priced ? PRICE.test(clean(texts(e))) : title(e).length >= 8;
+      return priced ? PRICE.test(clean(texts(e))) : title(e).length >= 2;
     });
-    if (hit.length < 2) continue;
+    // 긴 제목의 수로 목록인지(메뉴가 아닌지) 판단하되, 고른 목록의 짧은 제목('공지')은 빼지 않는다 —
+    // 빼면 순서가 밀린 5개가 저장되고 '완료' 로 끝났다 (실측 2026-12-17)
+    var now = priced ? hit.length : hit.filter(function (e) { return title(e).length >= 8; }).length;
+    if (now < 2 || now * 2 < hit.length) continue;
     if (label) {  // 이름표 뒤에 처음 나오는 목록 (같은 자리면 긴 것)
       if (!(label.compareDocumentPosition(hit[0]) & 4)) continue;
       var gap = best && best[0] !== hit[0] && !best[0].contains(hit[0]) && !hit[0].contains(best[0]);
-      if (!best || (gap ? hit[0].compareDocumentPosition(best[0]) & 4 : hit.length > best.length)) best = hit;
-    } else if (!best || hit.length > best.length) best = hit;
+      if (!best || (gap ? hit[0].compareDocumentPosition(best[0]) & 4 : now > score)) { best = hit; score = now; }
+    } else if (!best || now > score) { best = hit; score = now; }
   }
 }
 return best;
