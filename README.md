@@ -40,6 +40,8 @@ If you want **inspectable, portable, repeatable Python** with a per-step build l
 - **Natural language → Python** — request something, see real `pywinauto`/`pyautogui`/Selenium code, edit it, run it
 - **Step-card workflow** — every step is a card, cumulatively chained, individually re-runnable
 - **Element picker** — click any on-screen widget to auto-generate selector code (auto-routes to desktop UI Automation or Selenium per target)
+- **Use a picture** — for programs whose controls cannot be picked, capture part of the screen; at run time ohdo finds that picture to click, type or wait
+- **Saved-value check** — after a web step saves data you see the first and last rows and confirm they are right
 - **Desktop + browser** — pywinauto (Windows UIA), Selenium (Chrome/Edge), pyautogui (coordinate fallback)
 - **Session persistence + import/export** — package a session into a runnable folder (`main.py` + `requirements.txt` + `run.bat`) and ship it to another machine
 - **Locally executed** — automation runs on your machine, and sessions, screen captures, and results are stored locally. Only the prompt goes to your chosen AI provider. It contains:
@@ -63,12 +65,7 @@ and auto-updates via GitHub Releases.
 
 ## Run from source (developers)
 
-Two UIs share the same Python `core/`:
-
-- **`desktop_v3/` (Electron + React + TS)** — the shipping product (what the installer packages)
-- **`ui_v2/` (PySide6)** — stable fallback UI, kept in maintenance mode
-
-### desktop_v3 (the product)
+### Run the app
 
 ```powershell
 # Python 3.12+ / Node 20+. Install uv: pip install uv  (or see https://docs.astral.sh/uv/)
@@ -76,13 +73,6 @@ uv sync                      # Python side (core + api_server bridge) → .venv/
 cd desktop_v3
 npm install
 npm run dev                  # spawns the Python bridge automatically
-```
-
-### PySide6 fallback UI
-
-```powershell
-uv sync
-.venv\Scripts\python.exe main.py --ui v2
 ```
 
 ### AI engine
@@ -93,7 +83,7 @@ Pick an engine inside the app (onboarding wizard or Settings): an **OpenAI-compa
 ### Codespaces / Dev Container
 
 Click the Codespaces badge above, or open the repo in VS Code with the **Dev Containers**
-extension — [`.devcontainer/`](.devcontainer/) provisions Python 3.12 + uv + Qt deps +
+extension — [`.devcontainer/`](.devcontainer/) provisions Python 3.12 + uv +
 ruff + pre-commit automatically.
 
 > **Note**: Dev containers run on Linux, so the Windows automation libs (`pywinauto`,
@@ -108,7 +98,6 @@ ohdo/
 ├── desktop_v3/            # Electron + React desktop app — the shipping product
 ├── api_server/            # FastAPI bridge: Electron ↔ core (localhost, token auth)
 ├── core/                  # AI engine / workflow / sessions / Windows inspector
-├── main.py + ui/ + ui_v2/ # PySide6 fallback UI
 ├── tests/                 # core / scenarios / ai_integration / GUI suites
 ├── devloop/               # autonomous test-fix harness (Playwright + Electron)
 ├── config/                # default_settings.json / prompts.json
@@ -169,7 +158,6 @@ The desktop client and core libraries are released under the **GNU Affero Genera
 - **Desktop (this repo)**: AGPL-3.0. Free to use, modify, redistribute. If you offer a modified version as a network service (SaaS), you must release your source under AGPL-3.0 too.
 - **Hosted SaaS / Pro features**: developed in a private repository, separately licensed. The copyright holder retains the right to dual-license.
 - **Long-term pricing direction**: **free for individuals**; businesses and commercial services will be offered a commercial license and paid Pro/cloud features.
-- **PySide6 (LGPL) since 2026-05-12**: the fallback UI runs on PySide6 (Qt for Python, LGPL — no commercial Qt license needed for redistribution). The earlier PyQt6 codebase was removed from the public tree and is kept in git history only.
 
 Commercial / non-AGPL licensing inquiries: please open an issue or reach out via the contact details in `pyproject.toml`.
 

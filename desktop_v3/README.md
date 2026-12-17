@@ -1,8 +1,7 @@
 # ohdo desktop_v3 (Electron + React + TS)
 
 TS UI v3 트랙 (handoff §37). Discord-like 데스크톱 UX 를 목표로 하는 새 UI 레이어.
-기존 Python `core/` 와 PySide6 (`ui/`, `ui_v2/`) 는 **건드리지 않는다** — 이 앱은
-localhost FastAPI 브리지(`api_server/`) 를 통해 core 로직을 호출만 한다.
+자동화 로직은 Python `core/` 에 있고, 이 앱은 `api_server/` 를 통해 그것을 부른다.
 
 ## 아키텍처
 

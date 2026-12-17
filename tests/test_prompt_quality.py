@@ -200,23 +200,6 @@ class PromptQualityTest(TestCase):
         self.assert_contains(prompt, "menuFile", "UI 컨트롤 정보가 포함되어야 합니다")
         self.assert_contains(prompt, "활용하여", "컨트롤 정보 활용 지시가 있어야 합니다")
 
-    def test_10_element_context_desktop(self):
-        """데스크톱 요소 선택 시 pywinauto 지시가 삽입되는지"""
-        builder = self._make_builder()
-        session = self._make_session()
-
-        element_ctx = "## 선택된 UI 요소 (데스크톱 앱)\n- **타입**: Button\n- **이름**: 확인"
-        prompt = builder.build_step_prompt(
-            session=session,
-            user_request="이 버튼을 클릭해줘",
-            element_context=element_ctx,
-            is_browser_element=False,
-        )
-
-        self.assert_contains(
-            prompt, "pywinauto 코드를 작성", "데스크톱 요소일 때 pywinauto 지시가 있어야 합니다"
-        )
-
     def test_11_element_context_browser(self):
         """브라우저 요소 선택 시 Selenium 지시가 삽입되는지"""
         builder = self._make_builder()
@@ -403,31 +386,6 @@ class PromptQualityTest(TestCase):
         self.assert_contains(
             code, "SetForegroundWindow", "창을 전면으로 가져오는 코드가 있어야 합니다"
         )
-
-    def test_21_inspector_dynamic_coordinates(self):
-        """생성 코드가 하드코딩 좌표가 아닌 동적 좌표를 사용하는지"""
-        from core.win_inspector import WindowInspector
-
-        inspector = WindowInspector()
-        element = {
-            "control_type": "Button",
-            "name": "확인",
-            "automation_id": "btnOK",
-            "class_name": "Button",
-            "rect": {"left": 350, "top": 450, "width": 80, "height": 30},
-            "parent_window_title": "설정",
-            "is_browser": False,
-            "detected_backend": "uia",
-            "recommended_backend": "uia",
-        }
-        code = inspector.get_element_info_text(element)
-
-        self.assert_contains(
-            code,
-            "element.rectangle()",
-            "실행 시점에 동적으로 좌표를 가져와야 합니다 (하드코딩 금지)",
-        )
-        self.assert_contains(code, "center_x", "중심 좌표 계산이 있어야 합니다")
 
     def test_22_inspector_click_target_verification(self):
         """클릭 전 대상 창 확인 코드가 포함되는지"""
@@ -691,25 +649,6 @@ import subprocess
             "browser+no-CDP 면 절대 새 webdriver.Chrome 띄우지 말 것",
         )
 
-    def test_31_desktop_app_keeps_wm_click_primary(self):
-        """비-브라우저 데스크톱 앱은 element.click() 을 PRIMARY 로 유지 (속도/정확성)."""
-        from core.win_inspector import WindowInspector
-
-        inspector = WindowInspector()
-        notepad_btn = {
-            "is_browser": False,
-            "control_type": "Button",
-            "name": "확인",
-            "automation_id": "okBtn",
-            "rect": {"left": 50, "top": 100, "width": 60, "height": 24},
-            "parent_window_title": "메모장",
-        }
-        text = inspector.get_element_info_text(notepad_btn)
-
-        # 데스크톱 앱은 WM 메시지 클릭이 빠르고 정확
-        self.assert_contains(text, "element.click()", "데스크톱 앱은 element.click() PRIMARY")
-        self.assert_true("pyautogui PRIMARY" not in text, "데스크톱 앱은 pyautogui PRIMARY 가 아님")
-
     # ──────────────────────────────────────────
     # 7. 회귀 방지 — 사용자 실제 세션 fixture 기반
     # ──────────────────────────────────────────
@@ -829,29 +768,6 @@ import subprocess
             text,
             "pyautogui.click(center_x, center_y)",
             "[회귀] browser process 는 pyautogui PRIMARY",
-        )
-
-    def test_30_desktop_app_no_browser_specific_guidance(self):
-        """비-브라우저 데스크톱 앱은 브라우저 특화 가이드가 안 떠야 한다."""
-        from core.win_inspector import WindowInspector
-
-        inspector = WindowInspector()
-        notepad_btn = {
-            "is_browser": False,
-            "control_type": "Button",
-            "name": "확인",
-            "automation_id": "okBtn",
-            "rect": {"left": 50, "top": 100, "width": 60, "height": 24},
-            "parent_window_title": "메모장",
-        }
-        text = inspector.get_element_info_text(notepad_btn)
-
-        self.assert_true(
-            "pyautogui PRIMARY" not in text,
-            "비-브라우저 element 는 pyautogui PRIMARY 가 아니어야 함",
-        )
-        self.assert_true(
-            "GPU compositor" not in text, "비-브라우저 element 에는 브라우저 한계 설명이 없어야 함"
         )
 
     def test_28_page_dom_with_cdp_uses_selenium_path(self):

@@ -19,9 +19,8 @@
 1. **`devloop/src/` 하네스 로직을 수정하지 마라.** (루프 자체를 망가뜨림)
 2. **E2E 스펙(`devloop/tests/e2e/`)을 삭제·skip·약화시켜 통과시키지 마라.** 테스트는 의도된 검증이다.
    - 단, **자율 개선(advance)** 요청일 때만 새 기능을 검증하는 E2E 스펙을 `devloop/tests/e2e/` 에 **추가**하는 것은 허용된다.
-3. **`core/`, `ui/`, `ui_v2/` 의 PySide6(v2) 동작을 깨지 마라.** api_server 는 core 의 public API 만 호출한다.
-4. `legacy_pyqt6/` 는 건드리지 마라(deprecated).
-5. 비밀키·토큰·민감정보를 코드/로그에 남기지 마라.
+3. api_server 는 core 의 public API 만 호출한다.
+4. 비밀키·토큰·민감정보를 코드/로그에 남기지 마라.
 
 ## 코딩 규약
 

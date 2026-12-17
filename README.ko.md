@@ -39,6 +39,8 @@ ohdo 는 **자기 niche 에 정직**합니다: *개발자 친화적, 코드 우�
 - **자연어 → Python 코드** — 요청 → 실제 `pywinauto`/`pyautogui`/Selenium 코드 생성 → 편집 → 실행
 - **Step 카드 워크플로우** — 매 step 카드, 누적 코드 유지, 개별 재실행 가능
 - **Element 픽** — 화면 위젯 클릭으로 selector 코드 자동 생성 (데스크톱 UIA / Selenium 자동 분기)
+- **그림으로 잡기** — 요소로 고를 수 없는 프로그램은 화면 일부를 캡처해, 실행할 때 그 그림을 찾아 클릭·입력·대기
+- **저장된 값 확인** — 웹에서 읽어 저장한 값은 앞뒤 몇 줄을 보여 주고 맞는지 묻습니다
 - **데스크톱 + 브라우저** — pywinauto (Windows UIA), Selenium (Chrome/Edge), pyautogui (좌표 fallback)
 - **세션 영구 저장 + 가져오기/내보내기** — 세션을 실행 가능한 폴더 (`main.py` + `requirements.txt` + `run.bat`) 로 패키징해 다른 PC 로 이전
 - **로컬 실행** — 자동화는 내 PC 에서 실행되고 세션·화면 캡처·결과는 로컬에 저장. 선택한 AI 제공자에게는 프롬프트만 전송하며, 프롬프트에 들어가는 것은:
@@ -62,12 +64,7 @@ GitHub Releases 를 통해 자동 업데이트됩니다.
 
 ## 소스에서 실행 (개발자)
 
-두 UI 가 같은 Python `core/` 를 공유합니다:
-
-- **`desktop_v3/` (Electron + React + TS)** — 출시 제품 (설치본이 패키징하는 그것)
-- **`ui_v2/` (PySide6)** — 안정 fallback UI (유지보수 모드)
-
-### desktop_v3 (제품)
+### 앱 실행
 
 ```powershell
 # Python 3.12+ / Node 20+ 필요. uv 미설치 시: pip install uv
@@ -77,13 +74,6 @@ npm install
 npm run dev                  # Python 브리지 자동 spawn
 ```
 
-### PySide6 fallback UI
-
-```powershell
-uv sync
-.venv\Scripts\python.exe main.py --ui v2
-```
-
 ### AI 엔진
 
 앱 안에서 (온보딩 위저드 또는 설정) 엔진을 고릅니다: **OpenAI 호환 API**(예: DeepSeek)
@@ -91,7 +81,7 @@ uv sync
 
 ### Codespaces / Dev Container
 
-상단 Codespaces 배지 클릭, 또는 VS Code "Dev Containers" 확장으로 [.devcontainer/](.devcontainer/) 열면 Python 3.12 + uv + Qt 의존성 + ruff + pre-commit 자동 셋업.
+상단 Codespaces 배지 클릭, 또는 VS Code "Dev Containers" 확장으로 [.devcontainer/](.devcontainer/) 열면 Python 3.12 + uv + ruff + pre-commit 자동 셋업.
 
 > **제약**: Dev container 는 Linux 환경이라 Windows 자동화 라이브러리 (`pywinauto`, `pyautogui`, `uiautomation`) 는 실행 불가.
 > 컨테이너는 `core/` 작업용. 실제 Windows 자동화 테스트는 로컬 Windows (또는 GitHub Actions `windows-latest`).
@@ -103,7 +93,6 @@ ohdo/
 ├── desktop_v3/            # Electron + React 데스크톱 앱 — 출시 제품
 ├── api_server/            # FastAPI 브리지: Electron ↔ core (localhost, 토큰 인증)
 ├── core/                  # AI 엔진 / 워크플로우 / 세션 / Windows inspector
-├── main.py + ui/ + ui_v2/ # PySide6 fallback UI
 ├── tests/                 # core / scenarios / ai_integration / GUI 테스트
 ├── devloop/               # 자율 테스트-수정 하네스 (Playwright + Electron)
 ├── config/                # default_settings.json / prompts.json
@@ -144,7 +133,6 @@ ohdo 는 오픈코어 전략 하 SaaS 확장 단계로 진행 중: Phase 0 (인�
 - **데스크톱 (이 저장소)**: AGPL-3.0. 자유 사용·수정·재배포 가능. 단, 수정본을 네트워크 서비스 (SaaS) 로 제공하는 경우 소스 공개 의무.
 - **Hosted SaaS / Pro 기능**: 별도 private 저장소에서 개발, 별도 라이선스 운영. 저작권 보유자가 dual-licensing 가능.
 - **장기 과금 방향**: **개인 무료** — 기업·상용 서비스에는 상업 라이선스 + 유료 Pro/클라우드 기능 제공 예정.
-- **PySide6 (LGPL) 2026-05-12 이후**: fallback UI 는 PySide6 (Qt for Python, LGPL — 재배포 시 상업 Qt 라이선스 불필요) 로 동작. 이전 PyQt6 코드는 공개 트리에서 제외 (git 이력에만 보존).
 
 상업 / 비-AGPL 라이선스 문의: 이슈 또는 `pyproject.toml` 의 contact 으로.
 

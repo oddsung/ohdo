@@ -38,8 +38,7 @@ CI 가 매 push / PR 마다 lint + ubuntu/windows 테스트 실행 ([`.github/wo
 - **Python 3.12+**. Type hint 권장하지만 repo 전체 강제 X (mypy 는 Phase 1 type-hint 작업과 묶음).
 - **`ruff` 가 lint + format 의 진실의 원천**. commit 전 `ruff format` — pre-commit 이 어차피 강제.
 - **test/log/print 메시지에 em-dash X** — Windows `cp949` 콘솔 인코딩이 처리 못 함. hyphen 사용. (Markdown / docstring 은 OK.)
-- **`ui/` 의 모든 파일은 `from core.app_service import …` 단일 진입점만** — `core.session_manager`, `core.ai_engine`, `core.execution_kernel`, `core.workflow_engine`, `core.import_manager`, `core.prompt_builder`, `core.win_inspector`, `core.storage.*` 직접 import 는 test_80 / test_84 / test_85 에서 차단.
-- **`legacy_pyqt6/` 는 freeze 상태** — 2026-05-12 PySide6 메인 전환 이후 PyQt6 코드는 참고용으로만 보존. 새 변경 mirror 하지 마세요.
+- **`api_server/` 는 `AppService` 를 통해 `core/` 를 쓴다** — 화면 코드(`desktop_v3/`)에 자동화 로직을 넣지 않는다
 
 ## 커밋 sign-off (DCO)
 

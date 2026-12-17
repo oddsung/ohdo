@@ -24,7 +24,6 @@ class EnvironmentScanner:
 
     # 필수 패키지 목록 (패키지명, import명)
     _COMMON_PACKAGES = [
-        ("PySide6", "PySide6"),
         ("pyautogui", "pyautogui"),
         ("Pillow", "PIL"),
         ("mss", "mss"),
@@ -386,14 +385,7 @@ class EnvironmentScanner:
         """모든 필수/선택 패키지 상태 확인"""
         results = {"required": [], "optional": [], "all_required_installed": True}
 
-        # frozen 브리지 자기 스캔에선 PySide6 를 필수에서 제외 (handoff §92) —
-        # UI 프레임워크는 Electron 앱의 실행 런타임에 불필요해 번들에서 의도적으로
-        # 뺐다(spec excludes). 포함하면 항상 "필수 누락"으로 오탐.
-        required = self.REQUIRED_PACKAGES
-        if self._is_frozen_self(python_path):
-            required = [(p, i) for (p, i) in required if p != "PySide6"]
-
-        for pkg, imp in required:
+        for pkg, imp in self.REQUIRED_PACKAGES:
             status = self.check_package(python_path, pkg, imp)
             results["required"].append(status)
             if not status["installed"]:

@@ -17,7 +17,7 @@ from typing import Optional
 from fastapi import Header, HTTPException, Request
 from pydantic import BaseModel
 
-# 프로젝트 루트 = api_server/ 의 부모. data/ + config/ 는 PySide6 앱과 공유한다.
+# 프로젝트 루트 = api_server/ 의 부모.
 # frozen(PyInstaller) 에선 CONFIG_DIR = 번들 내부(_internal/config) 읽기 전용 취급 —
 # 쓰기가 필요한 settings.json 은 --config-dir(사용자 디렉터리)로 분리한다 (handoff §81).
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -290,7 +290,7 @@ def get_recording_controller(app):
 
 
 def get_kernel(app, service, session_id: str):
-    """세션별 ExecutionKernel lazy 생성 + 캐시 (ui_v2._get_or_create_kernel 패턴)."""
+    """세션별 ExecutionKernel lazy 생성 + 캐시."""
     # 시간 초과로 꺼진 kernel 을 그대로 돌려주면 그 세션은 이후 모든 실행이 실패한다 (실측 2026-12-17)
     kernel = app.state.kernels.get(session_id)
     if kernel is not None and kernel.is_alive:

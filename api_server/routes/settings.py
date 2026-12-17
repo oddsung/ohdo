@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """설정 read/write (handoff §47 백로그 #20 — v3 설정 화면 백엔드).
 
-config/settings.json 을 읽고/쓰는 엔드포인트. PySide6 v2 와 동일한 파일을 공유하므로
-v3 설정 화면에서 바꾼 AI 엔진/모델/타임아웃 등이 v2 에도 그대로 반영된다.
+config/settings.json 을 읽고/쓰는 엔드포인트.
 
 - GET /settings  → 현재 설정 (default_settings.json 위에 settings.json 병합) + defaults
 - PUT /settings  → settings.json 저장 + AI 매니저 재초기화 (재시작 불필요)
