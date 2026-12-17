@@ -24,10 +24,10 @@ import {
 } from "lucide-react";
 import {
   duplicateSession,
-  exportSession,
   fetchSessions,
   importSession,
 } from "@/api/client";
+import { exportTo } from "@/lib/session";
 import { useUiStore } from "@/store/uiStore";
 import { usePickStore } from "@/store/pickStore";
 import { useRecordStore } from "@/store/recordStore";
@@ -148,10 +148,9 @@ export function CommandPalette() {
       label: t("palette.exportSession"),
       icon: <Download className="h-4 w-4" />,
       run: async () => {
-        const dir = await window.ohdo.pickDirectory();
-        if (!dir) return;
         try {
-          const path = await exportSession(selectedSessionId, dir);
+          const path = await exportTo(qc, selectedSessionId);
+          if (!path) return;
           toast.success(t("session.exported"));
           void window.ohdo.revealPath(path).catch(() => {});
         } catch (e) {
@@ -246,7 +245,7 @@ export function CommandPalette() {
       onClick={close}
     >
       <div
-        className="w-[min(560px,92vw)] overflow-hidden rounded-xl border border-zinc-700 bg-zinc-950 shadow-2xl"
+        className="w-[min(560px,92vw)] overflow-hidden rounded-xl border border-black/10 bg-discord-bg shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <input
@@ -257,6 +256,7 @@ export function CommandPalette() {
             setActive(0);
           }}
           onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing) return;
             if (e.key === "Escape") {
               e.stopPropagation();
               close();
@@ -272,11 +272,11 @@ export function CommandPalette() {
             }
           }}
           placeholder={t("palette.placeholder")}
-          className="w-full border-b border-zinc-800 bg-transparent px-4 py-3 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
+          className="w-full border-b border-black/10 bg-transparent px-4 py-3 text-sm text-discord-text placeholder:text-discord-muted focus:outline-none"
         />
         <ul className="max-h-[50vh] overflow-y-auto py-1">
           {filtered.length === 0 && (
-            <li className="px-4 py-6 text-center text-sm text-zinc-500">{t("palette.empty")}</li>
+            <li className="px-4 py-6 text-center text-sm text-discord-muted">{t("palette.empty")}</li>
           )}
           {filtered.map((c, i) => (
             <li key={c.id}>
@@ -286,12 +286,12 @@ export function CommandPalette() {
                 onMouseEnter={() => setActive(i)}
                 onClick={() => execute(c)}
                 className={`flex w-full items-center gap-3 px-4 py-2 text-left text-sm ${
-                  i === activeIdx ? "bg-indigo-600/30 text-zinc-100" : "text-zinc-300 hover:bg-zinc-800/60"
+                  i === activeIdx ? "bg-indigo-600/30 text-discord-text" : "text-discord-text hover:bg-discord-card"
                 }`}
               >
-                <span className="shrink-0 text-zinc-400">{c.icon}</span>
+                <span className="shrink-0 text-discord-muted">{c.icon}</span>
                 <span className="flex-1 truncate">{c.label}</span>
-                {c.hint && <span className="shrink-0 font-mono text-[11px] text-zinc-500">{c.hint}</span>}
+                {c.hint && <span className="shrink-0 font-mono text-[11px] text-discord-muted">{c.hint}</span>}
               </button>
             </li>
           ))}

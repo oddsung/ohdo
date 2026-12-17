@@ -10809,6 +10809,7 @@ if __name__ == "__main__":
         self.assert_equal(names("판매.xlsx 맨 아래에 이어서 적어줘"), ["append_rows"], "누적")
         self.assert_equal(names("고객.xlsx 각 줄을 같은 이름 칸에 넣어줘"), ["fill_form"], "폼")
         self.assert_equal(names("위에서부터 기사 5개의 제목을 저장해줘"), ["page_items"], "목록")
+        self.assert_equal(names("찾은 글의 제목을 위에서부터 5개 저장해줘"), ["page_items"], "목록의 종류를 말하지 않아도")
         rest = helper_hints("다운로드 폴더 정리해줘. pdf 는 '문서', 그 밖은 '기타' 폴더로", {"web"})
         self.assert_true(any("말한 종류에만" in h for h in rest), "분류 범위")
         shown = helper_hints("화면에 나온 등록 결과 문구를 a.txt 에 저장해줘", {"web"})

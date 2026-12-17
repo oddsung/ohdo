@@ -50,7 +50,7 @@ export function TabBar() {
                 closeTab(id);
               }}
               title={t("tab.close")}
-              className={`shrink-0 rounded p-0.5 hover:bg-white/10 hover:text-white ${
+              className={`shrink-0 rounded p-0.5 hover:bg-white/10 hover:text-discord-text ${
                 isActive ? "opacity-70" : "opacity-0 group-hover:opacity-100"
               }`}
             >

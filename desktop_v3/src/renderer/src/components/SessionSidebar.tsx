@@ -8,18 +8,17 @@ import { Copy, FolderInput, FolderOutput, Pencil, Plus, Search, Trash2 } from "l
 import {
   deleteSession,
   duplicateSession,
-  exportSession,
   fetchHealth,
   fetchSessions,
   importSession,
   renameSession,
   restoreSession,
-  fetchSettings,
   type SessionSummary,
 } from "@/api/client";
 import { SettingsDialog } from "@/components/SettingsDialog";
 import { EnvironmentDialog } from "@/components/EnvironmentDialog";
 import { SecretsDialog } from "@/components/SecretsDialog";
+import { exportTo } from "@/lib/session";
 import { useUiStore } from "@/store/uiStore";
 import { toast } from "@/store/toastStore";
 import { Button } from "@/components/ui/button";
@@ -107,7 +106,7 @@ function SessionRow({
             onClick={(e) => e.stopPropagation()}
             onKeyDown={(e) => {
               e.stopPropagation();
-              if (e.key === "Enter") commitEdit();
+              if (e.key === "Enter" && !e.nativeEvent.isComposing) commitEdit();
               if (e.key === "Escape") setEditing(false);
             }}
             onBlur={() => setEditing(false)}
@@ -240,8 +239,9 @@ export function SessionSidebar() {
   });
   // ── 내보내기 / 가져오기 (§47 #15) — 네이티브 폴더 선택 후 브리지 호출 ──
   const exportMut = useMutation({
-    mutationFn: (vars: { id: string; dir: string }) => exportSession(vars.id, vars.dir),
+    mutationFn: (vars: { id: string }) => exportTo(qc, vars.id),
     onSuccess: (path) => {
+      if (!path) return; // 폴더 고르기를 취소
       toast.success(t("session.exported"));
       void window.ohdo.revealPath(path).catch(() => {});
     },
@@ -256,12 +256,8 @@ export function SessionSidebar() {
     },
     onError: (e: Error) => toast.error(t("session.importFailed", { message: e.message })),
   });
-  const onExportSession = async (s: SessionSummary) => {
-    // 설정에 기본 폴더가 있으면 묻지 않고 그곳으로
-    const settings = await qc.fetchQuery({ queryKey: ["settings"], queryFn: fetchSettings }).catch(() => null);
-    const saved = (settings?.settings.output_project as { default_output_dir?: string } | undefined)?.default_output_dir;
-    const dir = saved || (await window.ohdo.pickDirectory());
-    if (dir) exportMut.mutate({ id: s.session_id, dir });
+  const onExportSession = (s: SessionSummary) => {
+    exportMut.mutate({ id: s.session_id });
   };
   const onImport = async () => {
     const dir = await window.ohdo.pickDirectory();

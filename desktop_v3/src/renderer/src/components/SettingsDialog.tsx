@@ -190,7 +190,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 duration-150 animate-in fade-in"
+      className="fixed inset-0 z-[58] flex items-center justify-center bg-black/60 duration-150 animate-in fade-in"
       onClick={close}
     >
       <div

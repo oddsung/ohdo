@@ -210,6 +210,35 @@ try {
   const again = join(exportDir, "점검용_2");
   check(existsSync(again) && !existsSync(join(again, "README.md")) && !((await page.evaluate("window.__calls")) as string[]).includes("pickDirectory"), "내보내기 설정(폴더·설명 파일)이 적용됨", existsSync(again) && readdirSync(again));
 
+  // ── 첫 실행 안내 (밝은 화면) → 설정 → 첫 세션
+  const first = await open();
+  await first.evaluate(`localStorage.setItem("ohdo.theme","light")`);
+  await first.addInitScript(`localStorage.removeItem("ohdo.onboarded")`);
+  await first.reload();
+  await first.getByRole("button", { name: "다음" }).click();
+  await sleep(500);
+  await first.getByRole("button", { name: "다음" }).click();
+  await first.getByTestId("onboarding-settings").waitFor();
+  await first.screenshot({ path: join(shots, "7_onboarding.png") });
+  await first.getByTestId("onboarding-settings").click();
+  await first.locator("#set-api_key").click({ timeout: 8000 });
+  check(true, "첫 안내에서 키를 넣는 곳으로 감");
+  await first.keyboard.press("Escape");
+  await first.getByRole("button", { name: "다음" }).click();
+  await first.getByRole("button", { name: "첫 세션 만들기" }).click();
+  await first.getByTestId("chat-empty").waitFor({ timeout: 10_000 });
+  const now = new Date();
+  const made2 = ((await call("/sessions")).sessions as any[])[0].title as string;
+  check(made2.includes(`${String(now.getHours()).padStart(2, "0")}:`), "새 세션 이름의 시각이 이 PC 시각", made2);
+  await first.keyboard.press("Control+k");
+  await first.getByPlaceholder(/.+/).last().fill("비밀");
+  await sleep(300);
+  await first.screenshot({ path: join(shots, "8_palette.png") });
+  await first.keyboard.press("Enter");
+  await sleep(1200);
+  await first.screenshot({ path: join(shots, "9_secrets.png") });
+  await first.close();
+
   // ── 빈 세션 + 영어·밝은 화면
   const en = await open("en-US");
   await en.evaluate(`localStorage.setItem("ohdo.lang","en"); localStorage.setItem("ohdo.theme","light")`);
@@ -219,7 +248,7 @@ try {
   await en.getByTestId("chat-empty").waitFor();
   await en.getByTestId("chat-empty").getByRole("button").first().click();
   check(/google/.test(await en.getByRole("textbox", { name: /Describe a task/ }).inputValue()), "예시를 누르면 입력창에 채움");
-  const korean = await en.evaluate(() => (document.body.innerText.replace(/"?한국어"?/g, "").match(/[가-힣]+/g) ?? []).filter((w) => !"출근 체크 환율 모으기 보도자료 정리 송장 메일 초안 주문 확인 점검용".includes(w)));
+  const korean = await en.evaluate(() => (document.body.innerText.replace(/"?한국어"?/g, "").match(/[가-힣]+/g) ?? []).filter((w) => !"출근 체크 환율 모으기 보도자료 정리 송장 메일 초안 주문 확인 점검용 새 세션".includes(w)));
   check(korean.length === 0, "영어 화면에 한글 문구가 남지 않음", [korean, await en.evaluate(() => document.body.innerText.split("\n").filter((l) => /구/.test(l)))]);
   await en.screenshot({ path: join(shots, "6_english_light.png") });
   check((await names(sid)).length === 5, "단계 수 유지");

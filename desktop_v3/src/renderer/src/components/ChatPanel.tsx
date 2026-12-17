@@ -104,7 +104,7 @@ function CardAction({
     <Button
       size="icon"
       variant="ghost"
-      className={`h-6 w-6 text-discord-muted ${danger ? "hover:text-red-400" : "hover:text-white"}`}
+      className={`h-6 w-6 text-discord-muted ${danger ? "hover:text-red-400" : "hover:text-discord-text"}`}
       title={title}
       disabled={disabled}
       onClick={(e) => {
@@ -809,7 +809,7 @@ export function ChatPanel({ sessionId }: { sessionId: string }) {
             </span>
             <button
               onClick={clearPending}
-              className="ml-1 shrink-0 hover:text-white"
+              className="ml-1 shrink-0 hover:text-discord-text"
               title={t("chat.removeAttach")}
             >
               <X className="h-3 w-3" />

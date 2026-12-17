@@ -19,7 +19,7 @@ export function LogConsole() {
     return (
       <button
         onClick={() => toggleConsole(true)}
-        className="flex h-8 w-full items-center gap-2 border-t border-black/30 bg-discord-rail px-3 text-xs text-discord-muted hover:text-white"
+        className="flex h-8 w-full items-center gap-2 border-t border-black/30 bg-discord-rail px-3 text-xs text-discord-muted hover:text-discord-text"
       >
         <span
           className={`h-2 w-2 rounded-full ${running ? "animate-pulse bg-discord-green" : "bg-discord-muted"}`}

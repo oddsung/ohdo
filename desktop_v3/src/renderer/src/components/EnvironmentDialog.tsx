@@ -11,7 +11,7 @@ function StatusBadge({ ok, label }: { ok: boolean; label: string }) {
   return (
     <span
       className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] ${
-        ok ? "bg-emerald-500/15 text-emerald-400" : "bg-red-500/15 text-red-400"
+        ok ? "bg-emerald-500/15 text-discord-green" : "bg-red-500/15 text-red-400"
       }`}
     >
       {ok ? <Check className="h-3 w-3" /> : <X className="h-3 w-3" />}
@@ -23,9 +23,9 @@ function StatusBadge({ ok, label }: { ok: boolean; label: string }) {
 function PackageRow({ p }: { p: PackageStatus }) {
   return (
     <li className="flex items-center justify-between gap-2 py-0.5 text-xs">
-      <span className="font-mono text-zinc-300">{p.package}</span>
+      <span className="font-mono text-discord-text">{p.package}</span>
       {p.installed ? (
-        <span className="text-emerald-400/90">{p.version ?? "ok"}</span>
+        <span className="text-discord-green">{p.version ?? "ok"}</span>
       ) : (
         <span className="text-red-400/90">{p.error ?? "missing"}</span>
       )}
@@ -36,8 +36,8 @@ function PackageRow({ p }: { p: PackageStatus }) {
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <section>
-      <h3 className="mb-1 text-xs font-semibold uppercase tracking-wide text-zinc-500">{title}</h3>
-      <div className="rounded-lg border border-zinc-800 bg-zinc-900/40 px-3 py-2">{children}</div>
+      <h3 className="mb-1 text-xs font-semibold uppercase tracking-wide text-discord-muted">{title}</h3>
+      <div className="rounded-lg border border-black/10 bg-discord-card/50 px-3 py-2">{children}</div>
     </section>
   );
 }
@@ -45,8 +45,8 @@ function Section({ title, children }: { title: string; children: React.ReactNode
 function Row({ k, v }: { k: string; v: string }) {
   return (
     <div className="flex justify-between gap-3 py-0.5 text-xs">
-      <span className="text-zinc-500">{k}</span>
-      <span className="truncate text-right font-mono text-zinc-300">{v}</span>
+      <span className="text-discord-muted">{k}</span>
+      <span className="truncate text-right font-mono text-discord-text">{v}</span>
     </div>
   );
 }
@@ -73,7 +73,7 @@ function Body({ env }: { env: EnvironmentInfo }) {
         <Section title={t("env.cliAi", { command: cli.command })}>
           <div className="flex items-center justify-between gap-2">
             <StatusBadge ok={cli.installed} label={cli.installed ? t("env.installed") : t("env.notInstalled")} />
-            <span className="truncate text-right text-xs font-mono text-zinc-400">
+            <span className="truncate text-right text-xs font-mono text-discord-muted">
               {cli.installed ? (cli.version ?? "") : (cli.detail ?? cli.error ?? "")}
             </span>
           </div>
@@ -89,7 +89,7 @@ function Body({ env }: { env: EnvironmentInfo }) {
               }
             />
           </div>
-          <div className="mb-0.5 text-[11px] uppercase tracking-wide text-zinc-500">
+          <div className="mb-0.5 text-[11px] uppercase tracking-wide text-discord-muted">
             {t("env.required")}
           </div>
           <ul>
@@ -99,7 +99,7 @@ function Body({ env }: { env: EnvironmentInfo }) {
           </ul>
           {pkgs.optional.length > 0 && (
             <>
-              <div className="mb-0.5 mt-2 text-[11px] uppercase tracking-wide text-zinc-500">
+              <div className="mb-0.5 mt-2 text-[11px] uppercase tracking-wide text-discord-muted">
                 {t("env.optional")}
               </div>
               <ul>
@@ -134,11 +134,11 @@ export function EnvironmentDialog({ onClose }: { onClose: () => void }) {
       onClick={onClose}
     >
       <div
-        className="flex max-h-[85vh] w-[min(560px,92vw)] flex-col overflow-hidden rounded-xl border border-zinc-700 bg-zinc-950 shadow-2xl"
+        className="flex max-h-[85vh] w-[min(560px,92vw)] flex-col overflow-hidden rounded-xl border border-black/10 bg-discord-bg shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between border-b border-zinc-800 px-4 py-3">
-          <h2 className="text-sm font-semibold text-zinc-100">{t("env.title")}</h2>
+        <div className="flex items-center justify-between border-b border-black/10 px-4 py-3">
+          <h2 className="text-sm font-semibold text-discord-text">{t("env.title")}</h2>
           <div className="flex items-center gap-1">
             <Button
               size="icon"
@@ -157,7 +157,7 @@ export function EnvironmentDialog({ onClose }: { onClose: () => void }) {
         </div>
         <div className="flex-1 overflow-y-auto px-4 py-3">
           {isLoading && (
-            <div className="flex items-center gap-2 py-8 text-sm text-zinc-400">
+            <div className="flex items-center gap-2 py-8 text-sm text-discord-muted">
               <Loader2 className="h-4 w-4 animate-spin" /> {t("env.scanning")}
             </div>
           )}

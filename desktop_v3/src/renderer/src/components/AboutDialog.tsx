@@ -111,7 +111,7 @@ export function AboutDialog({ onClose }: { onClose: () => void }) {
           <button
             type="button"
             onClick={() => void window.ohdo.openRepo()}
-            className="flex items-center gap-1 text-xs text-discord-muted hover:text-white"
+            className="flex items-center gap-1 text-xs text-discord-muted hover:text-discord-text"
           >
             <ExternalLink className="h-3.5 w-3.5" />
             {t("about.github")} · AGPL-3.0
@@ -120,7 +120,7 @@ export function AboutDialog({ onClose }: { onClose: () => void }) {
             <button
               type="button"
               onClick={onClose}
-              className="rounded px-3 py-1.5 text-xs text-discord-muted hover:text-white"
+              className="rounded px-3 py-1.5 text-xs text-discord-muted hover:text-discord-text"
             >
               {t("common.close")}
             </button>

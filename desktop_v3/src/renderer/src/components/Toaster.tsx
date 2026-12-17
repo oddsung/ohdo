@@ -36,7 +36,7 @@ export function Toaster() {
           )}
           <button
             onClick={() => dismiss(t.id)}
-            className="shrink-0 text-discord-muted hover:text-white"
+            className="shrink-0 text-discord-muted hover:text-discord-text"
             title={tr("common.close")}
           >
             <X className="h-3.5 w-3.5" />
