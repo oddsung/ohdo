@@ -290,6 +290,7 @@ class PromptBuilder:
         previous_warnings: Optional[list[dict]] = None,
         file_outline: str = "",
         capture_names: Optional[list[str]] = None,
+        page_outline: str = "",
     ) -> str:
         """
         단계별 대화 프롬프트를 생성합니다.
@@ -315,6 +316,7 @@ class PromptBuilder:
             previous_warnings=previous_warnings,
             file_outline=file_outline,
             capture_names=capture_names,
+            page_outline=page_outline,
         )
         return (system_text + "\n\n" + user_text) if system_text else user_text
 
@@ -332,6 +334,7 @@ class PromptBuilder:
         previous_warnings: Optional[list[dict]] = None,
         file_outline: str = "",
         capture_names: Optional[list[str]] = None,
+        page_outline: str = "",
     ) -> tuple[str, str]:
         """P1b: build_step_prompt 의 split 버전 — (system_text, user_text) 반환.
 
@@ -355,6 +358,7 @@ class PromptBuilder:
             previous_warnings=previous_warnings,
             file_outline=file_outline,
             capture_names=capture_names,
+            page_outline=page_outline,
         )
 
     def _build_step_prompt_parts(
@@ -371,6 +375,7 @@ class PromptBuilder:
         previous_warnings: Optional[list[dict]] = None,
         file_outline: str = "",
         capture_names: Optional[list[str]] = None,
+        page_outline: str = "",
     ) -> tuple[str, str]:
         """내부 빌더 — (system_text, user_text) 반환. system 은 self.system_context,
         user 는 사용자 요청 + 컨텍스트 + 규칙. 두 호출자 (build_step_prompt /
@@ -425,6 +430,9 @@ class PromptBuilder:
             parts.append("")
         if file_outline:
             parts.append(file_outline)
+            parts.append("")
+        if page_outline:
+            parts.append(page_outline)
             parts.append("")
 
         # ═══════════════════════════════════════════

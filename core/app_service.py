@@ -916,6 +916,7 @@ class AppService:
         previous_warnings: Optional[list[dict]] = None,
         replaces_step_id: Optional[int] = None,
         error_context: Optional[str] = None,
+        page_outline: str = "",
     ) -> tuple[Optional[Step], "AIResponse"]:
         """사용자 요청 → 프롬프트 구성 → AI 호출 → Step 생성 + 세션에 추가.
 
@@ -978,7 +979,7 @@ class AppService:
 
         from .file_outline import file_outline
 
-        extra = {}
+        extra = {"page_outline": page_outline} if page_outline else {}
         if images:  # 그림은 보내지 않고 파일 이름만 알린다 — AI 가 click_image 로 쓸 수 있게
             import re as _re
 

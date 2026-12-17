@@ -308,6 +308,21 @@ def get_kernel(app, service, session_id: str):
     return kernel
 
 
+async def current_page_outline(app, session_id: str, user_request: str, regenerating: bool = False) -> str:
+    """이 세션의 실행기가 열어 둔 웹 화면의 구조(값은 가림). 없으면 '' — 실행기를 새로 띄우지 않는다."""
+    import asyncio
+
+    from core.page_outline import read_outline, wants_outline
+
+    kernel = app.state.kernels.get(session_id)
+    if kernel is None or not wants_outline(user_request, regenerating):
+        return ""
+    try:
+        return await asyncio.to_thread(read_outline, kernel)
+    except Exception:
+        return ""
+
+
 def drop_kernel(app, session_id: str) -> None:
     """캐시된 kernel 을 정리(stop)하고 제거."""
     kernel = app.state.kernels.pop(session_id, None)

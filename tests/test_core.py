@@ -11596,6 +11596,73 @@ if __name__ == "__main__":
                 pass
             self.assert_true(asked and asked[0] == [title], f"{title}: {asked[:1]}")
 
+    def test_314_page_outline_hides_values(self):
+        """[정책브리핑 실측 2026-12-18] 화면 구조를 알려 주면 이름표 없는 값을 맞게 읽는다 — 글자는 보내지 않는다."""
+        from core.page_outline import format_outline, read_outline, wants_outline
+        from core.prompt_builder import PromptBuilder
+        from core.session_manager import Session
+
+        self.assert_true(wants_outline("제목을 파일에 저장해줘"), "읽는 요청")
+        self.assert_true(not wants_outline("검색 버튼 눌러줘"), "누르기만 하면 보내지 않음")
+        self.assert_true(wants_outline("눌러줘", regenerating=True), "다시 만들 때")
+        self.assert_equal(format_outline([]), "", "빈 화면")
+        self.assert_true("생략" in format_outline(["div.box"] * 5000), "길이 제한")
+
+        text = format_outline(["div.info", "  span <날짜>"])
+        build = PromptBuilder({}).build_step_prompt_split
+        args = {"session": Session(session_id="s", title="t"), "user_request": "부처를 저장해줘"}
+        self.assert_true("span <날짜>" in build(**args, page_outline=text)[1], "요청에 들어감")
+        self.assert_true("화면의 구조" not in build(**args)[1], "없으면 넣지 않음")
+
+        class _Kernel:
+            is_alive = True
+
+            def execute_if_idle(self, code, timeout):
+                compile(code, "outline", "exec")
+                return None
+
+        self.assert_equal(read_outline(None), "", "실행기 없음")
+        self.assert_equal(read_outline(_Kernel()), "", "실행 중이면 기다리지 않음")
+
+    def test_315_page_outline_in_real_browser(self):
+        """실제 크롬(보이지 않게): 글자·주소·입력값·긴 번호가 나가지 않고, 떠 있는 알림창을 닫지 않는다."""
+        self.require_windows()
+        self.require_package("selenium")
+        from core.execution_kernel import ExecutionKernel
+        from core.page_outline import read_outline
+
+        page = (
+            "<body><h1>홍길동 계약서</h1><div class='info' id='cust20261218'><span>2026.12.18</span>"
+            "<span><a href='https://secret.example/kim'>총무부</a></span><b>1,234,000원</b></div>"
+            "<input id='memo' value='비밀메모' placeholder='힌트글'><img alt='그림설명'>"
+            "<ul class='rows'>" + "<li><a>항목이름</a></li>" * 9 + "</ul></body>"
+        )
+        kernel = ExecutionKernel()
+        kernel.start()
+        try:
+            opened = kernel.execute_block(
+                "from selenium import webdriver\no = webdriver.ChromeOptions()\no.add_argument('--headless=new')\n"
+                "driver = webdriver.Chrome(options=o)\ndriver.get('about:blank')\n"
+                f"driver.execute_script('document.documentElement.innerHTML = arguments[0]', {page!r})",
+                timeout=90,
+            )
+            if not opened.success:
+                self.skip("크롬을 열 수 없음")
+            body = read_outline(kernel).split("```")[1]
+            for part in ("<날짜>", "<금액>", "<한글 3자>", "div.info", "input#memo", "9개"):
+                self.assert_true(part in body, f"구조에 {part}: {body}")
+            for value in ("홍길동", "총무부", "2026", "1,234", "비밀메모", "힌트글", "그림설명", "항목이름", "secret", "http"):
+                self.assert_true(value not in body, f"나가면 안 됨: {value}")
+            kernel.execute_block(
+                "import time\ndriver.execute_script('setTimeout(() => alert(7), 0)')\ntime.sleep(1)", timeout=30
+            )
+            self.assert_equal(read_outline(kernel), "", "알림창이 떠 있으면 읽지 않음")
+            left = kernel.execute_block("a = driver.switch_to.alert\nprint(a.text)\na.accept()", timeout=30)
+            self.assert_equal(left.output.strip(), "7", "알림창이 그대로 있음")
+        finally:
+            kernel.execute_block("driver.quit()", timeout=30)
+            kernel.stop()
+
 
 if __name__ == "__main__":
     from tests.test_runner import TestRunner

@@ -377,6 +377,15 @@ class ExecutionKernel:
         with self._lock:
             return self._execute_locked(code, step_id, timeout, silent)
 
+    def execute_if_idle(self, code: str, timeout: int) -> Optional[StepResult]:
+        """다른 블럭이 실행 중이면 기다리지 않고 None. 기록(executed_steps)에 남지 않는다."""
+        if not self.is_alive or not self._lock.acquire(blocking=False):
+            return None
+        try:
+            return self._execute_locked(code, -1, timeout, False)
+        finally:
+            self._lock.release()
+
     def ping(self, timeout: float = 3.0) -> bool:
         """커널 프로세스가 응답하는지 확인합니다."""
         if not self.is_alive:

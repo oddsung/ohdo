@@ -16,6 +16,7 @@ from api_server.deps import (
     MoveStepRequest,
     RegenerateRequest,
     UpdateStepRequest,
+    current_page_outline,
     drop_kernel,
     get_app_service,
     require_token,
@@ -360,6 +361,7 @@ async def regenerate_step(
         is_browser_element=body.is_browser_element,
         replaces_step_id=step_id,
         error_context=failure,
+        page_outline=await current_page_outline(app, session_id, user_request, regenerating=True),
     )
     drop_kernel(app, session_id)
     if new_step is None or not response.success:
