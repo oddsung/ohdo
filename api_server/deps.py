@@ -257,12 +257,13 @@ def get_recording_controller(app):
 
 def get_kernel(app, service, session_id: str):
     """세션별 ExecutionKernel lazy 생성 + 캐시 (ui_v2._get_or_create_kernel 패턴)."""
+    # 시간 초과로 꺼진 kernel 을 그대로 돌려주면 그 세션은 이후 모든 실행이 실패한다 (실측 2026-12-17)
     kernel = app.state.kernels.get(session_id)
-    if kernel is not None:
+    if kernel is not None and kernel.is_alive:
         return kernel
     with _LAZY_LOCK:  # 같은 세션에 kernel 프로세스가 둘 뜨지 않게
         kernel = app.state.kernels.get(session_id)
-        if kernel is None:
+        if kernel is None or not kernel.is_alive:
             kernel = service.create_kernel()
             kernel.start()
             try:

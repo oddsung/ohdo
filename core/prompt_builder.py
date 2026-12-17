@@ -54,8 +54,8 @@ _BROWSER_TITLE_RE = re.compile(
 )
 
 
-def _selenium_element_context(element_context: str) -> "str | None":
-    """데스크톱 형식의 픽 정보 → Selenium 용 웹 요소 안내. 브라우저 창의 요소가 아니면 None.
+def picked_web_element(element_context: str) -> "dict | None":
+    """픽 정보에서 웹 요소의 종류·이름·HTML id. 브라우저 창의 요소가 아니면 None.
 
     브라우저는 접근성 정보의 Automation ID 로 HTML ``id`` 를 그대로 내보낸다.
     """
@@ -71,6 +71,15 @@ def _selenium_element_context(element_context: str) -> "str | None":
     dom_id = field("Automation ID", r"([^\s⚠]+)")
     if not dom_id and not name:
         return None
+    return {"control_type": ctrl, "name": name, "automation_id": dom_id}
+
+
+def _selenium_element_context(element_context: str) -> "str | None":
+    """데스크톱 형식의 픽 정보 → Selenium 용 웹 요소 안내. 브라우저 창의 요소가 아니면 None."""
+    meta = picked_web_element(element_context)
+    if meta is None:
+        return None
+    ctrl, name, dom_id = meta["control_type"], meta["name"], meta["automation_id"]
     from .picked_codegen import web_locators
 
     locators = web_locators(name, dom_id)
@@ -187,16 +196,18 @@ _HELPER_HINTS = (
         "(`Header()` 객체를 넣으면 오류). 보내 달라고 하지 않았으면 보내는 코드를 쓰지 마세요.",
     ),
     (
-        r"(?:상품|제품|기사|뉴스|게시글|목록|검색\s*결과|항목)",
+        r"(?:상품|제품|기사|뉴스|게시글|목록|검색\s*결과|항목|제목.{0,6}가격|이름.{0,6}가격)",
         r"\d+\s*(?:개|건|위)|위에서|상위|전부|모두",
         "웹 화면의 목록을 읽는 것이면 `page_items(driver, limit=N)` 로 읽으세요 "
-        "(가격이 없는 목록은 priced=False). 링크를 모두 모으면 메뉴가 섞입니다.",
+        "(가격이 없는 목록은 priced=False, '많이 본 뉴스' 처럼 묶음의 이름이 있으면 section='많이 본 뉴스'). "
+        "name 은 잘리지 않은 제목입니다. 링크를 모두 모으거나 화면 구조를 짐작해 읽지 마세요.",
     ),
     (
         r"순위|\d+\s*위|환율|시세|현재가|표에|표의|시가총액",
         r"저장|읽|적어|가져|알려|정리|뽑",
         "웹 화면의 표를 읽는 것이면 `page_table(driver, columns=[열 제목, ...], rows=…, limit=…)` 로 읽으세요. "
-        "줄 글자에서 숫자를 골라내면 순위·거래량이 섞입니다. 라벨 하나의 값이면 `labeled_value` 를 쓰세요.",
+        "열 제목을 모르면 같은 뜻의 이름을 묶어 주세요: columns=['종목명', ['현재가', '매매기준율', '가격']] (결과의 이름은 첫째 것). "
+        "rows 를 주면 그 순서대로 돌려주니 이름을 다시 비교하지 마세요. 라벨 하나의 값이면 `labeled_value` 를 쓰세요.",
     ),
     (
         r"순으로|순서로|정렬",

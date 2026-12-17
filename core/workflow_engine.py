@@ -729,6 +729,7 @@ class WorkflowEngine:
 
         # ── 스텝 실행 루프 ──
         prev_step_dict: dict | None = None
+        dead_at = ""  # 실행기가 멈춘 곳 — 뒤 스텝이 이유 없는 오류를 내지 않게 알려 준다
         for step_data in session.steps:
             if self.should_stop:
                 if on_log:
@@ -775,7 +776,11 @@ class WorkflowEngine:
             if is_silent:
                 if on_log:
                     on_log(f"⏩ 스텝 #{step_id} silent replay...")
-                kernel.execute_block(delta_code, step_id=step_id, silent=True)
+                replay = kernel.execute_block(delta_code, step_id=step_id, silent=True)
+                if not replay.success and not getattr(kernel, "is_alive", True):
+                    dead_at = dead_at or (
+                        f"앞 단계 {step_id} 을 다시 실행하다 실행기가 멈춰 이 단계는 실행하지 못했습니다. {replay.error}"
+                    )
                 continue
 
             # 정상 실행
@@ -784,7 +789,12 @@ class WorkflowEngine:
             if on_log:
                 on_log(f"스텝 #{step_id} 실행 시작...")
 
-            result = kernel.execute_block(delta_code, step_id=step_id)
+            if dead_at:
+                result = StepResult(success=False, error=dead_at)
+            else:
+                result = kernel.execute_block(delta_code, step_id=step_id)
+                if not result.success and not getattr(kernel, "is_alive", True):
+                    dead_at = f"앞 단계 {step_id} 에서 실행기가 멈춰 이 단계는 실행하지 못했습니다."
             result.step_id = step_id
             report.executed_steps += 1
 

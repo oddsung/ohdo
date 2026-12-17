@@ -1045,7 +1045,7 @@ def type_into(driver, locators, text, timeout=10):
 
 
 _OHDO_ITEMS_JS = r"""
-var priced = arguments[0];
+var priced = arguments[0], section = (arguments[1] || '').replace(/\s+/g, '');
 var PRICE = /(?:[₩$€£¥￥₹]|KRW|USD|EUR|GBP|JPY)\s*\d|\d\s*(?:원|円|元|[€£]|달러|유로|엔(?![가-힣])|KRW|USD|EUR|GBP|JPY)/;
 // 할인 전 가격(취소선)·배송비·단위 가격을 뺀 글자만 모은다
 function texts(root) {
@@ -1077,7 +1077,9 @@ function title(el) {
   var c = el.querySelectorAll('h1,h2,h3,h4,h5,h6,a'), best = '';
   if (el.tagName === 'A' && !c.length) c = [el];
   for (var i = 0; i < c.length; i++) {
-    var t = (c[i].innerText || '').trim().split('\n')[0].trim();
+    // 순위 숫자가 윗줄에 따로 있으면('1' / 제목) 그 다음 줄이 제목이다
+    var t = (c[i].innerText || '').split('\n').map(function (x) { return x.trim(); })
+      .filter(function (x) { return x && !/^\d{1,3}$/.test(x); })[0] || '';
     if (/(?:\.{3}|…)$/.test(t)) {  // 잘려 보이는 제목 — 전체 제목이 따로 적혀 있으면 그것을 쓴다
       var src = c[i].title ? c[i] : c[i].querySelector('[title]') || c[i];
       var full = (src.title || c[i].getAttribute('aria-label') || '').trim();
@@ -1087,7 +1089,8 @@ function title(el) {
   }
   return best;
 }
-var best = null, all = document.body ? document.body.querySelectorAll('*') : [];
+function find(all, label) {
+var best = null;
 for (var i = 0; i < all.length; i++) {
   var groups = {}, kids = all[i].children;
   if (kids.length < 2 || all[i].closest('nav,header,footer')) continue;
@@ -1103,8 +1106,28 @@ for (var i = 0; i < all.length; i++) {
       return priced ? PRICE.test(clean(texts(e))) : title(e).length >= 8;
     });
     if (hit.length < 2) continue;
-    if (!best || hit.length > best.length) best = hit;
+    if (label) {  // 이름표 뒤에 처음 나오는 목록 (같은 자리면 긴 것)
+      if (!(label.compareDocumentPosition(hit[0]) & 4)) continue;
+      var gap = best && best[0] !== hit[0] && !best[0].contains(hit[0]) && !hit[0].contains(best[0]);
+      if (!best || (gap ? hit[0].compareDocumentPosition(best[0]) & 4 : hit.length > best.length)) best = hit;
+    } else if (!best || hit.length > best.length) best = hit;
   }
+}
+return best;
+}
+var best = null, every = document.body ? Array.from(document.body.querySelectorAll('*')) : [];
+if (!section) best = find(every);
+else {  // 묶음의 이름표에서 바깥으로 나가며 목록이 처음 나오는 상자 — 메뉴의 같은 글자보다 작은 상자가 이긴다
+  var size = Infinity;
+  every.forEach(function (e) {
+    if (!e.getClientRects().length || (e.innerText || '').replace(/\s+/g, '') !== section) return;
+    for (var box = e.parentElement, up = 0; box && box !== document.body && up < 6; box = box.parentElement, up++) {
+      var inside = [box].concat(Array.from(box.querySelectorAll('*')));
+      if (inside.length >= size) break;
+      var got = find(inside, e);
+      if (got) { best = got; size = inside.length; break; }
+    }
+  });
 }
 return (best || []).map(function (e) {
   var ts = texts(e), a = e.tagName === 'A' ? e : e.querySelector('a[href]');
@@ -1114,11 +1137,12 @@ return (best || []).map(function (e) {
 """
 
 
-def page_items(driver, limit=None, priced=True, timeout=10):
+def page_items(driver, limit=None, priced=True, timeout=10, section=None):
     """웹 페이지에서 반복되는 목록(상품·기사 등)을 화면 순서대로 읽는다.
 
     돌려주는 값: [{"name", "price"(숫자), "text", "link"}, ...]. priced=False 면 가격 없는 목록(기사 등)이고
-    price 는 None. 할인 전 가격(취소선)과 배송비는 가격으로 보지 않는다.
+    price 는 None. 할인 전 가격(취소선)과 배송비는 가격으로 보지 않는다. section: 화면에 적힌 묶음의
+    이름('많이 본 뉴스') — 그 아래 목록만 읽는다. 없으면 가장 긴 목록이라 다른 묶음을 읽을 수 있다.
     실측(2026-12-17): 화면 구조를 짐작한 코드가 페이지 제목을 상품명으로 저장하고 '완료' 로 끝났다.
     못 찾으면 예외 (짐작한 값을 돌려주지 않는다).
     """
@@ -1127,7 +1151,7 @@ def page_items(driver, limit=None, priced=True, timeout=10):
 
     deadline, last, rows = _t.time() + timeout, -1, []
     while True:
-        rows = driver.execute_script(_OHDO_ITEMS_JS, bool(priced)) or []
+        rows = driver.execute_script(_OHDO_ITEMS_JS, bool(priced), section or "") or []
         steady = rows and len(rows) == last  # 늦게 그려지는 목록 — 개수가 그대로일 때까지
         if steady and (not limit or len(rows) >= limit):
             break
@@ -1139,6 +1163,7 @@ def page_items(driver, limit=None, priced=True, timeout=10):
         _t.sleep(0.6)
     if not rows:
         kind = "가격이 있는 목록" if priced else "목록"
+        kind = f"'{section}' 묶음의 {kind}" if section else kind
         raise RuntimeError(
             f"페이지에서 {kind}을 찾지 못했습니다. 열 제목이 있는 표이면 page_table 로 읽으세요 (제목: {driver.title})"
         )
@@ -1198,7 +1223,8 @@ def _ohdo_table_value(text):
 def page_table(driver, columns, rows=None, limit=None, timeout=10):
     """웹 페이지의 표(제목 줄이 있는 것)를 열 제목으로 읽는다 → [{열: 값}, ...] (화면 순서).
 
-    columns: 읽을 열 제목들. rows: 특정 줄만 — 줄마다 첫 열 쪽 이름(다르게 적힐 수 있으면 [이름, 다른 이름]).
+    columns: 읽을 열 제목들 (다르게 적힐 수 있으면 [이름, 다른 이름], 결과의 이름은 첫째 것). 화면에 순위 열이 없으면
+    '순위' 는 위에서부터 센다. rows: 특정 줄만 — 줄마다 첫 열 쪽 이름(다르게 적힐 수 있으면 [이름, 다른 이름]).
     실측(2026-12-17, 네이버 증권): 줄 글자에서 숫자를 짐작해 뽑은 코드가 종목명에 금액을, 현재가에 순위를
     저장하고 '완료' 로 끝났다. 열이나 줄을 찾지 못하면 예외 (짐작한 값을 돌려주지 않는다).
     """
@@ -1208,13 +1234,20 @@ def page_table(driver, columns, rows=None, limit=None, timeout=10):
     def _key(s):
         return _re.sub(r"\s+", "", str(s)).lower()
 
-    def _col(heads, want):
-        w = _key(want)
+    def _col(heads, wants):
+        for want in wants:
+            at = _col_one(heads, _key(want))
+            if at is not None:
+                return at
+        return -1 if any(_key(w) in ("순위", "번호", "rank", "no", "no.") for w in wants) else None
+
+    def _col_one(heads, w):
         same = [i for i, h in enumerate(heads) if h == w]
         near = [i for i, h in enumerate(heads) if h and w and (w in h or h in w)]
         return same[0] if same else near[0] if len(near) == 1 else None
 
     columns = [columns] if isinstance(columns, str) else list(columns)
+    columns = [[c] if isinstance(c, str) else list(c) for c in columns]
     deadline, last, seen, best = _t.time() + timeout, -1, [], None
     while True:
         best, seen = None, []
@@ -1226,7 +1259,7 @@ def page_table(driver, columns, rows=None, limit=None, timeout=10):
             seen.append([" ".join(h.split()) for h in heads if h.strip()])
             idx = [_col([_key(h) for h in heads], c) for c in columns]
             body = [r for r in table[at + 1:] if len(r) == len(heads) and any(c[0] for c in r)]
-            if None not in idx and body and (best is None or len(body) > len(best[1])):
+            if None not in idx and max(idx) >= 0 and body and (best is None or len(body) > len(best[1])):
                 best = (idx, body)
         count = len(best[1]) if best else 0
         if count and count == last:  # 늦게 그려지는 표 — 줄 수가 그대로일 때까지
@@ -1238,6 +1271,7 @@ def page_table(driver, columns, rows=None, limit=None, timeout=10):
     if not best:
         raise RuntimeError(f"표에서 열 {columns} 을(를) 찾지 못했습니다. 표의 제목: {seen[:5]}")
     idx, body = best
+    place = {id(r): n for n, r in enumerate(body, 1)}
     if rows is not None:
         picked = []
         for names in rows:
@@ -1264,7 +1298,9 @@ def page_table(driver, columns, rows=None, limit=None, timeout=10):
                 raise RuntimeError(f"표에서 {names} 줄을 하나로 찾지 못했습니다. 표의 제목: {seen[:5]}")
             picked.append(found)
         body = picked
-    out = [{c: _ohdo_table_value(r[i][0]) for c, i in zip(columns, idx)} for r in body]
+    out = [
+        {c[0]: place[id(r)] if i < 0 else _ohdo_table_value(r[i][0]) for c, i in zip(columns, idx)} for r in body
+    ]
     if limit and len(out) < limit:
         print(f"참고: {limit}줄을 요청했지만 표에는 {len(out)}줄뿐입니다")
     return out[:limit] if limit else out
@@ -1828,4 +1864,36 @@ def picked_value(element):
         except Exception:
             continue
     return element.window_text()
+
+
+def _ohdo_guard_excel():
+    """웹에서 읽은 값이 통째로 빈 글자인 열이 있으면 저장하지 않는다.
+
+    실측(2026-12-17, 실제 서점): 화면 구조를 짐작한 코드가 책 제목을 모두 빈 글자로 저장하고 '완료' 로 끝났다.
+    """
+    try:
+        from openpyxl import Workbook
+    except Exception:
+        return
+    original = getattr(Workbook.save, "_ohdo_original", Workbook.save)  # 다시 불러와도 한 겹만
+    names = globals()
+
+    def save(self, filename):
+        if "driver" in names:
+            for ws in self.worksheets:
+                if getattr(ws, "max_row", None) is None or ws.max_row < 3 or not hasattr(ws, "iter_cols"):
+                    continue
+                for col in ws.iter_cols(values_only=True):
+                    if col[0] and all(v == "" for v in col[1:]):
+                        raise RuntimeError(
+                            f"'{col[0]}' 열의 값이 모두 비어 있어 저장하지 않았습니다. 화면에서 읽는 방법을 바꾸세요 "
+                            "(일부러 비운 열이면 값으로 None 을 넣으세요)"
+                        )
+        return original(self, filename)
+
+    save._ohdo_original = original
+    Workbook.save = save
+
+
+_ohdo_guard_excel()
 '''

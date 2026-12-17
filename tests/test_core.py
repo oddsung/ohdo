@@ -15710,7 +15710,7 @@ if __name__ == "__main__":
         many = mask_failure("", head + "RuntimeError: 못 찾음\nabc123 john\nValueError: kim lee", req, code)[1]
         for leak in ("abc123", "john", "kim"):
             self.assert_true(leak not in many, f"여러 줄 오류의 다음 줄도 가림: {many}")
-        for own in ("실행 시간 초과 (<숫자>초). 커널이 재시작되었습니다.", "커널 프로세스가 예기치 않게 종료되었습니다."):
+        for own in ("실행 시간 초과 (<숫자>초). 실행을 중단했습니다.", "커널 프로세스가 예기치 않게 종료되었습니다."):
             self.assert_equal(mask_failure("", own.replace("<숫자>", "120"), req, code)[1], own, "실행기 안내")
         self.assert_true("'cp949'" in last("UnicodeDecodeError: 'cp949' codec can't decode byte"), "인코딩 이름")
         self.assert_true("김하나" not in mask_failure("", printed + head + printed, req, code)[1], "찍힌 추적")
@@ -15963,6 +15963,102 @@ if __name__ == "__main__":
         self.assert_true("미스터리.xlsx" in step.step_code and len(prompts) == 2, "한 번 다시 만들어 고침")
         step, resp, _, count = run(stale, stale)
         self.assert_true(step is None and "미스터리.xlsx" in resp.error and count == 1, "그래도 틀리면 추가 안 함")
+
+    def test_302_dead_kernel_is_replaced_and_explained(self):
+        """[네이버 증권 실측 2026-12-17] 시간 초과로 꺼진 실행기를 계속 써서 이후 모든 실행이 실패했다."""
+        import asyncio
+        import types
+
+        from api_server.deps import get_kernel
+        from core.workflow_engine import StepResult, WorkflowEngine
+
+        class _Kernel:
+            def __init__(self):
+                self.is_alive, self.executed_steps, self.library_hash, self.ran = False, [], None, []
+
+            def start(self):
+                self.is_alive = True
+
+            def push_secrets(self):
+                pass
+
+            def execute_block(self, code, step_id=-1, timeout=None, silent=False):
+                if step_id > 0:
+                    self.ran.append(step_id)
+                if step_id == 2:
+                    self.is_alive = False
+                    return StepResult(step_id=2, success=False, error="실행 시간 초과 (60초). 실행을 중단했습니다.")
+                return StepResult(step_id=step_id, success=True)
+
+        app = types.SimpleNamespace(state=types.SimpleNamespace(kernels={}))
+        service = types.SimpleNamespace(create_kernel=_Kernel)
+        first = get_kernel(app, service, "s")
+        self.assert_true(get_kernel(app, service, "s") is first, "살아 있으면 그대로")
+        first.is_alive = False
+        second = get_kernel(app, service, "s")
+        self.assert_true(second is not first and second.is_alive, "꺼졌으면 새로 켬")
+
+        def run(start, stop):
+            steps = [
+                {"step_id": i, "step_code": f"x = {i}", "generated_code": "", "wait_after_ms": 0} for i in (1, 2, 3)
+            ]
+            session = types.SimpleNamespace(session_id="s", steps=steps, settings={})
+            kernel = _Kernel()
+            kernel.start()
+            asyncio.run(
+                WorkflowEngine().execute_session_blocks(
+                    session, kernel, start_from_step_id=start, stop_after_step_id=stop
+                )
+            )
+            return steps[2], kernel.ran
+
+        for args in ((1, None), (3, 3)):
+            step3, ran = run(*args)
+            self.assert_true(step3["status"] == "failed" and 3 not in ran, "멈춘 뒤에는 실행하지 않음")
+            self.assert_true("앞 단계 2" in step3["execution_result"]["error"], "어느 단계 때문인지 알림")
+
+    def test_303_web_pick_fallback_is_web_code(self):
+        """[네이버 증권 실측 2026-12-17] 웹 요소인데 데스크톱 예비 코드(그때의 크롬 PID·좌표)가 들어갔다."""
+        from api_server.step_guard import web_fallback
+
+        picked = (
+            '## 선택된 UI 요소\n- **타입**: Hyperlink\n- **이름**: "국내"\n'
+            '### 부모 윈도우: Npay 증권 - Chrome\n'
+        )
+        prior = [{"generated_code": "driver = webdriver.Chrome()"}]
+        code = web_fallback(picked, "클릭해줘", prior)
+        self.assert_true("find_and_click(driver" in code and "pyautogui" not in code, f"웹 코드: {code}")
+        self.assert_true("raise RuntimeError" in web_fallback(picked, "여기에 홍길동 입력해줘", prior), "짐작해 누르지 않음")
+        self.assert_true(web_fallback(picked, "클릭해줘", []) is None, "driver 가 없으면 기존 방식")
+        self.assert_true(web_fallback("- **이름**: \"저장\"", "클릭해줘", prior) is None, "데스크톱 요소")
+
+    def test_304_excel_with_blank_scraped_column_is_not_saved(self):
+        """[실제 서점 실측 2026-12-17] 제목이 모두 빈 글자인 엑셀을 저장하고 '완료' 로 끝났다."""
+        import openpyxl
+
+        from core.automation_shim import AUTOMATION_HELPERS_SRC
+
+        original = getattr(openpyxl.Workbook.save, "_ohdo_original", openpyxl.Workbook.save)
+        ns: dict = {}
+        try:
+            exec(AUTOMATION_HELPERS_SRC, ns)  # noqa: S102
+
+            def save(*rows):
+                wb = openpyxl.Workbook()
+                for r in rows:
+                    wb.active.append(r)
+                with tempfile.TemporaryDirectory() as tmp:
+                    wb.save(Path(tmp) / "a.xlsx")
+
+            blank = (["제목", "가격"], ["", 1], ["", 2])
+            save(*blank)  # 웹 작업이 아니면 막지 않는다
+            ns["driver"] = object()
+            msg = self._error_of(lambda: save(*blank))
+            self.assert_true("'제목' 열" in msg, f"빈 열 저장 안 함: {msg}")
+            save(["제목", "가격"], ["", 1], ["책", 2])
+            save(["이름", "비고"], ["가", None], ["나", None])
+        finally:
+            openpyxl.Workbook.save = original
 
 
 if __name__ == "__main__":
