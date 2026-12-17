@@ -45,7 +45,7 @@ If you want **inspectable, portable, repeatable Python** with a per-step build l
 - **Locally executed** — automation runs on your machine, and sessions, screen captures, and results are stored locally. Only the prompt goes to your chosen AI provider. It contains:
   - your request, the code of earlier steps, and details of any UI element you picked
   - for files named by full path in your request: Excel header rows and `{placeholder}` names (never cell values or body text)
-  - when you regenerate a failed step: its output and error with actual values masked, plus, if it failed while reading Excel, the header rows of workbooks in the folder you named
+  - when you regenerate a failed step: its output and error with actual values masked (field names and table column headers on the page are kept), plus, if it failed while reading Excel, the header rows of workbooks in the folder you named
   - masking is automatic and may not catch everything, so avoid typing sensitive values into requests or code
 
 > **Heads up**: ohdo is **Windows-only** today (Win32 / UWP / browsers running on Windows).
