@@ -21,6 +21,10 @@ from typing import Optional
 from .package_names import PIP_NAMES
 from .ui_text import tr
 
+
+def _task_gone() -> str:
+    return tr("작업을 찾을 수 없습니다. 이미 지워졌을 수 있습니다.", "This task was not found. It may have been deleted.")
+
 logger = logging.getLogger(__name__)
 
 
@@ -272,7 +276,7 @@ class SessionManager:
         """세션 번호 → 폴더. 번호에 경로가 섞여 있으면(\\ / : ..) 없는 세션으로 본다 —
         그대로 이어 붙이면 저장소 밖의 폴더를 읽거나 지울 수 있다."""
         if not isinstance(session_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", session_id):
-            raise FileNotFoundError(f"작업을 찾을 수 없습니다: {str(session_id)[:60]}")
+            raise FileNotFoundError(_task_gone())
         return (base or self.sessions_dir) / session_id
 
     def save_session(self, session: Session):
@@ -305,7 +309,7 @@ class SessionManager:
         session_file = self._folder(session_id) / "session.json"
 
         if not session_file.exists():
-            raise FileNotFoundError(f"작업을 찾을 수 없습니다: {session_id}")
+            raise FileNotFoundError(_task_gone())
 
         try:
             data = json.loads(_retry_locked(lambda: session_file.read_text(encoding="utf-8")))
@@ -393,7 +397,7 @@ class SessionManager:
         """세션 폴더를 휴지통으로 옮긴다 (되돌리기용)."""
         src = self._folder(session_id)
         if not src.exists():
-            raise FileNotFoundError(f"작업을 찾을 수 없습니다: {session_id}")
+            raise FileNotFoundError(_task_gone())
         self.trash_dir.mkdir(parents=True, exist_ok=True)
         dst = self._folder(session_id, self.trash_dir)
         if dst.exists():
@@ -458,7 +462,7 @@ class SessionManager:
                 self._renumber_steps(session)
                 self.save_session(session)
                 return i + 2
-        raise FileNotFoundError(f"단계를 찾을 수 없습니다: {step_id}")
+        raise FileNotFoundError(tr("단계를 찾을 수 없습니다. 이미 지워졌을 수 있습니다.", "This step was not found. It may have been deleted."))
 
     def import_steps(self, session: Session, source: Session) -> int:
         """다른 작업의 단계를 이 작업의 끝에 복사해 붙인다 → 붙인 단계 수.

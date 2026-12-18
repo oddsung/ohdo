@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+from urllib.parse import parse_qs
+
 from core.ui_text import set_language, tr
 
 LANG_HEADER = b"x-ohdo-lang"
@@ -29,6 +31,9 @@ class UiLanguageMiddleware:
                     lang = value.decode("latin-1")
                     break
             set_language(lang)
+        elif scope["type"] == "websocket":  # 웹소켓은 머리말을 붙일 수 없어 주소의 lang 으로 받는다
+            query = parse_qs((scope.get("query_string") or b"").decode("latin-1"))
+            set_language((query.get("lang") or [None])[0])
         await self.app(scope, receive, send)
 
 

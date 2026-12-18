@@ -17,6 +17,7 @@ UI 와 같은 import 경로를 반복할 수는 없다.
 
 from __future__ import annotations
 
+import logging
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Optional
@@ -37,6 +38,7 @@ from core.import_manager import (
 )
 from core.prompt_builder import PromptBuilder
 from core.session_manager import Session, SessionSummary, Step
+from core.ui_text import tr
 from core.win_inspector import WindowInspector, format_element_label
 from core.workflow_engine import (
     CodeSandbox,
@@ -46,6 +48,8 @@ from core.workflow_engine import (
 )
 
 from .storage.base import SessionRepository
+
+logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from core.adapters.base_adapter import AIResponse
@@ -971,7 +975,7 @@ class AppService:
             prompt_builder = PromptBuilder()
 
         if on_progress:
-            on_progress("프롬프트 구성 중...")
+            on_progress(tr("요청을 정리하는 중…", "Preparing the request…"))
         # 이미지는 AI 에 전달하지 않음 (5/6 사용자 결정):
         # - element_context (control_type/name/auto_id/parent_title 등) 가 이미 풍부 → 이미지 가치 marginal
         # - vision 처리 latency 5-15s + Gemini context 부담 → corrupt 응답 risk
@@ -1023,7 +1027,7 @@ class AppService:
         prompt = (system_text + "\n\n" + user_text) if system_text else user_text
 
         if on_progress:
-            on_progress(f"AI 호출 중 (프롬프트 {len(prompt)}자)...")
+            on_progress(tr("AI 가 코드를 만드는 중…", "The AI is writing the code…"))
         response = await self._ai.generate(user_text, None, system=system_text or None)
 
         # 요청한 파일이 코드에 없다 = 앞 스텝의 경로 변수로 다른 파일을 덮어쓴다. 한 번 다시 만들고,
@@ -1050,7 +1054,7 @@ class AppService:
                 )
                 break
             if on_progress:
-                on_progress("요청한 파일이 코드에 없어 다시 만드는 중...")
+                on_progress(tr("요청한 파일이 코드에 없어 다시 만드는 중…", "The file you asked for is missing from the code — writing it again…"))
             response = await self._ai.generate(
                 f"{user_text}\n\n※ 방금 만든 코드에는 요청한 파일 {', '.join(lost)} 이 없었습니다. 앞 step 의 경로 변수를 "
                 "쓰지 말고, 이 파일의 전체 경로를 이 step 안에 글자 그대로 적어 다시 작성하세요.",
@@ -1073,7 +1077,7 @@ class AppService:
         except Exception as _log_err:
             # 로깅 실패는 generate_step 의 본래 동작을 막지 않음
             if on_progress:
-                on_progress(f"대화 로그 저장 실패 (무시): {_log_err}")
+                logger.debug("대화 로그 저장 실패 (무시): %s", _log_err)
 
         if response.success and getattr(response, "partial", False):
             # 코드가 끝나기 전에 잘린 답 — 그대로 단계로 만들면 실행에서 실패하거나 절반만 한다

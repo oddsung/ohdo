@@ -226,8 +226,8 @@ def copy_step(
         raise HTTPException(status_code=501, detail="복사를 지원하지 않는 저장소입니다.")
     try:
         new_id = manager.copy_step(service.get_session(session_id), step_id)
-    except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail=step_gone())
     _rebuild_generated_code_chain(service, session_id)
     drop_kernel(request.app, session_id)
     return {"success": True, "new_step_id": new_id, "session": to_dict(service.get_session(session_id))}

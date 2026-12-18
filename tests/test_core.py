@@ -12119,7 +12119,11 @@ if __name__ == "__main__":
         pkg = json.loads((PROJECT_ROOT / "desktop_v3" / "package.json").read_text(encoding="utf-8"))
         self.assert_equal(pkg["version"], VERSION, "desktop_v3/package.json")
 
-        from fastapi.testclient import TestClient
+        try:
+            from fastapi.testclient import TestClient
+        except Exception:
+            self.step("TestClient 사용 불가 (httpx 미설치) — 건너뜀")
+            return
 
         app = api_server.create_app(token="", data_dir=str(PROJECT_ROOT / "data"))
         self.assert_equal(TestClient(app).get("/health").json()["version"], VERSION, "정보 창이 읽는 값")
@@ -12129,9 +12133,13 @@ if __name__ == "__main__":
         """[점검 2026-12-19] 알림에 'session not found: 3f2a…' 가 그대로 나왔고, 영어 화면에서도 한글 오류가 나왔다."""
         import re
 
-        from fastapi.testclient import TestClient
-
         import api_server
+
+        try:
+            from fastapi.testclient import TestClient
+        except Exception:
+            self.step("TestClient 사용 불가 (httpx 미설치) — 건너뜀")
+            return
 
         app = api_server.create_app(token="", data_dir=str(PROJECT_ROOT / "data"))
         client = TestClient(app)
@@ -12155,17 +12163,34 @@ if __name__ == "__main__":
             self.assert_true(not re.search("[가-힣]", r.json()["detail"]), f"코어의 문장 — 영어: {r.json()['detail']}")
             r = client.delete(f"/sessions/{sid}/steps/99", headers=en)
             self.assert_equal(r.json()["detail"], "This step was not found. It may have been deleted.", "단계 없음")
+            r = client.post(f"/sessions/{sid}/steps/99/copy", headers=en)
+            self.assert_equal(r.json()["detail"], "This step was not found. It may have been deleted.", "없는 단계 복사")
+            r = client.post("/secrets", json={"label": "Bad-Name", "value": "x"}, headers=en)
+            if r.status_code == 400:  # 비밀값 저장소를 쓸 수 없는 PC 는 503
+                self.assert_true(not re.search("[가-힣]", r.json()["detail"]), f"비밀값 이름 — 영어: {r.json()['detail']}")
+            # 코드 만들기 연결(웹소켓)은 주소의 lang 으로 받는다
+            with client.websocket_connect(f"/ws/generate?session_id={sid}&lang=en") as ws:
+                if app.state.app_service.ai_manager is not None:
+                    ws.send_json({"user_request": ""})
+                msg = ws.receive_json()
+                self.assert_true(msg.get("type") == "error" and not re.search("[가-힣]", msg.get("message", "")), f"코드 만들기 — 영어: {msg}")
         finally:
             client.delete(f"/sessions/{sid}")
 
     def test_330_run_console_is_english_over_the_real_connection(self):
         """[점검 2026-12-19] 영어 화면에서 실제로 실행했을 때 콘솔 글이 영어로 오는지 (연결 → 실행 → 기록)."""
         import re
-
-        from fastapi.testclient import TestClient
+        import threading
 
         import api_server
+        from api_server.deps import stop_everything
         from core.app_service import Step
+
+        try:
+            from fastapi.testclient import TestClient
+        except Exception:
+            self.step("TestClient 사용 불가 (httpx 미설치) — 건너뜀")
+            return
 
         app = api_server.create_app(token="", data_dir=str(PROJECT_ROOT / "data"))
         client = TestClient(app)
@@ -12176,6 +12201,10 @@ if __name__ == "__main__":
                 service = app.state.app_service
                 service.repo.add_step(service.get_session(sid), Step(generated_code="print('hi-330')"))
                 logs = []
+                # 실행기가 뜨지 못해도 시험이 멈춰 있지 않게 — 60초 뒤 실행을 끊는다
+                watchdog = threading.Timer(60, lambda: stop_everything(app))
+                watchdog.daemon = True
+                watchdog.start()
                 with client.websocket_connect(f"/ws/execute?session_id={sid}&mode=all{lang}") as ws:
                     for _ in range(200):
                         msg = ws.receive_json()
@@ -12185,9 +12214,8 @@ if __name__ == "__main__":
                             break
                 return [m for m in logs if "hi-330" not in m]
             finally:
+                watchdog.cancel()
                 client.delete(f"/sessions/{sid}")
-                from api_server.deps import stop_everything
-
                 stop_everything(app)
 
         en_logs = run("&lang=en")

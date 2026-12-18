@@ -107,7 +107,7 @@ export async function generateStream(
   if (!info) throw new Error(i18n.t("bridge.disconnected"));
 
   const wsBase = info.baseUrl.replace(/^http/, "ws");
-  const params = new URLSearchParams({ token: info.token, session_id: sessionId });
+  const params = new URLSearchParams({ token: info.token, session_id: sessionId, lang: i18n.language });
   const ws = new WebSocket(`${wsBase}/ws/generate?${params.toString()}`);
   let settled = false;
   signal?.addEventListener("abort", () => {

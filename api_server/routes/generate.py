@@ -20,6 +20,8 @@ import logging
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from api_server.deps import current_page_outline, get_app_service, to_dict
+from api_server.errors import no_ai_engine
+from core.ui_text import tr
 
 logger = logging.getLogger(__name__)
 
@@ -90,7 +92,7 @@ async def ws_generate(ws: WebSocket) -> None:
         await ws.send_json(
             {
                 "type": "error",
-                "message": "AI 엔진이 구성되지 않았습니다 (config/settings.json 의 ai 섹션 확인).",
+                "message": no_ai_engine(),
             }
         )
         await ws.close()
@@ -109,7 +111,7 @@ async def ws_generate(ws: WebSocket) -> None:
     except WebSocketDisconnect:
         return
     except Exception:  # noqa: BLE001 — 깨진 첫 메시지
-        await ws.send_json({"type": "error", "message": "요청을 읽지 못했습니다. 다시 보내 주세요."})
+        await ws.send_json({"type": "error", "message": tr("요청을 읽지 못했습니다. 다시 보내 주세요.", "The request could not be read. Send it again.")})
         await ws.close()
         return
     user_request = (req or {}).get("user_request", "")
@@ -117,7 +119,7 @@ async def ws_generate(ws: WebSocket) -> None:
     is_browser_element = bool((req or {}).get("is_browser_element", False))
     images = (req or {}).get("images") or None  # 첨부 이미지 경로 (handoff §60 #13)
     if not user_request:
-        await ws.send_json({"type": "error", "message": "user_request 가 비어 있습니다."})
+        await ws.send_json({"type": "error", "message": tr("요청 글이 비어 있습니다.", "The request is empty.")})
         await ws.close()
         return
 
@@ -148,7 +150,7 @@ async def ws_generate(ws: WebSocket) -> None:
                     {
                         "type": "done",
                         "success": False,
-                        "error": response.error or "AI 응답 실패",
+                        "error": response.error or tr("AI 가 답하지 못했습니다. 다시 해 보세요.", "The AI did not answer. Try again."),
                         "partial": getattr(response, "partial", False),
                     }
                 )

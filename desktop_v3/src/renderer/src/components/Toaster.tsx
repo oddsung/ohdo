@@ -15,26 +15,32 @@ export function Toaster() {
   // 토스트 항목 변수가 t 라서 번역 함수는 tr 로 별칭.
   const { t: tr } = useTranslation();
   const { toasts, dismiss } = useToastStore();
-  const [bottom, setBottom] = useState(16);
+  // 콘솔이 열려 있으면 그 마지막 줄을 가리지 않는 자리에: 보통은 콘솔 바로 위,
+  // 콘솔이 오른쪽 칸을 다 차지하면(코드 숨김) 콘솔 제목 줄 아래(오래된 줄 쪽).
+  const [place, setPlace] = useState<{ top?: number; bottom?: number }>({ bottom: 16 });
   const shown = toasts.length > 0;
   useLayoutEffect(() => {
     if (!shown) return;
-    const place = () => {
+    const update = () => {
       const r = document.querySelector('[data-testid="console-panel"]')?.getBoundingClientRect();
-      const above = r && r.height > 0 ? window.innerHeight - r.top + 8 : 16;
-      // 콘솔이 오른쪽 칸을 다 차지하면(코드 숨김) 위에 둘 자리가 없다 — 그때는 원래 자리
-      setBottom(r && above <= window.innerHeight * 0.6 ? above : 16);
+      let next: { top?: number; bottom?: number } = { bottom: 16 };
+      if (r && r.height > 0) {
+        const above = window.innerHeight - r.top + 8;
+        next = above <= window.innerHeight * 0.6 ? { bottom: above } : { top: r.top + 40 };
+      }
+      setPlace((cur) => (cur.top === next.top && cur.bottom === next.bottom ? cur : next));
     };
-    place();
-    window.addEventListener("resize", place);
-    return () => window.removeEventListener("resize", place);
-  }, [shown, toasts.length]);
+    update();
+    // 알림이 떠 있는 동안 콘솔을 접거나 끌어 크기를 바꿔도 따라가게
+    const timer = window.setInterval(update, 250);
+    return () => window.clearInterval(timer);
+  }, [shown]);
   return (
     <div
       role="status"
       aria-live="polite"
       data-testid="toaster"
-      style={{ bottom }}
+      style={place}
       className="pointer-events-none fixed right-4 z-[80] flex w-80 flex-col gap-2"
     >
       {toasts.map((t) => (
