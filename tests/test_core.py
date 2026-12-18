@@ -11628,6 +11628,10 @@ if __name__ == "__main__":
         args = {"session": Session(session_id="s", title="t"), "user_request": "부처를 저장해줘"}
         self.assert_true("span <날짜>" in build(**args, page_outline=text)[1], "요청에 들어감")
         self.assert_true("화면의 구조" not in build(**args)[1], "없으면 넣지 않음")
+        # [설치본 실측 2026-12-18] "여기에 csv 입력해줘" 에 앞 단계가 저장한 파일의 내용을 입력했다
+        literal = "그 낱말을 그대로 입력하세요"
+        self.assert_true(literal in build(**{**args, "user_request": "여기에 csv 입력해줘"})[1], "입력할 글자는 그대로")
+        self.assert_true(literal not in build(**args)[1], "입력 요청이 아니면 넣지 않음")
         # [설치본 실측 2026-12-18] 구조를 받은 AI 가 목록 제목을 링크 글자만 읽고, '○○ 다음' 을 순서로 짐작하고,
         # 나뉜 문구의 한쪽만 저장했다 (모두 '완료' 로 끝남)
         for must in ("page_items / page_table 로 읽으세요", "그 글자를 화면에서 찾아", "following-sibling", "모두 읽으세요"):
