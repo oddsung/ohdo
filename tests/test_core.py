@@ -12106,6 +12106,96 @@ if __name__ == "__main__":
         self.assert_true(parent.poll() is not None, "맨 위 프로세스 끝남")
         self.assert_equal(_children_named(parent.pid, "ping.exe"), [], "자식도 끝남")
 
+    def test_328_one_version_everywhere(self):
+        """[점검 2026-12-19] 정보 창의 '실행 프로그램 v0.2.0' 이 앱 버전과 달랐다 — 따로 적혀 있었다."""
+        import json
+        import re
+
+        import api_server
+        from core.version import VERSION
+
+        pyproject = (PROJECT_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+        self.assert_equal(re.search(r'(?m)^version = "([^"]+)"', pyproject).group(1), VERSION, "pyproject.toml")
+        pkg = json.loads((PROJECT_ROOT / "desktop_v3" / "package.json").read_text(encoding="utf-8"))
+        self.assert_equal(pkg["version"], VERSION, "desktop_v3/package.json")
+
+        from fastapi.testclient import TestClient
+
+        app = api_server.create_app(token="", data_dir=str(PROJECT_ROOT / "data"))
+        self.assert_equal(TestClient(app).get("/health").json()["version"], VERSION, "정보 창이 읽는 값")
+        self.assert_equal(app.version, VERSION, "서버 설명의 값")
+
+    def test_329_server_errors_follow_ui_language(self):
+        """[점검 2026-12-19] 알림에 'session not found: 3f2a…' 가 그대로 나왔고, 영어 화면에서도 한글 오류가 나왔다."""
+        import re
+
+        from fastapi.testclient import TestClient
+
+        import api_server
+
+        app = api_server.create_app(token="", data_dir=str(PROJECT_ROOT / "data"))
+        client = TestClient(app)
+        en = {"X-Ohdo-Lang": "en-US"}
+
+        ko_detail = client.get("/sessions/__none__").json()["detail"]
+        self.assert_true("찾을 수 없습니다" in ko_detail and "__none__" not in ko_detail, f"알려 주지 않으면 한국어, 쉬운 말: {ko_detail}")
+        en_detail = client.get("/sessions/__none__", headers=en).json()["detail"]
+        self.assert_true("not found" in en_detail and "__none__" not in en_detail, f"영어: {en_detail}")
+        self.assert_true(not re.search("[가-힣]", en_detail), "영어 문장에 한글 없음")
+        self.assert_true("찾을 수 없습니다" in client.get("/sessions/__none__").json()["detail"], "앞 요청의 언어가 남지 않음")
+
+        sid = client.post("/sessions", json={"title": "__t329_tmp__"}).json()["session"]["session_id"]
+        try:
+            # 스레드에서 도는(동기) 처리에도 언어가 전해지는지
+            r = client.patch(f"/sessions/{sid}", json={}, headers=en)
+            self.assert_equal((r.status_code, r.json()["detail"]), (400, "Nothing to change."), "동기 처리 — 영어")
+            self.assert_equal(client.patch(f"/sessions/{sid}", json={}).json()["detail"], "바꿀 내용이 없습니다.", "동기 처리 — 한국어")
+            # 코어가 만든 문장(str(exc))도
+            r = client.post(f"/sessions/{sid}/import-steps", json={"source_id": sid}, headers=en)
+            self.assert_true(not re.search("[가-힣]", r.json()["detail"]), f"코어의 문장 — 영어: {r.json()['detail']}")
+            r = client.delete(f"/sessions/{sid}/steps/99", headers=en)
+            self.assert_equal(r.json()["detail"], "This step was not found. It may have been deleted.", "단계 없음")
+        finally:
+            client.delete(f"/sessions/{sid}")
+
+    def test_330_run_console_is_english_over_the_real_connection(self):
+        """[점검 2026-12-19] 영어 화면에서 실제로 실행했을 때 콘솔 글이 영어로 오는지 (연결 → 실행 → 기록)."""
+        import re
+
+        from fastapi.testclient import TestClient
+
+        import api_server
+        from core.app_service import Step
+
+        app = api_server.create_app(token="", data_dir=str(PROJECT_ROOT / "data"))
+        client = TestClient(app)
+
+        def run(lang):
+            sid = client.post("/sessions", json={"title": "__t330_tmp__"}).json()["session"]["session_id"]
+            try:
+                service = app.state.app_service
+                service.repo.add_step(service.get_session(sid), Step(generated_code="print('hi-330')"))
+                logs = []
+                with client.websocket_connect(f"/ws/execute?session_id={sid}&mode=all{lang}") as ws:
+                    for _ in range(200):
+                        msg = ws.receive_json()
+                        if msg.get("type") == "log":
+                            logs.append(msg.get("message", ""))
+                        if msg.get("type") in ("done", "error"):
+                            break
+                return [m for m in logs if "hi-330" not in m]
+            finally:
+                client.delete(f"/sessions/{sid}")
+                from api_server.deps import stop_everything
+
+                stop_everything(app)
+
+        en_logs = run("&lang=en")
+        self.assert_true(any("Step 1" in m or "step 1" in m for m in en_logs), f"영어 기록: {en_logs}")
+        self.assert_equal([m for m in en_logs if re.search("[가-힣]", m)], [], "영어 화면의 기록에 한글 없음")
+        ko_logs = run("")
+        self.assert_true(any("1단계" in m for m in ko_logs), f"알려 주지 않으면 한국어: {ko_logs}")
+
 
 if __name__ == "__main__":
     from tests.test_runner import TestRunner

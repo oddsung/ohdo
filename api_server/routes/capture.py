@@ -14,6 +14,8 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
 from api_server.deps import get_app_service, require_token
+from api_server.errors import session_gone
+from core.ui_text import tr
 
 router = APIRouter()
 
@@ -52,7 +54,7 @@ def capture_region_route(
     try:
         service.get_session(body.session_id)
     except FileNotFoundError:
-        raise HTTPException(status_code=404, detail=f"session not found: {body.session_id}")
+        raise HTTPException(status_code=404, detail=session_gone())
 
     captures_dir = _captures_dir(service, body.session_id)
     if captures_dir is None:
@@ -64,7 +66,7 @@ def capture_region_route(
 
     result = capture_region(captures_dir, body.left, body.top, body.width, body.height)
     if not result.get("success"):
-        raise HTTPException(status_code=500, detail=result.get("error", "캡처 실패"))
+        raise HTTPException(status_code=500, detail=result.get("error") or tr("캡처하지 못했습니다.", "Could not capture."))
     from api_server.capture_pump import check_capture
 
     return {**result, "warning": check_capture(result["path"])}

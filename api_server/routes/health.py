@@ -6,6 +6,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Request
 
 from api_server.deps import require_token, stop_everything
+from core.version import VERSION
 
 router = APIRouter()
 
@@ -16,7 +17,7 @@ def health(request: Request) -> dict:
     return {
         "status": "ok",
         "service": "ohdo-desktop_v3-bridge",
-        "version": "0.2.0",
+        "version": VERSION,
         "auth_required": bool(request.app.state.api_token),
     }
 

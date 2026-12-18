@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Optional
 
 from .package_names import PIP_NAMES
+from .ui_text import tr
 
 logger = logging.getLogger(__name__)
 
@@ -194,10 +195,10 @@ class SessionDamaged(Exception):
 def _session_from(data) -> "Session":
     """session.json 의 내용 → Session. 모양이 맞지 않으면 ValueError."""
     if not isinstance(data, dict) or not data.get("session_id"):
-        raise ValueError("session.json 의 모양이 맞지 않습니다")
+        raise ValueError(tr("내보낸 작업 파일(session.json)의 모양이 맞지 않습니다.", "The exported task file (session.json) is not in the expected form."))
     session = Session(**{k: v for k, v in data.items() if k in Session.__dataclass_fields__})
     if not isinstance(session.steps, list) or not all(isinstance(s, dict) for s in session.steps):
-        raise ValueError("steps 가 목록이 아닙니다")
+        raise ValueError(tr("내보낸 작업 파일에 단계 목록이 없습니다.", "The exported task file has no list of steps."))
     if not isinstance(session.workflow_metadata, dict):
         session.workflow_metadata = {}
     if not isinstance(session.title, str) or not session.title.strip():
@@ -403,9 +404,9 @@ class SessionManager:
     def restore_session(self, session_id: str) -> Session:
         src, dst = self._folder(session_id, self.trash_dir), self._folder(session_id)
         if not src.exists():
-            raise FileNotFoundError(f"휴지통에 없습니다: {session_id}")
+            raise FileNotFoundError(tr("되살릴 작업이 휴지통에 없습니다.", "The task to restore is no longer in the trash."))
         if dst.exists():
-            raise ValueError("같은 작업이 이미 있습니다.")
+            raise ValueError(tr("같은 작업이 이미 있습니다.", "The same task already exists."))
         _retry_locked(lambda: os.replace(src, dst))
         return self.load_session(session_id)
 
@@ -468,7 +469,7 @@ class SessionManager:
         import shutil
 
         if source.session_id == session.session_id:
-            raise ValueError("같은 작업의 단계는 가져올 수 없습니다.")
+            raise ValueError(tr("같은 작업의 단계는 가져올 수 없습니다.", "Steps cannot be brought in from the same task."))
         added = []
         for s in source.steps:
             data = s if isinstance(s, dict) else asdict(s)
@@ -872,11 +873,11 @@ class SessionManager:
         """
         source_dir = Path(source_dir)
         if not source_dir.exists() or not source_dir.is_dir():
-            raise FileNotFoundError(f"임포트 폴더 없음: {source_dir}")
+            raise FileNotFoundError(tr(f"폴더가 없습니다: {source_dir}", f"The folder does not exist: {source_dir}"))
 
         src_session_json = source_dir / "session.json"
         if not src_session_json.exists():
-            raise FileNotFoundError(f"session.json 없음 (export 가 아닌 것으로 보임): {source_dir}")
+            raise FileNotFoundError(tr(f"내보낸 작업 폴더가 아닙니다(session.json 이 없음): {source_dir}", f"This is not an exported task folder (no session.json): {source_dir}"))
 
         # 먼저 읽어서 확인한다 — 전에는 확인 없이 저장소에 써서, 깨진 파일을 가져오면 오류가 난 뒤에도
         # 그 파일이 남아 세션 목록 전체가 열리지 않았다.
@@ -884,7 +885,7 @@ class SessionManager:
             data = json.loads(src_session_json.read_text(encoding="utf-8-sig"))
             session = _session_from(data)
         except (ValueError, TypeError, AttributeError) as e:
-            raise ValueError("ohdo 에서 내보낸 폴더가 아니거나 session.json 이 손상되었습니다.") from e
+            raise ValueError(tr("ohdo 에서 내보낸 폴더가 아니거나 파일이 손상되었습니다.", "This is not a folder exported from ohdo, or its file is damaged.")) from e
         old_id = session.session_id
 
         # 충돌 방지 — 항상 새 번호. 임시 폴더에서 다 만든 뒤 한 번에 옮긴다 (중간에 실패하면 남지 않는다).

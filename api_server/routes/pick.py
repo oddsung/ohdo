@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
 from api_server.deps import get_app_service, require_token, session_captures_dir
+from core.ui_text import tr
 
 logger = logging.getLogger(__name__)
 
@@ -354,7 +355,7 @@ def pick_element(request: Request, _: None = Depends(require_token)) -> dict:
         ctypes.windll.user32.GetCursorPos(ctypes.byref(pt))
         x, y = int(pt.x), int(pt.y)
     except Exception as exc:  # noqa: BLE001
-        raise HTTPException(status_code=500, detail=f"커서 좌표 읽기 실패: {exc}")
+        raise HTTPException(status_code=500, detail=tr(f"마우스 위치를 읽지 못했습니다: {exc}", f"Could not read the mouse position: {exc}"))
 
     from core.app_service import format_element_label
     from core.element_inspect import capture_element_at

@@ -93,6 +93,7 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
       ...init,
       headers: {
         Authorization: `Bearer ${token}`,
+        "X-Ohdo-Lang": i18n.language, // 서버가 주는 오류 문장을 화면 언어로 받는다
         ...(init?.body ? { "Content-Type": "application/json" } : {}),
         ...(init?.headers ?? {}),
       },
