@@ -1120,6 +1120,7 @@ app.whenReady().then(async () => {
 });
 
 let bridgeStopped = false;
+let bridgeStopping = false;
 app.on("before-quit", (event) => {
   quitting = true;
   closePickOverlay();
@@ -1128,6 +1129,10 @@ app.on("before-quit", (event) => {
   if (bridgeStopped || !pyProc) return;
   // 실행 프로그램이 정리할 시간을 준 뒤 끝낸다
   event.preventDefault();
+  // 이 이벤트는 여러 번 온다(창 닫힘 + 모든 창 닫힘). 종료 요청이 두 번 가면 실행 프로그램이
+  // 자동화를 멈추는 도중에 먼저 끝나 자동화가 주인 없이 남았다 (실측 2026-12-18).
+  if (bridgeStopping) return;
+  bridgeStopping = true;
   void stopPythonBridge().finally(() => {
     bridgeStopped = true;
     app.quit();

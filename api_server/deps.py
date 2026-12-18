@@ -407,10 +407,18 @@ async def current_page_outline(app, session_id: str, user_request: str, step_id:
         return ""
 
 
+_STOP_LOCK = __import__("threading").Lock()
+
+
 def stop_everything(app) -> None:
-    """실행 중인 자동화(실행기)를 모두 멈춘다 — 앱 종료·부모 프로세스 소멸 때."""
-    for session_id in list(app.state.kernels):
-        drop_kernel(app, session_id)
+    """실행 중인 자동화(실행기)를 모두 멈춘다 — 앱 종료·부모 프로세스 소멸 때.
+
+    한 번에 하나만: 둘이 함께 부르면 뒤의 것이 '남은 것 없음' 으로 보고 프로세스를 먼저 끝내
+    앞의 것이 멈추던 실행기가 살아남았다 (실측 2026-12-18, 설치본에서 창을 닫은 뒤에도 자동화가 계속 돎).
+    """
+    with _STOP_LOCK:
+        for session_id in list(app.state.kernels):
+            drop_kernel(app, session_id)
 
 
 def watch_parent(app, pid: int, interval: float = 2.0) -> None:

@@ -1371,7 +1371,9 @@ class ScenariosTest(TestCase):
         project_root = Path(__file__).parent.parent
         log_dir = project_root / "tmp" / "conversations"
         # 테스트 시작 시 기존 로그 수 기록 → 호출 후 +1 검증
-        before_count = len(list(log_dir.glob("*.md"))) if log_dir.exists() else 0
+        # 최근 200개만 남기므로 개수가 아니라 이름으로 비교한다
+        before_names = {p.name for p in log_dir.glob("*.md")} if log_dir.exists() else set()
+        before_count = len(before_names)
 
         with tempfile.TemporaryDirectory() as tmp_data:
             repo = LocalJsonRepository(data_dir=Path(tmp_data))
@@ -1386,7 +1388,7 @@ class ScenariosTest(TestCase):
             # 로그 파일이 하나 더 생겼어야 함
             after_count = len(list(log_dir.glob("*.md")))
             self.assert_true(
-                after_count >= before_count + 1,
+                any(p.name not in before_names for p in log_dir.glob("*.md")),
                 f"tmp/conversations/ 에 .md 파일 새로 생겨야 함. before={before_count} after={after_count}",
             )
 

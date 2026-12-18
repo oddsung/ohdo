@@ -11118,6 +11118,17 @@ if __name__ == "__main__":
         self.assert_equal(
             table(drv, ["종목명", "현재가"], limit=1), [{"종목명": "삼성전자", "현재가": 179100}], "순위는 떼고 숫자로"
         )
+        import contextlib
+        import io
+
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            table(drv, ["종목명"], limit=1)
+        self.assert_true("2줄 가운데 위 1줄만" in said.getvalue(), f"잘라 읽으면 알림: {said.getvalue()!r}")
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            table(drv, ["종목명"])
+        self.assert_equal(said.getvalue(), "", "전부 읽으면 알림 없음")
         got = table(drv, ["통화", "매매기준율"], rows=[["미국 달러", "미국"], ["유로", "EUR"]])
         self.assert_equal([r["매매기준율"] for r in got], [1345.7, 1437.01], "다른 이름·국기 설명으로도 찾음")
         for bad in (
@@ -11875,6 +11886,54 @@ if __name__ == "__main__":
         except ValueError:
             pass
         self.assert_true(_json.dumps(clean_settings({}, defaults)) == "{}", "없는 묶음을 만들지 않음")
+
+    def test_322_closing_the_app_stops_the_automation(self):
+        """[설치본 실측 2026-12-18] 실행 중에 창을 닫자 종료 요청이 두 번 가, 실행기가 살아남아 끝까지 돌았다."""
+        import subprocess
+        import sys
+        import tempfile
+        import threading
+        import time
+        import types
+        from pathlib import Path
+
+        from api_server.deps import stop_everything
+
+        done = []
+
+        class Slow:
+            def stop(self):
+                time.sleep(0.3)
+                done.append(1)
+
+        app = types.SimpleNamespace(state=types.SimpleNamespace(kernels={"a": Slow()}))
+        first = threading.Thread(target=stop_everything, args=(app,))
+        first.start()
+        time.sleep(0.05)
+        stop_everything(app)  # 겹쳐 부른 쪽은 앞의 것이 끝날 때까지 기다린다 (그 뒤에 프로세스를 끝내므로)
+        self.assert_equal(done, [1], "겹친 종료는 앞의 정리가 끝난 뒤에 돌아옴")
+        first.join()
+
+        self.require_windows()
+        beat = Path(tempfile.mkdtemp()) / "beat.txt"
+        worker = Path(__file__).parent.parent / "core" / "kernel_worker.py"
+        python = getattr(sys, "_base_executable", None) or sys.executable  # venv 의 중계 프로그램을 거치지 않게
+        parent = (
+            "import subprocess, sys, time, os\n"
+            f"p = subprocess.Popen([sys.executable, '-u', r'{worker}'], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+            f"p.stdin.write((\"import time\\nfor i in range(200):\\n    open('{beat.as_posix()}', 'w').write(str(i))\\n    time.sleep(0.1)\\n<<<EXECUTE_END>>>\\n\").encode())\n"
+            "p.stdin.flush()\n"
+            "time.sleep(2.5)\n"
+            "os._exit(0)\n"
+        )
+        ran = subprocess.run([python, "-c", parent], timeout=30, check=False, capture_output=True, text=True)
+        self.assert_equal(ran.stderr.strip(), "", "부모 스크립트 오류 없음")
+        self.assert_true(beat.exists(), "실행기가 코드를 돌리기 시작함")
+        time.sleep(1.0)
+        seen = beat.read_text()
+        time.sleep(1.0)
+        self.assert_equal(beat.read_text(), seen, "부모가 끝나면 실행기도 끝남 (자동화가 계속 돌지 않음)")
+        self.assert_true(int(seen or 0) < 150, f"끝까지 돌고 멈춘 것이 아님: {seen}")
 
 
 if __name__ == "__main__":

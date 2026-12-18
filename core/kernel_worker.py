@@ -222,5 +222,30 @@ def _run_loop():
         sys.stdout.flush()
 
 
+def _exit_with_parent() -> None:
+    """부모(실행 프로그램)가 사라지면 이 프로세스도 끝낸다.
+
+    코드를 실행하는 동안에는 입력이 닫힌 것을 볼 수 없어, 부모가 먼저 끝나면 자동화가 주인 없이
+    끝까지 돌았다 (실측 2026-12-18). 윈도우 전용 — 다른 곳은 입력이 닫히는 것으로 충분하다.
+    """
+    if os.name != "nt":
+        return
+    import ctypes
+    import threading
+
+    kernel32 = ctypes.windll.kernel32
+    kernel32.OpenProcess.restype = ctypes.c_void_p
+    handle = kernel32.OpenProcess(0x00100000, False, os.getppid())  # SYNCHRONIZE
+    if not handle:
+        return
+
+    def wait() -> None:
+        kernel32.WaitForSingleObject(ctypes.c_void_p(handle), 0xFFFFFFFF)
+        os._exit(0)
+
+    threading.Thread(target=wait, daemon=True).start()
+
+
 if __name__ == "__main__":
+    _exit_with_parent()
     _run_loop()

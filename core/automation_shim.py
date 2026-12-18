@@ -1319,6 +1319,9 @@ def page_table(driver, columns, rows=None, limit=None, timeout=10):
     ]
     if limit and len(out) < limit:
         print(f"참고: {limit}줄을 요청했지만 표에는 {len(out)}줄뿐입니다")
+    if limit and len(out) > limit:
+        # 실측(2026-12-18, 설치본): '전부' 라는 요청에 limit=20 을 넣은 코드가 23줄 표의 끝 3줄을 말없이 버렸다
+        print(f"참고: 표 {len(out)}줄 가운데 위 {limit}줄만 읽었습니다 (전부 읽으려면 limit 을 빼세요)")
     return out[:limit] if limit else out
 
 
