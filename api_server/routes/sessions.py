@@ -12,6 +12,7 @@ from api_server.deps import (
     ExportRequest,
     GenerateRequest,
     ImportRequest,
+    ImportStepsRequest,
     RenameSessionRequest,
     drop_kernel,
     effective_settings,
@@ -119,12 +120,48 @@ def rename_session(
         session = service.get_session(session_id)
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail=f"session not found: {session_id}")
-    title = (body.title or "").strip()
-    if not title:
-        raise HTTPException(status_code=400, detail="title 이 비어 있습니다.")
-    session.title = title
+    from core.session_manager import clean_folder
+
+    if body.title is None and body.folder is None:
+        raise HTTPException(status_code=400, detail="바꿀 내용이 없습니다.")
+    if body.title is not None:
+        title = body.title.strip()
+        if not title:
+            raise HTTPException(status_code=400, detail="이름이 비어 있습니다.")
+        session.title = title
+    if body.folder is not None:
+        session.folder = clean_folder(body.folder)
     service.save_session(session)
     return {"success": True, "session": to_dict(service.get_session(session_id))}
+
+
+@router.post("/sessions/{session_id}/import-steps")
+def import_steps(
+    session_id: str,
+    body: ImportStepsRequest,
+    request: Request,
+    _: None = Depends(require_token),
+) -> dict:
+    """다른 작업의 단계를 이 작업의 끝에 복사해 붙인다 (만들어 둔 자동화를 이어 쓰기)."""
+    from api_server.routes.steps import _rebuild_generated_code_chain
+
+    service = get_app_service(request.app)
+    try:
+        session = service.get_session(session_id)
+        source = service.get_session(body.source_id)
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="작업을 찾을 수 없습니다.")
+    manager = getattr(getattr(service, "_repo", None), "manager", None)
+    if manager is None or not hasattr(manager, "import_steps"):
+        raise HTTPException(status_code=501, detail="가져오기를 지원하지 않는 저장소입니다.")
+    try:
+        added = manager.import_steps(session, source)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if added:
+        _rebuild_generated_code_chain(service, session_id)
+        drop_kernel(request.app, session_id)
+    return {"success": True, "added": added, "session": to_dict(service.get_session(session_id))}
 
 
 @router.delete("/sessions/{session_id}")

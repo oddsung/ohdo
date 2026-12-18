@@ -68,7 +68,7 @@ class InMemoryRepository(SessionRepository):
 
     def load_session(self, session_id: str) -> Session:
         if session_id not in self._sessions:
-            raise FileNotFoundError(f"세션을 찾을 수 없습니다: {session_id}")
+            raise FileNotFoundError(f"작업을 찾을 수 없습니다: {session_id}")
         return copy.deepcopy(self._sessions[session_id])
 
     def list_sessions(self) -> list[SessionSummary]:
@@ -99,7 +99,7 @@ class InMemoryRepository(SessionRepository):
     def add_step(self, session: Session, step: Step) -> None:
         target = self._sessions.get(session.session_id)
         if target is None:
-            raise FileNotFoundError(f"세션을 찾을 수 없습니다: {session.session_id}")
+            raise FileNotFoundError(f"작업을 찾을 수 없습니다: {session.session_id}")
         # step_id 자동 부여 (1-based)
         step.step_id = len(target.steps) + 1
         if not step.created_at:
@@ -116,7 +116,7 @@ class InMemoryRepository(SessionRepository):
     def update_step(self, session: Session, step_id: int, updates: dict) -> None:
         target = self._sessions.get(session.session_id)
         if target is None:
-            raise FileNotFoundError(f"세션을 찾을 수 없습니다: {session.session_id}")
+            raise FileNotFoundError(f"작업을 찾을 수 없습니다: {session.session_id}")
         for st in target.steps:
             if isinstance(st, dict) and st.get("step_id") == step_id:
                 st.update(updates)
@@ -156,7 +156,7 @@ class InMemoryRepository(SessionRepository):
     ) -> int:
         target = self._sessions.get(session.session_id)
         if target is None:
-            raise FileNotFoundError(f"세션을 찾을 수 없습니다: {session.session_id}")
+            raise FileNotFoundError(f"작업을 찾을 수 없습니다: {session.session_id}")
         new_step = {
             "step_id": after_step_id + 1,
             "status": "pending",

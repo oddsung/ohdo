@@ -155,9 +155,16 @@ class UpdateStepRequest(BaseModel):
 
 
 class RenameSessionRequest(BaseModel):
-    """세션 이름변경 (handoff §47 백로그 #9 — save_session 위임)."""
+    """작업의 이름·폴더 바꾸기. 준 것만 바꾼다 (folder 가 빈 글자면 폴더에서 꺼냄)."""
 
-    title: str
+    title: Optional[str] = None
+    folder: Optional[str] = None
+
+
+class ImportStepsRequest(BaseModel):
+    """다른 작업의 단계를 이 작업 끝에 복사해 붙이기."""
+
+    source_id: str
 
 
 class DuplicateSessionRequest(BaseModel):

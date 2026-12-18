@@ -1068,6 +1068,7 @@ class AppService:
                 prompt=prompt,
                 response=response,
                 image_paths=list(images) if images else [],
+                step_id=replaces_step_id,
             )
         except Exception as _log_err:
             # 로깅 실패는 generate_step 의 본래 동작을 막지 않음
@@ -1224,6 +1225,7 @@ class AppService:
         prompt: str,
         response: "AIResponse",
         image_paths: list[str],
+        step_id: Optional[int] = None,
     ) -> Optional[str]:
         """AI 호출 1 회분 (prompt + 응답) 을 ``tmp/conversations/`` 에 단일 파일로 저장.
 
@@ -1257,7 +1259,8 @@ class AppService:
             pass
 
         ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-        next_step_id = len(session.steps) + 1 if hasattr(session, "steps") else 0
+        # 다시 만드는 단계면 그 번호, 새 단계면 다음 번호 (전에는 다시 만들 때도 다음 번호를 적었다)
+        next_step_id = step_id or (len(session.steps) + 1 if hasattr(session, "steps") else 0)
         sid_short = session.session_id[:8] if hasattr(session, "session_id") else "noid"
         filename = f"{ts}_step{next_step_id}_{sid_short}.md"
         out_path = log_dir / filename

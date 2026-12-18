@@ -11947,6 +11947,81 @@ if __name__ == "__main__":
         self.assert_equal(beat.read_text(), seen, "부모가 끝나면 실행기도 끝남 (자동화가 계속 돌지 않음)")
         self.assert_true(int(seen or 0) < 150, f"끝까지 돌고 멈춘 것이 아님: {seen}")
 
+    def test_323_folders_and_importing_steps(self):
+        """[2026-12-18 사용자 요청] 작업을 폴더로 묶고, 만들어 둔 작업의 단계를 다른 작업에 이어 붙인다."""
+        import tempfile
+        from pathlib import Path
+
+        from fastapi.testclient import TestClient
+
+        from api_server.server import create_app
+        from core.session_manager import Session, SessionManager, Step, clean_folder
+
+        self.assert_equal(clean_folder("  월말\n 보고  "), "월말 보고", "폴더 이름 다듬기")
+        self.assert_equal(clean_folder(None), "", "글자가 아니면 빈 값")
+        self.assert_equal(len(clean_folder("가" * 100)), 40, "길이 제한")
+        self.assert_equal(Session(session_id="x").folder, "", "예전 파일에는 폴더가 없다")
+
+        root = Path(tempfile.mkdtemp())
+        m = SessionManager(data_dir=root)
+        a, b = m.create_session("로그인"), m.create_session("보고서")
+        m.add_step(a, Step(step_code="print(1)", user_request="하나", status="completed", captures=[f"{a.session_id}/captures/btn.png"],
+                           execution_result={"output": "비밀"}))
+        m.add_step(a, Step(step_code="print(2)", user_request="둘"))
+        (m.get_captures_dir(a.session_id) / "btn.png").write_bytes(b"png")
+        m.add_step(b, Step(step_code="print(0)", user_request="영"))
+        self.assert_equal(m.import_steps(b, a), 2, "붙인 단계 수")
+        got = m.load_session(b.session_id).steps
+        self.assert_equal([s["step_id"] for s in got], [1, 2, 3], "번호를 이어 매김")
+        self.assert_equal([s["user_request"] for s in got], ["영", "하나", "둘"], "끝에 붙음")
+        self.assert_equal((got[1]["status"], got[1]["execution_result"]), ("pending", None), "실행 결과는 가져오지 않음")
+        self.assert_true(b.session_id in got[1]["captures"][0], f"캡처 경로는 이 작업 것으로: {got[1]['captures']}")
+        self.assert_true((m.get_captures_dir(b.session_id) / "btn.png").exists(), "캡처 그림도 복사")
+        self.assert_equal(len(m.load_session(a.session_id).steps), 2, "원본은 그대로")
+        try:
+            m.import_steps(b, m.load_session(b.session_id))
+            self.assert_true(False, "같은 작업은 거부")
+        except ValueError:
+            pass
+
+        client = TestClient(create_app(token="t", data_dir=str(root), config_dir=str(root / "config")))
+        auth = {"Authorization": "Bearer t"}
+        r = client.patch(f"/sessions/{a.session_id}", json={"folder": " 월말  보고 "}, headers=auth)
+        self.assert_equal((r.status_code, r.json()["session"]["folder"], r.json()["session"]["title"]), (200, "월말 보고", "로그인"), "폴더만 바꿈")
+        listed = {s["session_id"]: s["folder"] for s in client.get("/sessions", headers=auth).json()["sessions"]}
+        self.assert_equal(listed, {a.session_id: "월말 보고", b.session_id: ""}, "목록에 폴더")
+        r = client.patch(f"/sessions/{a.session_id}", json={"title": "로그인2"}, headers=auth)
+        self.assert_equal((r.json()["session"]["folder"], r.json()["session"]["title"]), ("월말 보고", "로그인2"), "이름만 바꾸면 폴더 유지")
+        self.assert_equal(client.patch(f"/sessions/{a.session_id}", json={"folder": ""}, headers=auth).json()["session"]["folder"], "", "폴더에서 꺼냄")
+        self.assert_equal(client.patch(f"/sessions/{a.session_id}", json={}, headers=auth).status_code, 400, "바꿀 것이 없으면 거부")
+        self.assert_equal(client.patch(f"/sessions/{a.session_id}", json={"title": "  "}, headers=auth).status_code, 400, "빈 이름 거부")
+        r = client.post(f"/sessions/{a.session_id}/import-steps", json={"source_id": b.session_id}, headers=auth)
+        self.assert_equal((r.status_code, r.json()["added"], len(r.json()["session"]["steps"])), (200, 3, 5), "API 로 가져오기")
+        self.assert_true("print(0)" in r.json()["session"]["steps"][-1]["generated_code"], "이어 붙인 코드가 전체 코드에 들어감")
+        self.assert_equal(client.post(f"/sessions/{a.session_id}/import-steps", json={"source_id": a.session_id}, headers=auth).status_code, 400, "같은 작업 거부")
+        self.assert_equal(client.post(f"/sessions/{a.session_id}/import-steps", json={"source_id": "none"}, headers=auth).status_code, 404, "없는 작업")
+
+    def test_324_kernel_cleans_up_its_driver(self):
+        """[점검 2026-12-18] 실행기를 끌 때마다 그 실행기가 띄운 크롬 드라이버가 남아 쌓였다."""
+        import subprocess
+        import time
+
+        from core.execution_kernel import _children_named, _kill_pid
+
+        self.assert_equal(_children_named(0, "nothing.exe"), [], "없으면 빈 목록")
+        self.require_windows()
+        parent = subprocess.Popen(["cmd", "/c", "ping", "-n", "30", "127.0.0.1"], stdout=subprocess.DEVNULL)
+        try:
+            time.sleep(1.0)
+            kids = _children_named(parent.pid, "PING.EXE")
+            self.assert_equal(len(kids), 1, "직접 띄운 프로세스를 이름으로 찾음 (대소문자 무시)")
+            self.assert_equal(_children_named(parent.pid, "chromedriver.exe"), [], "다른 이름은 건드리지 않음")
+            _kill_pid(kids[0])
+            time.sleep(1.0)
+            self.assert_equal(_children_named(parent.pid, "ping.exe"), [], "끝냄")
+        finally:
+            parent.kill()
+
 
 if __name__ == "__main__":
     from tests.test_runner import TestRunner

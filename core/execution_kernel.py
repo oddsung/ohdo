@@ -48,6 +48,53 @@ class StepResult:
     duration_ms: int = 0
 
 
+def _children_named(parent_pid: int, name: str) -> list[int]:
+    """parent_pid 가 직접 띄운 프로세스 가운데 이름이 name 인 것들의 번호 (윈도우 전용, 그 밖은 빈 목록)."""
+    if os.name != "nt":
+        return []
+    import ctypes
+    from ctypes import wintypes
+
+    class Entry(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("th32ProcessID", wintypes.DWORD),
+            ("th32DefaultHeapID", ctypes.c_void_p), ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
+            ("th32ParentProcessID", wintypes.DWORD), ("pcPriClassBase", ctypes.c_long), ("dwFlags", wintypes.DWORD),
+            ("szExeFile", ctypes.c_wchar * 260),
+        ]  # fmt: skip
+
+    found: list[int] = []
+    try:
+        k32 = ctypes.windll.kernel32
+        k32.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
+        snap = k32.CreateToolhelp32Snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
+        if not snap or snap == ctypes.c_void_p(-1).value:
+            return []
+        try:
+            entry = Entry()
+            entry.dwSize = ctypes.sizeof(Entry)
+            ok = k32.Process32FirstW(ctypes.c_void_p(snap), ctypes.byref(entry))
+            while ok:
+                if entry.th32ParentProcessID == parent_pid and entry.szExeFile.lower() == name.lower():
+                    found.append(int(entry.th32ProcessID))
+                ok = k32.Process32NextW(ctypes.c_void_p(snap), ctypes.byref(entry))
+        finally:
+            k32.CloseHandle(ctypes.c_void_p(snap))
+    except Exception as e:  # noqa: BLE001 — 정리는 되면 좋은 것, 실패해도 종료를 막지 않는다
+        logger.debug("자식 프로세스 조회 실패: %s", e)
+    return found
+
+
+def _kill_pid(pid: int) -> None:
+    try:
+        subprocess.run(
+            ["taskkill", "/PID", str(pid), "/F"], capture_output=True, timeout=5, check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )  # fmt: skip
+    except Exception as e:  # noqa: BLE001
+        logger.debug("프로세스 종료 실패 (%s): %s", pid, e)
+
+
 class ExecutionKernel:
     """
     영속적 Python 커널.
@@ -212,7 +259,12 @@ class ExecutionKernel:
         self.library_hash = None
 
         if proc is not None:
+            drivers = _children_named(proc.pid, "chromedriver.exe")
             terminated = self._terminate_proc_gracefully(proc)
+            # 실행기가 띄운 크롬 드라이버는 실행기가 끝나도 남아 쌓였다. 드라이버만 끝낸다 —
+            # 사용자가 보고 있을 수 있는 크롬 창은 닫지 않는다.
+            for pid in drivers:
+                _kill_pid(pid)
             if terminated:
                 logger.info("ExecutionKernel 종료 (PID=%s)", proc.pid)
             else:

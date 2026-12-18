@@ -118,6 +118,7 @@ class Session:
     title: str = ""
     description: str = ""
     project_type: str = "desktop"  # "desktop" | "web"
+    folder: str = ""  # 목록에서 묶어 보여 줄 폴더 이름 (빈 값 = 폴더 없음). 화면 표시용 이름표일 뿐 디스크 경로가 아니다
 
     settings: dict = field(
         default_factory=lambda: {
@@ -162,6 +163,7 @@ class SessionSummary:
     updated_at: str
     total_steps: int
     completed_steps: int
+    folder: str = ""
 
 
 # ──────────────────────────────────────────────
@@ -185,7 +187,7 @@ class SessionDamaged(Exception):
     """세션 파일이 손상되어 열 수 없다."""
 
     def __init__(self, session_id: str):
-        super().__init__("이 세션 파일이 손상되어 열 수 없습니다. 지운 뒤 새로 만들어 주세요.")
+        super().__init__("이 작업의 파일이 손상되어 열 수 없습니다. 지운 뒤 새로 만들어 주세요.")
         self.session_id = session_id
 
 
@@ -200,7 +202,15 @@ def _session_from(data) -> "Session":
         session.workflow_metadata = {}
     if not isinstance(session.title, str) or not session.title.strip():
         session.title = "제목 없음"
+    session.folder = clean_folder(session.folder)
     return session
+
+
+def clean_folder(name) -> str:
+    """폴더 이름 다듬기 — 글자가 아니면 빈 값, 줄바꿈·앞뒤 공백 제거, 40자까지."""
+    if not isinstance(name, str):
+        return ""
+    return " ".join(name.split())[:40]
 
 
 class SessionManager:
@@ -261,7 +271,7 @@ class SessionManager:
         """세션 번호 → 폴더. 번호에 경로가 섞여 있으면(\\ / : ..) 없는 세션으로 본다 —
         그대로 이어 붙이면 저장소 밖의 폴더를 읽거나 지울 수 있다."""
         if not isinstance(session_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", session_id):
-            raise FileNotFoundError(f"세션을 찾을 수 없습니다: {str(session_id)[:60]}")
+            raise FileNotFoundError(f"작업을 찾을 수 없습니다: {str(session_id)[:60]}")
         return (base or self.sessions_dir) / session_id
 
     def save_session(self, session: Session):
@@ -294,7 +304,7 @@ class SessionManager:
         session_file = self._folder(session_id) / "session.json"
 
         if not session_file.exists():
-            raise FileNotFoundError(f"세션을 찾을 수 없습니다: {session_id}")
+            raise FileNotFoundError(f"작업을 찾을 수 없습니다: {session_id}")
 
         try:
             data = json.loads(_retry_locked(lambda: session_file.read_text(encoding="utf-8")))
@@ -330,6 +340,7 @@ class SessionManager:
                         updated_at=str(data.get("updated_at") or ""),
                         total_steps=int(metadata.get("total_steps") or len(data.get("steps") or [])),
                         completed_steps=int(metadata.get("completed_steps") or 0),
+                        folder=clean_folder(data.get("folder")),
                     )
                 )
             except Exception as e:  # noqa: BLE001 — 손상된 파일 하나 때문에 목록 전체가 사라지면 안 된다
@@ -381,7 +392,7 @@ class SessionManager:
         """세션 폴더를 휴지통으로 옮긴다 (되돌리기용)."""
         src = self._folder(session_id)
         if not src.exists():
-            raise FileNotFoundError(f"세션을 찾을 수 없습니다: {session_id}")
+            raise FileNotFoundError(f"작업을 찾을 수 없습니다: {session_id}")
         self.trash_dir.mkdir(parents=True, exist_ok=True)
         dst = self._folder(session_id, self.trash_dir)
         if dst.exists():
@@ -394,7 +405,7 @@ class SessionManager:
         if not src.exists():
             raise FileNotFoundError(f"휴지통에 없습니다: {session_id}")
         if dst.exists():
-            raise ValueError("같은 세션이 이미 있습니다.")
+            raise ValueError("같은 작업이 이미 있습니다.")
         _retry_locked(lambda: os.replace(src, dst))
         return self.load_session(session_id)
 
@@ -447,6 +458,42 @@ class SessionManager:
                 self.save_session(session)
                 return i + 2
         raise FileNotFoundError(f"단계를 찾을 수 없습니다: {step_id}")
+
+    def import_steps(self, session: Session, source: Session) -> int:
+        """다른 작업의 단계를 이 작업의 끝에 복사해 붙인다 → 붙인 단계 수.
+
+        실행 결과는 빼고(아직 실행하지 않은 상태), 단계가 쓰는 캡처 그림은 이 작업의 폴더로 함께 복사한다.
+        복사이므로 원본을 나중에 고쳐도 이 작업은 바뀌지 않는다.
+        """
+        import shutil
+
+        if source.session_id == session.session_id:
+            raise ValueError("같은 작업의 단계는 가져올 수 없습니다.")
+        added = []
+        for s in source.steps:
+            data = s if isinstance(s, dict) else asdict(s)
+            new = json.loads(json.dumps(data, ensure_ascii=False))
+            new.update(status="pending", execution_result=None, created_at=datetime.now().isoformat())
+            new["captures"] = [
+                str(c).replace(source.session_id, session.session_id) for c in new.get("captures") or []
+            ]
+            added.append(new)
+        if not added:
+            return 0
+        src_dir = self._folder(source.session_id) / "captures"
+        dst_dir = self.get_captures_dir(session.session_id)
+        for name in self.used_captures(source):
+            src = src_dir / name
+            if src.is_file() and not (dst_dir / name).exists():
+                try:
+                    shutil.copy2(src, dst_dir / name)
+                except OSError as e:
+                    logger.warning(f"캡처 복사 실패: {src} - {e}")
+        session.steps.extend(added)
+        self._renumber_steps(session)
+        self._update_step_metadata(session)
+        self.save_session(session)
+        return len(added)
 
     def add_step(self, session: Session, step: Step):
         """세션에 새로운 스텝을 추가하고 저장합니다."""
