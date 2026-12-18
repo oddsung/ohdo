@@ -17,6 +17,7 @@ import { useUiStore } from "@/store/uiStore";
 import { toast } from "@/store/toastStore";
 import { currentLang, setLang, type Lang } from "@/i18n";
 import { Button } from "@/components/ui/button";
+import { useDialog } from "@/hooks/useDialog";
 
 const ONBOARDED_KEY = "ohdo.onboarded";
 
@@ -127,7 +128,7 @@ function EngineStep() {
   const { t } = useTranslation();
   const setSettingsOpen = useUiStore((s) => s.setSettingsOpen);
   const qc = useQueryClient();
-  const { data, isLoading } = useQuery({ queryKey: ["aiEngines"], queryFn: fetchAiEngines });
+  const { data, isLoading, isError, refetch } = useQuery({ queryKey: ["aiEngines"], queryFn: fetchAiEngines });
   const mut = useMutation({
     mutationFn: (name: string) => switchAiEngine(name),
     onSuccess: (_r, name) => {
@@ -148,7 +149,15 @@ function EngineStep() {
           <Loader2 className="h-4 w-4 animate-spin" />
         </div>
       )}
-      {!isLoading && engines.length === 0 && (
+      {isError && !data && (
+        <div className="flex items-center gap-2 py-2 text-sm text-discord-text">
+          <span>{t("common.loadFailed")}</span>
+          <Button size="sm" variant="secondary" className="h-7" onClick={() => void refetch()}>
+            {t("common.retry")}
+          </Button>
+        </div>
+      )}
+      {!isLoading && !!data && engines.length === 0 && (
         <p className="text-sm text-discord-text">{t("onboarding.noEngines")}</p>
       )}
       <div className="space-y-1.5">
@@ -192,6 +201,8 @@ export function OnboardingWizard({ onClose }: { onClose: () => void }) {
   const qc = useQueryClient();
   const selectSession = useUiStore((s) => s.selectSession);
   const [step, setStep] = useState(0);
+  // 첫 안내는 Esc·배경으로 닫지 않는다 (건너뛰기는 버튼으로만) — 포커스만 다룬다.
+  const { backdrop } = useDialog(true, null);
 
   const finish = () => {
     markOnboarded();
@@ -218,8 +229,16 @@ export function OnboardingWizard({ onClose }: { onClose: () => void }) {
   const isLast = step === TOTAL - 1;
 
   return (
-    <div className="fixed inset-0 z-[55] flex items-center justify-center bg-black/60 animate-in fade-in duration-150">
-      <div className="flex max-h-[85vh] w-[min(520px,92vw)] flex-col overflow-hidden rounded-xl border border-black/10 bg-discord-bg shadow-2xl">
+    <div
+      ref={backdrop.ref}
+      className="fixed inset-0 z-[55] flex items-center justify-center bg-black/60 animate-in fade-in duration-150"
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={t("onboarding.title")}
+        className="flex max-h-[85vh] w-[min(520px,92vw)] flex-col overflow-hidden rounded-xl border border-black/10 bg-discord-bg shadow-2xl"
+      >
         <div className="flex items-center justify-between border-b border-black/10 px-4 py-3">
           <h2 className="text-sm font-semibold text-discord-text">{titles[step]}</h2>
           <Button

@@ -7,6 +7,23 @@
 // DIP→물리 픽셀로 변환해 /capture/region 으로 grab 한다. Esc 는 취소.
 
 const sel = document.getElementById("sel") as HTMLDivElement;
+const hint = document.getElementById("hint") as HTMLDivElement;
+
+// 이 창은 i18n 을 싣지 않는다 — 앱에서 고른 언어(없으면 Windows 언어)로 안내 글만 고른다.
+function isKorean(): boolean {
+  try {
+    const saved = localStorage.getItem("ohdo.lang");
+    if (saved === "ko" || saved === "en") return saved === "ko";
+  } catch {
+    /* 저장소를 못 읽으면 Windows 언어로 */
+  }
+  return (navigator.language || "").toLowerCase().startsWith("ko");
+}
+const KO = isKorean();
+document.documentElement.lang = KO ? "ko" : "en";
+hint.textContent = KO
+  ? "캡처할 곳을 마우스로 끌어서 고르세요 · Esc 취소"
+  : "Drag to choose the area to capture · Esc to cancel";
 
 interface Rect {
   x: number;

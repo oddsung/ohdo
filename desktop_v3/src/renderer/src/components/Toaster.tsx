@@ -6,7 +6,7 @@ import { useToastStore } from "@/store/toastStore";
 
 const ICON = {
   success: <CheckCircle2 className="h-4 w-4 text-discord-green" />,
-  error: <XCircle className="h-4 w-4 text-red-400" />,
+  error: <XCircle className="h-4 w-4 text-red-600 dark:text-red-400" />,
   info: <Info className="h-4 w-4 text-primary" />,
 };
 
@@ -15,7 +15,11 @@ export function Toaster() {
   const { t: tr } = useTranslation();
   const { toasts, dismiss } = useToastStore();
   return (
-    <div className="pointer-events-none fixed bottom-4 right-4 z-[60] flex w-80 flex-col gap-2">
+    <div
+      role="status"
+      aria-live="polite"
+      className="pointer-events-none fixed bottom-4 right-4 z-[80] flex w-80 flex-col gap-2"
+    >
       {toasts.map((t) => (
         <div
           key={t.id}

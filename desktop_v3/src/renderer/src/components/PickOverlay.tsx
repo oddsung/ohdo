@@ -12,7 +12,7 @@ export function PickOverlay() {
   if (!picking) return null;
   return (
     <div className="pointer-events-none fixed inset-x-0 top-6 z-50 flex justify-center animate-in fade-in slide-in-from-top-2 duration-200">
-      <div className="flex items-center gap-2 rounded-full border border-discord-active bg-discord-panel px-5 py-2.5 shadow-2xl">
+      <div className="flex items-center gap-2 rounded-full border border-black/20 bg-discord-card px-5 py-2.5 shadow-2xl">
         <MousePointerClick className="h-4 w-4 text-primary" />
         <p className="text-sm text-discord-text">{t("pick.overlayHint")}</p>
       </div>

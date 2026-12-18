@@ -9,6 +9,7 @@ import { setLang } from "@/i18n";
 import { toast } from "@/store/toastStore";
 import { useThemeStore } from "@/store/themeStore";
 import { Button } from "@/components/ui/button";
+import { useDialog } from "@/hooks/useDialog";
 
 type Dict = Record<string, unknown>;
 
@@ -128,13 +129,8 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
     if (dirty && !window.confirm(t("settings.discard"))) return;
     onClose();
   };
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") close();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  });
+  // Esc·배경 클릭 모두 저장 안 한 변경을 먼저 묻는 close 를 거친다.
+  const { backdrop } = useDialog(true, close);
 
   const saveMut = useMutation({
     mutationFn: (s: AppSettings) => saveSettings(s),
@@ -180,7 +176,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
     const d = data?.defaults as Dict | undefined;
     if (!d || !window.confirm(t("settings.resetConfirm"))) return;
     const keys: Record<string, string[]> = {
-      execution: ["step_delay_ms", "image_confidence"],
+      execution: ["step_delay_ms", "step_timeout_seconds", "image_confidence"],
       visual_feedback: ["enabled"],
       output_project: ["default_output_dir", "auto_readme", "include_run_script"],
     };
@@ -191,14 +187,13 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   return (
     <div
       className="fixed inset-0 z-[58] flex items-center justify-center bg-black/60 duration-150 animate-in fade-in"
-      onClick={close}
+      {...backdrop}
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-label={t("settings.title")}
         className="flex max-h-[85vh] w-[min(600px,92vw)] flex-col overflow-hidden rounded-xl border border-black/20 bg-discord-bg shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between border-b border-black/10 px-4 py-3">
           <h2 className="font-semibold text-discord-text">{t("settings.title")}</h2>
@@ -429,6 +424,16 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                     max={60}
                     step={0.5}
                     onChange={(v) => set(["execution", "step_delay_ms"], Math.round(v * 1000))}
+                  />
+                </Row>
+                <Row label={t("settings.stepTimeout")} hint={t("settings.stepTimeoutHint")} id="set-timeout">
+                  <NumberInput
+                    id="set-timeout"
+                    value={num(["execution", "step_timeout_seconds"], 300) / 60}
+                    min={0.5}
+                    max={60}
+                    step={0.5}
+                    onChange={(v) => set(["execution", "step_timeout_seconds"], Math.round(v * 60))}
                   />
                 </Row>
                 <Row label={t("settings.image", { percent })} hint={t("settings.imageHint")} id="set-image">

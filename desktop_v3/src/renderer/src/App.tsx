@@ -49,7 +49,7 @@ function CodePane({ sessionId }: { sessionId: string }) {
   // (step_code = 실행 델타, v2 의 블록 단위 표시와 동등). step_code 가 비면 generated_code 폴백.
   let stepId: number | null = step?.step_id ?? null;
   let code = step?.step_code || step?.generated_code || "";
-  let title: string | undefined = step ? `STEP ${step.step_id}` : undefined;
+  let title: string | undefined = step ? t("chat.stepLabel", { id: step.step_id }) : undefined;
   if (selectedBlock === "library") {
     stepId = null;
     code = blocks?.library_code ?? "";
@@ -132,7 +132,8 @@ export default function App() {
         <div className="flex min-w-0 flex-1 flex-col">
           {selectedSessionId ? (
             <div className="flex min-h-0 flex-1">
-              <ChatPanel sessionId={selectedSessionId} />
+              {/* key: 세션을 바꾸면 적던 글·오류 안내·진행 표시가 따라가지 않게 새로 만든다 */}
+              <ChatPanel key={selectedSessionId} sessionId={selectedSessionId} />
               <CodePane sessionId={selectedSessionId} />
             </div>
           ) : (

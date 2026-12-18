@@ -30,15 +30,15 @@ export function LogConsole() {
   }
 
   return (
-    <div className="flex h-44 flex-col border-t border-black/30 bg-[#1a1b1e] animate-in slide-in-from-bottom-2 duration-200">
+    <div className="flex h-44 flex-col border-t border-black/30 bg-discord-rail animate-in slide-in-from-bottom-2 duration-200">
       <header className="flex h-8 items-center justify-between border-b border-black/30 px-3">
-        <div className="flex items-center gap-2 text-xs text-zinc-400">
+        <div className="flex items-center gap-2 text-xs text-discord-muted">
           <span
-            className={`h-2 w-2 rounded-full ${running ? "animate-pulse bg-emerald-500" : "bg-zinc-500"}`}
+            className={`h-2 w-2 rounded-full ${running ? "animate-pulse bg-discord-green" : "bg-discord-muted"}`}
           />
           {t("console.label")} {running ? t("console.running") : ""}
         </div>
-        <div className="flex items-center gap-1 text-zinc-400">
+        <div className="flex items-center gap-1 text-discord-muted">
           <Button
             size="icon"
             variant="ghost"
@@ -60,18 +60,18 @@ export function LogConsole() {
         </div>
       </header>
       <div className="flex-1 overflow-y-auto px-3 py-2 font-mono text-xs leading-relaxed">
-        {logs.length === 0 && <p className="text-zinc-500">{t("console.emptyHint")}</p>}
+        {logs.length === 0 && <p className="text-discord-muted">{t("console.emptyHint")}</p>}
         {logs.map((l) => (
           <div
             key={l.id}
             className={
               l.kind === "error"
-                ? "text-red-400"
+                ? "text-red-600 dark:text-red-400"
                 : l.kind === "step_done"
-                  ? "text-emerald-400"
+                  ? "text-discord-green"
                   : l.kind === "done"
-                    ? "text-zinc-500"
-                    : "text-zinc-200"
+                    ? "text-discord-muted"
+                    : "text-discord-text"
             }
           >
             {l.text}

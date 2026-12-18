@@ -4,9 +4,10 @@
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { ExternalLink, Loader2, RefreshCw } from "lucide-react";
+import { ExternalLink, FolderOpen, Loader2, RefreshCw } from "lucide-react";
 import { fetchHealth } from "@/api/client";
 import { buttonVariants } from "@/components/ui/button";
+import { useDialog } from "@/hooks/useDialog";
 
 type AppInfo = {
   version: string;
@@ -23,13 +24,14 @@ type CheckState =
   | { kind: "latest" }
   | { kind: "available"; version: string }
   | { kind: "dev" }
-  | { kind: "error"; message: string };
+  | { kind: "error" };
 
 export function AboutDialog({ onClose }: { onClose: () => void }) {
   const { t } = useTranslation();
   const [info, setInfo] = useState<AppInfo | null>(null);
   const [check, setCheck] = useState<CheckState>({ kind: "idle" });
   const { data: health } = useQuery({ queryKey: ["health"], queryFn: fetchHealth });
+  const { backdrop } = useDialog(true, onClose);
 
   useEffect(() => {
     void window.ohdo
@@ -45,22 +47,22 @@ export function AboutDialog({ onClose }: { onClose: () => void }) {
       if (r.status === "available" && r.version) setCheck({ kind: "available", version: r.version });
       else if (r.status === "latest") setCheck({ kind: "latest" });
       else if (r.status === "dev") setCheck({ kind: "dev" });
-      else setCheck({ kind: "error", message: r.message ?? "unknown" });
-    } catch (e) {
-      setCheck({ kind: "error", message: (e as Error).message });
+      else setCheck({ kind: "error" });
+    } catch {
+      setCheck({ kind: "error" });
     }
   };
 
   return (
     <div
       className="fixed inset-0 z-[70] flex items-center justify-center bg-black/50"
-      onClick={onClose}
+      {...backdrop}
     >
       <div
         role="dialog"
         aria-modal="true"
+        aria-label={t("about.title")}
         className="w-[26rem] rounded-lg border border-black/30 bg-discord-sidebar p-5 shadow-xl"
-        onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center gap-3">
           <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-discord-accent text-base font-bold text-white">
@@ -82,7 +84,7 @@ export function AboutDialog({ onClose }: { onClose: () => void }) {
           <div className="flex justify-between">
             <dt className="text-discord-muted">{t("about.bridgeVersion")}</dt>
             <dd className="font-mono text-discord-text">
-              {health?.version ? `v${health.version}` : t("bridge.offline")}
+              {health?.version ? `v${health.version}` : t("bridge.offlineShort")}
             </dd>
           </div>
           <div className="flex justify-between">
@@ -103,19 +105,30 @@ export function AboutDialog({ onClose }: { onClose: () => void }) {
           )}
           {check.kind === "dev" && <p className="text-discord-muted">{t("about.devMode")}</p>}
           {check.kind === "error" && (
-            <p className="text-red-400">{t("about.checkError", { message: check.message })}</p>
+            <p className="text-red-600 dark:text-red-400">{t("about.checkError")}</p>
           )}
         </div>
 
         <div className="mt-3 flex items-center justify-between">
-          <button
-            type="button"
-            onClick={() => void window.ohdo.openRepo()}
-            className="flex items-center gap-1 text-xs text-discord-muted hover:text-discord-text"
-          >
-            <ExternalLink className="h-3.5 w-3.5" />
-            {t("about.github")} · AGPL-3.0
-          </button>
+          <div className="flex flex-col items-start gap-1">
+            <button
+              type="button"
+              onClick={() => void window.ohdo.openRepo()}
+              className="flex items-center gap-1 text-xs text-discord-muted hover:text-discord-text"
+            >
+              <ExternalLink className="h-3.5 w-3.5" />
+              {t("about.github")} · AGPL-3.0
+            </button>
+            <button
+              type="button"
+              data-testid="about-open-logs"
+              onClick={() => void window.ohdo?.openLogs?.()?.catch(() => {})}
+              className="flex items-center gap-1 text-xs text-discord-muted hover:text-discord-text"
+            >
+              <FolderOpen className="h-3.5 w-3.5" />
+              {t("about.openLogs")}
+            </button>
+          </div>
           <div className="flex gap-2">
             <button
               type="button"

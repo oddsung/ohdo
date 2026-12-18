@@ -83,22 +83,34 @@ async function apiInfo(): Promise<{ baseUrl: string; token: string }> {
 
 async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const { baseUrl, token } = await apiInfo();
-  const res = await fetch(`${baseUrl}${path}`, {
-    ...init,
-    headers: {
-      Authorization: `Bearer ${token}`,
-      ...(init?.body ? { "Content-Type": "application/json" } : {}),
-      ...(init?.headers ?? {}),
-    },
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${baseUrl}${path}`, {
+      ...init,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        ...(init?.body ? { "Content-Type": "application/json" } : {}),
+        ...(init?.headers ?? {}),
+      },
+    });
+  } catch (e) {
+    console.warn(`[api] ${path} → network error`, e);
+    throw new Error(i18n.t("bridge.disconnected"));
+  }
   if (!res.ok) {
-    let detail = "";
+    let detail: unknown;
     try {
-      detail = (await res.json())?.detail ?? "";
+      detail = (await res.json())?.detail;
     } catch {
       /* non-JSON error body */
     }
-    throw new Error(`${path} → HTTP ${res.status}${detail ? `: ${detail}` : ""}`);
+    // 경로·상태 코드는 기록에만 남기고, 화면에는 서버가 준 문장이나 쉬운 말만 보인다.
+    console.warn(`[api] ${path} → HTTP ${res.status}`, detail ?? "");
+    if (typeof detail === "string" && detail.trim()) throw new Error(detail);
+    const s = res.status;
+    const key =
+      s === 401 || s === 403 ? "errors.auth" : s === 404 ? "errors.notFound" : s >= 500 ? "errors.server" : "errors.request";
+    throw new Error(i18n.t(key));
   }
   return res.json() as Promise<T>;
 }
@@ -220,7 +232,7 @@ export async function fetchCaptureObjectUrl(sessionId: string, filename: string)
   const res = await fetch(`${baseUrl}/sessions/${sessionId}/captures/${encodeURIComponent(filename)}`, {
     headers: { Authorization: `Bearer ${token}` },
   });
-  if (!res.ok) throw new Error(`capture load failed: ${res.status}`);
+  if (!res.ok) throw new Error(i18n.t("common.loadFailed"));
   return URL.createObjectURL(await res.blob());
 }
 

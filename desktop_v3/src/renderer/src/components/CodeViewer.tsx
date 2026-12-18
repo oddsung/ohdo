@@ -9,6 +9,8 @@ import { useTranslation } from "react-i18next";
 import { Copy, Pencil, Save, X } from "lucide-react";
 import { updateStepCode } from "@/api/client";
 import { toast } from "@/store/toastStore";
+import { useThemeStore } from "@/store/themeStore";
+import { useUiStore } from "@/store/uiStore";
 import { Button } from "@/components/ui/button";
 
 interface CodeViewerProps {
@@ -23,12 +25,8 @@ export function CodeViewer({ sessionId, stepId, code, title }: CodeViewerProps) 
   const { t } = useTranslation();
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(code);
-
-  // step 전환 / 외부 코드 변경 시 편집 상태 리셋 (편집 중 잘못된 step 의 코드 저장 방지).
-  useEffect(() => {
-    setEditing(false);
-    setDraft(code);
-  }, [code, stepId]);
+  const theme = useThemeStore((st) => st.theme);
+  const setCodeDirty = useUiStore((st) => st.setCodeDirty);
 
   const saveMut = useMutation({
     mutationFn: () => updateStepCode(sessionId, stepId as number, draft),
@@ -40,8 +38,24 @@ export function CodeViewer({ sessionId, stepId, code, title }: CodeViewerProps) 
     },
     onError: (e) => toast.error(t("code.saveFailed", { message: (e as Error).message })),
   });
+  const resetSave = saveMut.reset;
 
-  const canEdit = stepId != null && !!code;
+  // step 전환 / 외부 코드 변경 시 편집 상태 리셋 (편집 중 잘못된 step 의 코드 저장 방지).
+  // 앞 단계의 저장 실패 안내도 함께 지운다.
+  useEffect(() => {
+    setEditing(false);
+    setDraft(code);
+    resetSave();
+  }, [code, stepId, resetSave]);
+
+  // 저장하지 않은 편집이 있으면 다른 단계·세션으로 옮기기 전에 묻는다 (uiStore 가 확인).
+  useEffect(() => {
+    setCodeDirty(editing && draft !== code);
+  }, [editing, draft, code, setCodeDirty]);
+  useEffect(() => () => setCodeDirty(false), [setCodeDirty]);
+
+  // 빈 단계(코드 없음)도 직접 적어 넣을 수 있게 — 단계를 골랐으면 편집할 수 있다.
+  const canEdit = stepId != null;
 
   const onCopy = async () => {
     try {
@@ -91,6 +105,7 @@ export function CodeViewer({ sessionId, stepId, code, title }: CodeViewerProps) 
                   onClick={() => {
                     setEditing(false);
                     setDraft(code);
+                    saveMut.reset();
                   }}
                 >
                   <X className="h-3.5 w-3.5" />
@@ -109,19 +124,19 @@ export function CodeViewer({ sessionId, stepId, code, title }: CodeViewerProps) 
         </div>
       </header>
       {saveMut.isError && (
-        <div className="bg-red-950/30 px-3 py-1 text-xs text-red-300">
+        <div className="bg-red-100 px-3 py-1 text-xs text-red-800 dark:bg-red-950/30 dark:text-red-300">
           {t("code.saveFailed", { message: (saveMut.error as Error).message })}
         </div>
       )}
       <div className="flex-1">
-        {code ? (
+        {code || editing ? (
           /* §78e: path 로 모델을 만들면 안 됨 — Monaco 모델은 전역·영속이라 스텝 전부
              삭제 후 재생성된 같은 step_id(또는 다른 세션의 같은 id)가 옛 모델을 재사용해
              이전 코드(예: 삭제된 Word 스텝)가 표시되는 stale-model 버그. value 단일 모델로. */
           <Editor
             height="100%"
             defaultLanguage="python"
-            theme="vs-dark"
+            theme={theme === "dark" ? "vs-dark" : "vs"}
             value={editing ? draft : code}
             onChange={(v) => {
               if (editing) setDraft(v ?? "");

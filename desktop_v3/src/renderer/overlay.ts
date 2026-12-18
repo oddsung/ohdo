@@ -9,8 +9,25 @@
 const hl = document.getElementById("hl") as HTMLDivElement;
 const hint = document.getElementById("hint") as HTMLDivElement;
 
-const HINT_NORMAL = "선택할 UI 요소를 클릭하세요 · F3 일시정지 · Esc 취소";
-const HINT_PAUSED = "⏸ 일시정지 — 메뉴 등을 펼친 뒤 F3 로 재개";
+// 이 창은 i18n 을 싣지 않는다 — 앱에서 고른 언어(없으면 Windows 언어)로 안내 글만 고른다.
+function isKorean(): boolean {
+  try {
+    const saved = localStorage.getItem("ohdo.lang");
+    if (saved === "ko" || saved === "en") return saved === "ko";
+  } catch {
+    /* 저장소를 못 읽으면 Windows 언어로 */
+  }
+  return (navigator.language || "").toLowerCase().startsWith("ko");
+}
+const KO = isKorean();
+const HINT_NORMAL = KO
+  ? "고를 버튼이나 칸을 클릭하세요 · F3 잠시 멈춤 · Esc 취소"
+  : "Click the button or field you want · F3 to pause · Esc to cancel";
+const HINT_PAUSED = KO
+  ? "⏸ 잠시 멈춤 — 메뉴 등을 펼친 뒤 F3 으로 계속"
+  : "⏸ Paused — open the menu you need, then press F3 to continue";
+document.documentElement.lang = KO ? "ko" : "en";
+hint.textContent = HINT_NORMAL;
 
 interface HoverBox {
   x: number;

@@ -9,13 +9,15 @@ import { KeyRound, Loader2, Plus, Trash2, X } from "lucide-react";
 import { deleteSecret, fetchSecrets, setSecret } from "@/api/client";
 import { toast } from "@/store/toastStore";
 import { Button } from "@/components/ui/button";
+import { useDialog } from "@/hooks/useDialog";
 
 const LABEL_RE = /^[a-z0-9_]{1,32}$/;
 
 export function SecretsDialog({ onClose }: { onClose: () => void }) {
   const { t } = useTranslation();
   const qc = useQueryClient();
-  const { data, isLoading } = useQuery({ queryKey: ["secrets"], queryFn: fetchSecrets });
+  const { backdrop } = useDialog(true, onClose);
+  const { data, isLoading, isError, refetch } = useQuery({ queryKey: ["secrets"], queryFn: fetchSecrets });
   const [label, setLabel] = useState("");
   const [value, setValue] = useState("");
 
@@ -50,11 +52,13 @@ export function SecretsDialog({ onClose }: { onClose: () => void }) {
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 animate-in fade-in duration-150"
-      onClick={onClose}
+      {...backdrop}
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={t("secrets.title")}
         className="flex max-h-[85vh] w-[min(560px,92vw)] flex-col overflow-hidden rounded-xl border border-black/10 bg-discord-bg shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between border-b border-black/10 px-4 py-3">
           <h2 className="flex items-center gap-2 text-sm font-semibold text-discord-text">
@@ -74,7 +78,17 @@ export function SecretsDialog({ onClose }: { onClose: () => void }) {
             </div>
           )}
 
-          {!isLoading && !available && (
+          {/* 불러오지 못한 것과 '이 PC 에서 쓸 수 없음'은 다르다 */}
+          {isError && !data && (
+            <div className="flex items-center gap-2 py-2 text-sm text-discord-text">
+              <span>{t("common.loadFailed")}</span>
+              <Button size="sm" variant="secondary" className="h-7" onClick={() => void refetch()}>
+                {t("common.retry")}
+              </Button>
+            </div>
+          )}
+
+          {!isLoading && !!data && !available && (
             <p className="rounded-md border border-amber-500/30 bg-amber-500/5 p-2 text-xs text-discord-text">
               {t("secrets.unavailable")}
             </p>
@@ -95,7 +109,7 @@ export function SecretsDialog({ onClose }: { onClose: () => void }) {
                     className="rounded bg-discord-card px-2 py-1 text-sm text-discord-text placeholder:text-discord-muted focus:outline-none"
                   />
                   {label && !labelValid && (
-                    <span className="text-[11px] text-red-400">{t("secrets.labelInvalid")}</span>
+                    <span className="text-[11px] text-red-600 dark:text-red-400">{t("secrets.labelInvalid")}</span>
                   )}
                 </div>
                 <div className="flex flex-col gap-1">

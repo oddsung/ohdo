@@ -24,6 +24,7 @@ interface RecordState {
   reviewOpen: boolean;
   reviewSessionId: string | null;
   previewSteps: Step[];
+  recordSessionId: string | null; // 녹화를 시작한 세션 — 끝낼 때 보고 있는 세션이 아니라 이 세션에 넣는다
   start: (sessionId: string) => Promise<void>;
   marker: () => Promise<void>;
   stopReview: (sessionId: string) => Promise<void>;
@@ -40,14 +41,18 @@ export const useRecordStore = create<RecordState>((set, get) => ({
   reviewOpen: false,
   reviewSessionId: null,
   previewSteps: [],
+  recordSessionId: null,
   _poll: null,
 
   start: async (sessionId) => {
+    if (get().busy || get().recording) return; // 두 번 눌러도 한 번만 시작
     set({ busy: true });
     try {
       await recordingStart(sessionId);
       await window.ohdo.minimizeForRecord().catch(() => {});
-      set({ recording: true, eventCount: 0 });
+      set({ recording: true, eventCount: 0, recordSessionId: sessionId });
+      const old = get()._poll;
+      if (old) clearInterval(old);
       const poll = setInterval(async () => {
         try {
           const st = await recordingStatus();
@@ -75,7 +80,8 @@ export const useRecordStore = create<RecordState>((set, get) => ({
   },
 
   // 종료 → 변환된 step 을 commit 없이 받아 review 다이얼로그 오픈 (§63).
-  stopReview: async (sessionId) => {
+  stopReview: async (viewedSessionId) => {
+    const sessionId = get().recordSessionId ?? viewedSessionId;
     const poll = get()._poll;
     if (poll) clearInterval(poll);
     set({ busy: true });

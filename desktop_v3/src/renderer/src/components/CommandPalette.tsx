@@ -33,6 +33,7 @@ import { usePickStore } from "@/store/pickStore";
 import { useRecordStore } from "@/store/recordStore";
 import { useThemeStore } from "@/store/themeStore";
 import { useExecution } from "@/hooks/useExecution";
+import { useDialog } from "@/hooks/useDialog";
 import { toast } from "@/store/toastStore";
 import { currentLang, setLang } from "@/i18n";
 
@@ -88,6 +89,7 @@ export function CommandPalette() {
   }, [open]);
 
   const close = () => setOpen(false);
+  const { backdrop } = useDialog(open, close); // Esc 는 입력칸 밖에 포커스가 있어도 닫는다
 
   // 컨텍스트(세션 선택/실행/녹화 상태)에 따라 사용 가능한 명령만 구성.
   const commands: Command[] = [];
@@ -242,11 +244,13 @@ export function CommandPalette() {
   return (
     <div
       className="fixed inset-0 z-[60] flex items-start justify-center bg-black/50 pt-[18vh] animate-in fade-in duration-100"
-      onClick={close}
+      {...backdrop}
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={t("palette.placeholder")}
         className="w-[min(560px,92vw)] overflow-hidden rounded-xl border border-black/10 bg-discord-bg shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
       >
         <input
           ref={inputRef}
@@ -257,10 +261,7 @@ export function CommandPalette() {
           }}
           onKeyDown={(e) => {
             if (e.nativeEvent.isComposing) return;
-            if (e.key === "Escape") {
-              e.stopPropagation();
-              close();
-            } else if (e.key === "ArrowDown") {
+            if (e.key === "ArrowDown") {
               e.preventDefault();
               setActive((a) => Math.min(a + 1, filtered.length - 1));
             } else if (e.key === "ArrowUp") {
@@ -272,6 +273,7 @@ export function CommandPalette() {
             }
           }}
           placeholder={t("palette.placeholder")}
+          aria-label={t("palette.placeholder")}
           className="w-full border-b border-black/10 bg-transparent px-4 py-3 text-sm text-discord-text placeholder:text-discord-muted focus:outline-none"
         />
         <ul className="max-h-[50vh] overflow-y-auto py-1">

@@ -24,12 +24,12 @@ export const useExecStore = create<ExecState>((set) => ({
   logs: [],
   consoleOpen: true,
   _seq: 0,
-  setRunning: (v) => set({ running: v }),
+  // 콘솔은 실행을 시작할 때만 펼친다 — 실행 중에 접어 두면 접힌 채로 둔다.
+  setRunning: (v) => set(v ? { running: true, consoleOpen: true } : { running: false }),
   appendLog: (kind, text) =>
     set((st) => ({
       _seq: st._seq + 1,
       logs: [...st.logs, { id: st._seq + 1, kind, text }].slice(-500),
-      consoleOpen: true,
     })),
   clearLogs: () => set({ logs: [] }),
   toggleConsole: (open) => set((st) => ({ consoleOpen: open ?? !st.consoleOpen })),

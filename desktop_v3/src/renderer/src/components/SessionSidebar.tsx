@@ -26,15 +26,16 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 
 function HealthDot() {
   const { t } = useTranslation();
-  const { data, isError } = useQuery({ queryKey: ["health"], queryFn: fetchHealth });
+  // 5초마다 다시 확인 — 실행 프로그램이 죽거나 되살아난 것이 점에 바로 보이게.
+  const { data, isError } = useQuery({ queryKey: ["health"], queryFn: fetchHealth, refetchInterval: 5000 });
   const ok = !!data && !isError && data.status === "ok";
   return (
     <div className="flex items-center gap-2 text-xs text-discord-muted">
       <span
         className={`inline-block h-2 w-2 rounded-full ${ok ? "bg-discord-green" : "bg-red-500"}`}
-        title={ok ? "bridge online" : "bridge offline"}
+        title={ok ? t("bridge.online") : t("bridge.offline")}
       />
-      {ok ? t("bridge.online", { version: data?.version }) : t("bridge.offline")}
+      {ok ? t("bridge.online") : t("bridge.offline")}
     </div>
   );
 }
@@ -90,6 +91,9 @@ function SessionRow({
       tabIndex={0}
       onClick={() => select(s.session_id)}
       onKeyDown={(e) => {
+        // 안의 버튼(이름 변경·삭제 등)에서 누른 Enter/Space 는 행 선택으로 받지 않는다
+        if (e.target !== e.currentTarget) return;
+        if (e.key === " ") e.preventDefault();
         if (!editing && (e.key === "Enter" || e.key === " ")) select(s.session_id);
       }}
       className={`group w-full cursor-pointer rounded px-2 py-2 text-left transition-colors ${
@@ -173,7 +177,7 @@ function SessionRow({
         </span>
       </div>
       <div className="mt-0.5 text-xs text-discord-muted">
-        {t("chat.stepsInfo", { total: s.total_steps })} · {timeAgo(s.updated_at, t, i18n.language)}
+        {t("chat.stepsInfo", { count: s.total_steps })} · {timeAgo(s.updated_at, t, i18n.language)}
       </div>
     </div>
   );

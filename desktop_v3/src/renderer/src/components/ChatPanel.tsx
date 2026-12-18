@@ -104,7 +104,7 @@ function CardAction({
     <Button
       size="icon"
       variant="ghost"
-      className={`h-6 w-6 text-discord-muted ${danger ? "hover:text-red-400" : "hover:text-discord-text"}`}
+      className={`h-6 w-6 text-discord-muted ${danger ? "hover:text-red-600 dark:hover:text-red-400" : "hover:text-discord-text"}`}
       title={title}
       disabled={disabled}
       onClick={(e) => {
@@ -124,6 +124,14 @@ function BlockCard({ kind, active, onSelect }: { kind: "library" | "initial"; ac
   return (
     <div
       onClick={onSelect}
+      role="button"
+      tabIndex={0}
+      onKeyDown={(e) => {
+        // 카드 자체에 포커스가 있을 때만 — 안의 버튼·입력칸에서 누른 키는 받지 않는다
+        if (e.target !== e.currentTarget) return;
+        if (e.key === " ") e.preventDefault();
+        if (e.key === "Enter" || e.key === " ") onSelect();
+      }}
       className={`flex w-full cursor-pointer items-center gap-2 rounded-md border px-3 py-2 text-left transition-colors ${
         active
           ? "border-primary/60 bg-discord-card"
@@ -180,11 +188,19 @@ function StepCard({
     : step.status === "completed"
       ? "text-discord-green"
       : step.status === "failed"
-        ? "text-red-400"
+        ? "text-red-600 dark:text-red-400"
         : "text-discord-muted";
   return (
     <div
       onClick={() => selectStep(step.step_id)}
+      role="button"
+      tabIndex={0}
+      onKeyDown={(e) => {
+        // 카드 자체에 포커스가 있을 때만 — 안의 버튼·입력칸에서 누른 키는 받지 않는다
+        if (e.target !== e.currentTarget) return;
+        if (e.key === " ") e.preventDefault();
+        if (e.key === "Enter" || e.key === " ") selectStep(step.step_id);
+      }}
       data-testid={`step-card-${step.step_id}`}
       onDragOver={(e) => {
         if (blocked || !e.dataTransfer.types.includes("application/x-ohdo-step")) return;
@@ -220,7 +236,7 @@ function StepCard({
           >
             <GripVertical className="h-3.5 w-3.5" />
           </span>
-          <span>STEP {step.step_id}</span>
+          <span>{t("chat.stepLabel", { id: step.step_id })}</span>
         </span>
         <div className="flex items-center gap-1">
           <span className={`mr-1 text-xs ${statusColor}`}>{needsCheck ? t("saved.badge") : t(`chat.status.${step.status}`, step.status)}</span>
@@ -298,12 +314,12 @@ function StepCard({
       {request === null && step.user_request && (
         <p className="flex items-start gap-1.5 text-sm text-discord-text">
           <User className="mt-0.5 h-3.5 w-3.5 shrink-0 text-discord-muted" />
-          <span>{step.user_request}</span>
+          <span className="min-w-0 break-words">{step.user_request}</span>
         </p>
       )}
       {step.status === "failed" && step.execution_result?.error && (
         <p
-          className="mt-1 flex items-start gap-1.5 rounded bg-red-500/10 px-2 py-1 text-xs text-red-300"
+          className="mt-1 flex items-start gap-1.5 rounded bg-red-500/10 px-2 py-1 text-xs text-red-800 dark:text-red-300"
           data-testid={`step-failure-${step.step_id}`}
         >
           <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
@@ -326,11 +342,11 @@ function StepCard({
       {active && step.ai_description && (
         <p className="mt-1 flex items-start gap-1.5 text-xs text-discord-muted">
           <Bot className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-          <span className="line-clamp-3">{step.ai_description}</span>
+          <span className="min-w-0 break-words">{step.ai_description}</span>
         </p>
       )}
       {warnings.length > 0 && (
-        <p className="mt-1 flex items-center gap-1 text-xs text-amber-400">
+        <p className="mt-1 flex items-center gap-1 text-xs text-amber-700 dark:text-amber-400">
           <AlertTriangle className="h-3 w-3" />
           {t("chat.stepWarn", { count: warnings.length })}
         </p>
@@ -352,16 +368,15 @@ function StepCard({
       )}
       {active && warnings.length > 0 && (
         <div className="mt-1.5 rounded border border-amber-500/30 bg-amber-500/5 p-1.5">
-          <div className="mb-0.5 text-[11px] font-medium text-amber-400">
+          <div className="mb-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-400">
             {t("chat.warningsTitle", { count: warnings.length })}
           </div>
           <ul className="space-y-0.5">
             {warnings.map((w, i) => (
-              <li key={i} className="flex gap-1 text-[11px] text-amber-300/90">
-                <span className="font-mono text-amber-500/70">[{w.kind}]</span>
-                <span className="flex-1">{w.message}</span>
+              <li key={i} className="flex gap-1 text-[11px] text-amber-800 dark:text-amber-300/90">
+                <span className="min-w-0 flex-1 break-words">{w.message}</span>
                 {w.line > 0 && (
-                  <span className="text-amber-500/50">{t("chat.warningLine", { line: w.line })}</span>
+                  <span className="shrink-0 text-amber-700/80 dark:text-amber-500/50">{t("chat.warningLine", { line: w.line })}</span>
                 )}
               </li>
             ))}
@@ -384,9 +399,10 @@ export function ChatPanel({ sessionId }: { sessionId: string }) {
   const [progress, setProgress] = useState("");
   const [busyStepId, setBusyStepId] = useState<number | null>(null);
   const [regenStepId, setRegenStepId] = useState<number | null>(null);
-  const scrollRef = useRef<HTMLDivElement>(null);
+  const endRef = useRef<HTMLDivElement>(null); // 목록 맨 끝 — 새 단계가 생기면 여기까지 내린다
+  const sending = useRef(false); // 보내는 중 — Enter 를 빠르게 두 번 눌러도 단계가 하나만 생기게
 
-  const { data: session, isLoading } = useQuery({
+  const { data: session, isLoading, isError, refetch } = useQuery({
     queryKey: ["session", sessionId],
     queryFn: () => fetchSession(sessionId),
   });
@@ -413,6 +429,17 @@ export function ChatPanel({ sessionId }: { sessionId: string }) {
     stopReview: stopRec,
     cancel: cancelRec,
   } = useRecordStore();
+
+  // 다른 세션으로 옮기면(App 이 key 로 새로 만든다) 고른 요소를 비운다 — 다른 세션에 붙지 않게.
+  // alive: 떠난 뒤 끝난 만들기가 이 세션의 첨부·선택을 다른 세션 화면에 되살리지 않게 한다.
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+      usePickStore.setState({ pending: null, error: null });
+    };
+  }, []);
 
   const abortRef = useRef<AbortController | null>(null);
   const genMut = useMutation({
@@ -452,7 +479,10 @@ export function ChatPanel({ sessionId }: { sessionId: string }) {
           abortRef.current.signal,
         ).catch(reject);
       }),
-    onSettled: () => setProgress(""),
+    onSettled: () => {
+      sending.current = false;
+      setProgress("");
+    },
     onSuccess: (result) => {
       if (!result.success) {
         setErrorMsg(result.error ?? t("chat.genFailed"));
@@ -464,11 +494,12 @@ export function ChatPanel({ sessionId }: { sessionId: string }) {
       toast.success(t("chat.stepCreated", { id: result.step?.step_id }));
       qc.invalidateQueries({ queryKey: ["session", sessionId] });
       qc.invalidateQueries({ queryKey: ["sessions"] });
-      if (result.step) selectStep(result.step.step_id);
+      if (result.step && alive.current) selectStep(result.step.step_id);
     },
     onError: (e, args) => {
       // 첨부는 보낼 때 치웠다 — 실패하거나 멈췄으면 되돌려 다시 고르지 않아도 되게
-      if (args.pendingEl && !usePickStore.getState().pending) usePickStore.setState({ pending: args.pendingEl });
+      if (args.pendingEl && alive.current && !usePickStore.getState().pending)
+        usePickStore.setState({ pending: args.pendingEl });
       if (args.images.length && !useCaptureStore.getState().images.length)
         useCaptureStore.setState({ images: args.images });
       if ((e as Error).message === t("chat.stopped")) {
@@ -546,10 +577,11 @@ export function ChatPanel({ sessionId }: { sessionId: string }) {
     }
   };
 
-  // 새 step 생성 시 맨 아래로 스크롤.
+  // 새 step 이 생기거나 만들기를 시작하면 맨 아래로 스크롤 (스크롤되는 곳은 ScrollArea 안쪽이라 끝 표식을 보이게 한다).
+  const generating = genMut.isPending;
   useEffect(() => {
-    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
-  }, [session?.steps.length]);
+    endRef.current?.scrollIntoView({ block: "end" });
+  }, [session?.steps.length, generating]);
 
   // 동작 버튼 — 고른 요소로 단계를 바로 만든다 (AI 호출 없음).
   const [acting, setActing] = useState(false);
@@ -613,31 +645,39 @@ export function ChatPanel({ sessionId }: { sessionId: string }) {
   // ({{secret:...}})로 바꾼 부분은 detect 가 잡지 않으므로 자동완성 사용 시 경고 없음.
   const submit = async () => {
     const req = input.trim();
-    if (!req || busy) return;
+    if (!req || busy || sending.current) return;
+    sending.current = true; // 아래 await 동안 다시 들어오지 못하게 (busy 는 그 뒤에야 켜진다)
+    let sent = false;
+    setErrorMsg(null);
     try {
-      const { matches } = await scanSecrets(req);
-      if (matches.length > 0) {
-        const kinds = [...new Set(matches.map((m) => m.kind))].join(", ");
-        const proceed = window.confirm(t("secrets.plaintextWarn", { count: matches.length, kinds }));
-        if (!proceed) return; // 사용자가 취소 → @자동완성으로 시크릿 등록 권장
+      try {
+        const { matches } = await scanSecrets(req);
+        if (matches.length > 0) {
+          const kinds = [...new Set(matches.map((m) => m.kind))].join(", ");
+          const proceed = window.confirm(t("secrets.plaintextWarn", { count: matches.length, kinds }));
+          if (!proceed) return; // 사용자가 취소 → 비밀값 보관함에 저장해 쓰도록 안내했다
+        }
+      } catch {
+        /* 감지 실패는 무시하고 전송(감지는 보조 안전장치) */
       }
-    } catch {
-      /* 감지 실패는 무시하고 전송(감지는 보조 안전장치) */
+      send(req);
+      sent = true; // 보냈으면 만들기가 끝날 때(onSettled) 푼다
+    } finally {
+      if (!sent) sending.current = false;
     }
-    send(req);
   };
 
   return (
     <div className="flex h-full flex-1 flex-col">
       <header className="flex h-12 items-center justify-between border-b border-black/20 px-4 shadow-sm">
-        <span className="truncate font-semibold">{session ? session.title : "…"}</span>
+        <span className="truncate font-semibold">{session ? session.title : isError ? t("common.loadFailed") : "…"}</span>
         <div className="flex items-center gap-1">
           {/* AI 엔진 퀵스위치 — 녹화 중엔 헤더 혼잡 줄이려 숨김. */}
           {!recording && <EngineSwitcher />}
           {/* 녹화 컨트롤 — step 수와 무관하게 항상 노출 (녹화로 step 생성). */}
           {recording ? (
             <>
-              <span className="mr-1 flex items-center gap-1 text-xs text-red-400">
+              <span className="mr-1 flex items-center gap-1 text-xs text-red-600 dark:text-red-400">
                 <Circle className="h-2.5 w-2.5 animate-pulse fill-red-500 text-red-500" />
                 {t("chat.recording", { count: eventCount })}
               </span>
@@ -681,9 +721,9 @@ export function ChatPanel({ sessionId }: { sessionId: string }) {
             <Button
               size="sm"
               variant="ghost"
-              className="h-7 text-discord-muted hover:text-red-400"
+              className="h-7 text-discord-muted hover:text-red-600 dark:hover:text-red-400"
               title={t("chat.recordStartTitle")}
-              disabled={running}
+              disabled={running || recBusy}
               onClick={() => startRec(sessionId)}
             >
               <Circle className="mr-1 h-3.5 w-3.5" /> {t("chat.record")}
@@ -713,8 +753,17 @@ export function ChatPanel({ sessionId }: { sessionId: string }) {
       </header>
 
       <ScrollArea className="flex-1">
-        <div ref={scrollRef} className="space-y-2 p-3">
+        <div className="space-y-2 p-3">
           {isLoading && <p className="text-sm text-discord-muted">{t("chat.loadingSession")}</p>}
+          {isError && !session && (
+            <div className="flex items-center gap-2 px-1 py-4 text-sm text-discord-text" data-testid="chat-load-failed">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-500" />
+              <span>{t("common.loadFailed")}</span>
+              <Button size="sm" variant="secondary" className="h-7" onClick={() => void refetch()}>
+                {t("common.retry")}
+              </Button>
+            </div>
+          )}
           {session && session.steps.length === 0 && (
             <div className="px-1 py-6 text-center text-sm text-discord-muted" data-testid="chat-empty">
               <p>{t("chat.emptyHint")}</p>
@@ -767,28 +816,38 @@ export function ChatPanel({ sessionId }: { sessionId: string }) {
               onDelete={onDeleteStep}
             />
           ))}
-          {busy && (
+          {/* AI 로 만드는 동안에만 — 버튼 동작(AI 없이 바로 만드는 단계)에는 보이지 않는다 */}
+          {genMut.isPending && (
             <div className="flex items-center gap-2 rounded-md bg-discord-card/50 p-3 text-sm text-discord-muted">
               <Loader2 className="h-4 w-4 animate-spin" />
               <span className="flex-1">{progress || t("chat.generatingDefault")}</span>
-              {genMut.isPending && (
-                <Button size="sm" variant="ghost" className="h-7" onClick={() => abortRef.current?.abort()} data-testid="stop-generate">
-                  <Square className="mr-1 h-3 w-3" /> {t("chat.stopGenerate")}
-                </Button>
-              )}
+              <Button size="sm" variant="ghost" className="h-7" onClick={() => abortRef.current?.abort()} data-testid="stop-generate">
+                <Square className="mr-1 h-3 w-3" /> {t("chat.stopGenerate")}
+              </Button>
             </div>
           )}
+          <div ref={endRef} />
         </div>
       </ScrollArea>
 
       {errorMsg && (
-        <div className="border-t border-red-900/40 bg-red-950/30 px-4 py-2 text-xs text-red-300">
-          ⚠ {errorMsg}
+        <div className="flex items-start gap-2 border-t border-red-300 bg-red-100 px-4 py-2 text-xs text-red-800 dark:border-red-900/40 dark:bg-red-950/30 dark:text-red-300">
+          <span className="min-w-0 flex-1 break-words">⚠ {errorMsg}</span>
+          <button
+            type="button"
+            onClick={() => setErrorMsg(null)}
+            className="shrink-0 rounded p-0.5 hover:bg-black/10"
+            title={t("common.close")}
+            aria-label={t("common.close")}
+            data-testid="chat-error-close"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
         </div>
       )}
 
       {pickError && (
-        <div className="flex items-center gap-2 border-t border-amber-900/40 bg-amber-950/20 px-4 py-1.5 text-xs text-discord-text">
+        <div className="flex items-center gap-2 border-t border-amber-300 bg-amber-100 px-4 py-1.5 text-xs text-discord-text dark:border-amber-900/40 dark:bg-amber-950/20">
           <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-500" />
           <span className="flex-1">{t("chat.pickPrefix", { message: pickError })}</span>
           <Button size="sm" variant="ghost" className="h-7" disabled={busy || capturing} onClick={() => {

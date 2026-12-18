@@ -40,12 +40,15 @@ export function useShortcuts({
         onCommandPalette?.();
         return;
       }
-      if (inEditable) return;
-
       if (!mod) return;
       const key = e.key.toLowerCase();
+      // Ctrl+R 은 어디서든 브라우저 새로고침으로 넘어가지 않게 막는다.
+      if (key === "r") e.preventDefault();
+      if (inEditable) return;
+      // 대화상자가 열려 있는 동안에는 뒤 화면의 실행·새 세션 단축키를 받지 않는다.
+      if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+
       if (key === "r") {
-        e.preventDefault();
         onRunToggle?.();
       } else if (key === "n") {
         e.preventDefault();

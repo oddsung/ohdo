@@ -11,6 +11,7 @@ import { suggestedName } from "@/lib/session";
 import { useUiStore } from "@/store/uiStore";
 import { toast } from "@/store/toastStore";
 import { buttonVariants } from "@/components/ui/button";
+import { useDialog } from "@/hooks/useDialog";
 
 export function NewSessionDialog() {
   const { t } = useTranslation();
@@ -18,6 +19,7 @@ export function NewSessionDialog() {
   const selectSession = useUiStore((st) => st.selectSession);
   const setOpen = useUiStore((st) => st.setNewSessionOpen);
   const inputRef = useRef<HTMLInputElement>(null);
+  const { backdrop } = useDialog(true, () => setOpen(false));
 
   // 추천 이름 프리필 — 열릴 때 1회 생성, 전체 선택 상태라 바로 타이핑하면 대체된다.
   const [title, setTitle] = useState(suggestedName);
@@ -49,13 +51,13 @@ export function NewSessionDialog() {
   return (
     <div
       className="fixed inset-0 z-[70] flex items-start justify-center bg-black/50 pt-[20vh]"
-      onClick={() => setOpen(false)}
+      {...backdrop}
     >
       <div
         role="dialog"
         aria-modal="true"
+        aria-label={t("app.createSession")}
         className="w-[24rem] rounded-lg border border-black/30 bg-discord-sidebar p-4 shadow-xl"
-        onClick={(e) => e.stopPropagation()}
       >
         <p className="text-sm font-semibold text-discord-text">{t("app.createSession")}</p>
         <input
@@ -65,7 +67,6 @@ export function NewSessionDialog() {
           onChange={(e) => setTitle(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.nativeEvent.isComposing) submit();
-            if (e.key === "Escape") setOpen(false);
           }}
           placeholder={t("session.namePlaceholder")}
           className="mt-3 w-full rounded-md border border-black/30 bg-discord-card px-3 py-2 text-sm text-discord-text outline-none focus:border-discord-accent"

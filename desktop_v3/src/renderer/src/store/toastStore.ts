@@ -32,7 +32,8 @@ export const useToastStore = create<ToastState>((set, get) => ({
 /** 컴포넌트 밖(스토어/훅)에서 호출용 헬퍼. */
 export const toast = {
   success: (m: string) => useToastStore.getState().push("success", m),
-  error: (m: string) => useToastStore.getState().push("error", m),
+  /** 오류는 읽을 시간을 더 준다. */
+  error: (m: string) => useToastStore.getState().push("error", m, 8000),
   info: (m: string) => useToastStore.getState().push("info", m),
   /** 누를 수 있는 알림 (되돌리기 등) — 읽고 누를 시간을 준다. */
   action: (m: string, label: string, run: () => void) =>

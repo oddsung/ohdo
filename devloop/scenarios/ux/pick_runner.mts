@@ -136,7 +136,7 @@ async function main(): Promise<number> {
     };
 
     const cardOf = (id: number) =>
-      win.locator("div.group").filter({ has: win.getByText(`STEP ${id}`, { exact: true }) }).first();
+      win.getByTestId(`step-card-${id}`);
     const regenerate = async (id: number) => {
       log(`⟳ STEP ${id} 재생성`);
       const card = cardOf(id);
@@ -206,7 +206,7 @@ async function main(): Promise<number> {
         await win.evaluate(() =>
           (window as unknown as { ohdo: { restoreFromRecord: () => Promise<void> } }).ohdo.restoreFromRecord(),
         );
-        await win.getByTitle(/녹화 종료/).first().click();
+        await win.getByTitle(/녹화 끝내기|Finish recording/).first().click();
         await win.getByRole("button", { name: /^\d+단계 저장$/ }).waitFor({ state: "visible", timeout: 30_000 });
         await win.screenshot({ path: `${SHOT}_review.png` }).catch(() => {});
         await win.getByRole("button", { name: /^\d+단계 저장$/ }).click();
@@ -230,7 +230,7 @@ async function main(): Promise<number> {
           const chip = win.getByText(/첨부된 요소|Attached element/).first();
           if (await waitFor(async () => (await chip.count()) > 0, 20_000, "요소 첨부")) attached = await chip.innerText();
           else {
-            const bars = await win.locator("div.bg-amber-950\\/20").allInnerTexts().catch(() => []);
+            const bars = await win.locator("div:has(> [data-testid=pick-by-image])").allInnerTexts().catch(() => []);
             log(`  첨부 안 됨: 안내=${JSON.stringify(bars)} 선택 버튼 활성=${await btn.isEnabled().catch(() => "?")}`);
             await call("/pick/cancel", {}).catch(() => {});
             await sleep(1500);
@@ -241,7 +241,7 @@ async function main(): Promise<number> {
         if (!attached) throw new Error(`요소 선택 실패: ${s.pick.key}`);
         // 사용자는 요청을 쓰려고 ohdo 창을 클릭한다 → 펼쳐 둔 시작 메뉴 등이 닫힌다. Playwright 입력은 OS
         // 포커스를 옮기지 않고 focusMainWindow 도 시작 메뉴를 이기지 못해(실측) 실제 마우스로 누른다.
-        const box = await win.getByText(/^bridge v/).first().boundingBox();
+        const box = await win.getByText(/^(실행 프로그램 연결됨|Automation engine connected)/).first().boundingBox();
         const at = await win.evaluate((b) => {
           const edge = (window.outerWidth - window.innerWidth) / 2;
           const top = window.outerHeight - window.innerHeight - edge;

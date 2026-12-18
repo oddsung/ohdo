@@ -62,6 +62,18 @@ export function SecretAutocomplete({ value, onChange, onSubmit, disabled, placeh
     if (open) setActive((a) => Math.min(a, Math.max(labels.length - 1, 0)));
   }, [labels.length, open]);
 
+  // 만드는 동안 입력창이 잠기며 포커스를 잃는다 — 끝나면 다시 누르지 않아도 이어서 적을 수 있게 돌려준다.
+  // 대화상자가 열려 있거나 다른 입력칸을 쓰는 중이면 건드리지 않는다.
+  const wasDisabled = useRef(!!disabled);
+  useEffect(() => {
+    if (wasDisabled.current && !disabled) {
+      const el = document.activeElement as HTMLElement | null;
+      const typing = !!el && (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.isContentEditable);
+      if (!typing && !document.querySelector('[role="dialog"][aria-modal="true"]')) taRef.current?.focus();
+    }
+    wasDisabled.current = !!disabled;
+  }, [disabled]);
+
   const insertLabel = (label: string) => {
     const ta = taRef.current;
     const caret = ta?.selectionStart ?? value.length;
