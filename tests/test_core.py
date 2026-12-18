@@ -12000,6 +12000,13 @@ if __name__ == "__main__":
         self.assert_true("print(0)" in r.json()["session"]["steps"][-1]["generated_code"], "이어 붙인 코드가 전체 코드에 들어감")
         self.assert_equal(client.post(f"/sessions/{a.session_id}/import-steps", json={"source_id": a.session_id}, headers=auth).status_code, 400, "같은 작업 거부")
         self.assert_equal(client.post(f"/sessions/{a.session_id}/import-steps", json={"source_id": "none"}, headers=auth).status_code, 404, "없는 작업")
+        # [설치본 실측 2026-12-19] 코드를 고쳐 저장해도 앞의 '완료' 와 실행 결과가 그대로 남았다
+        first = client.get(f"/sessions/{a.session_id}", headers=auth).json()["session"]["steps"][0]
+        self.assert_equal(first["status"], "completed", "고치기 전")
+        same = client.put(f"/sessions/{a.session_id}/steps/1", json={"generated_code": first["step_code"]}, headers=auth).json()["session"]["steps"][0]
+        self.assert_equal(same["status"], "completed", "내용이 같으면 그대로")
+        changed = client.put(f"/sessions/{a.session_id}/steps/1", json={"generated_code": "print(9)"}, headers=auth).json()["session"]["steps"][0]
+        self.assert_equal((changed["status"], changed["execution_result"], changed["step_code"]), ("pending", None, "print(9)"), "코드가 바뀌면 결과를 지움")
 
     def test_324_kernel_cleans_up_its_driver(self):
         """[점검 2026-12-18] 실행기를 끌 때마다 그 실행기가 띄운 크롬 드라이버가 남아 쌓였다."""
