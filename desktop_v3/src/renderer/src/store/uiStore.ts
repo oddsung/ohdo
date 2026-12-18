@@ -18,6 +18,9 @@ interface UiState {
   secretsOpen: boolean; // 시크릿 볼트 다이얼로그 (§61, 레일 + 팔레트)
   newSessionOpen: boolean; // 새 세션 이름 입력 다이얼로그 (§89 — 사이드바/메뉴/팔레트/빈화면 공용)
   aboutOpen: boolean; // About 다이얼로그 (§90 — 버전 표시 + 수동 업데이트 확인)
+  shortcutsOpen: boolean; // 단축키 목록 (메뉴 + 명령 찾기)
+  importStepsOpen: boolean; // 다른 작업의 단계 가져오기 (작업 화면 버튼 + 명령 찾기)
+  chatBusy: boolean; // 지금 보는 작업에서 단계를 만들거나 바꾸는 중(실행·녹화 포함) — 명령 찾기가 겹치는 동작을 막는 데 쓴다
   codeDirty: boolean; // 코드 뷰어에 저장하지 않은 편집이 있다 — 다른 곳으로 옮기기 전에 묻는다
   setCodeDirty: (v: boolean) => void;
   selectSession: (id: string | null) => void;
@@ -32,10 +35,13 @@ interface UiState {
   setSecretsOpen: (v: boolean) => void;
   setNewSessionOpen: (v: boolean) => void;
   setAboutOpen: (v: boolean) => void;
+  setShortcutsOpen: (v: boolean) => void;
+  setImportStepsOpen: (v: boolean) => void;
+  setChatBusy: (v: boolean) => void;
 }
 
 // 저장하지 않은 코드 편집이 있으면 버려도 되는지 묻는다 (설정 창의 닫기 확인과 같은 방식).
-const mayLeave = (): boolean =>
+export const mayLeave = (): boolean =>
   !useUiStore.getState().codeDirty || window.confirm(i18n.t("code.discard"));
 
 export const useUiStore = create<UiState>((set, get) => ({
@@ -50,6 +56,9 @@ export const useUiStore = create<UiState>((set, get) => ({
   secretsOpen: false,
   newSessionOpen: false,
   aboutOpen: false,
+  shortcutsOpen: false,
+  importStepsOpen: false,
+  chatBusy: false,
   codeDirty: false,
   setCodeDirty: (v) => set({ codeDirty: v }),
   // 세션 선택 시 탭에 없으면 추가(끝에) + 활성화. null 이면 활성만 해제(탭 유지).
@@ -91,4 +100,7 @@ export const useUiStore = create<UiState>((set, get) => ({
   setSecretsOpen: (v) => set({ secretsOpen: v }),
   setNewSessionOpen: (v) => set({ newSessionOpen: v }),
   setAboutOpen: (v) => set({ aboutOpen: v }),
+  setShortcutsOpen: (v) => set({ shortcutsOpen: v }),
+  setImportStepsOpen: (v) => set({ importStepsOpen: v }),
+  setChatBusy: (v) => set({ chatBusy: v }),
 }));

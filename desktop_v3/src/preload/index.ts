@@ -3,7 +3,7 @@
 // API 토큰은 main 프로세스가 보유하고, renderer 는 ipc 로 요청해서만 받는다
 // (renderer 번들/DOM 에 토큰을 하드코딩하지 않음).
 
-import { contextBridge, ipcRenderer } from "electron";
+import { contextBridge, ipcRenderer, webFrame } from "electron";
 
 export interface ApiInfo {
   baseUrl: string;
@@ -61,6 +61,11 @@ const api = {
     ipcRenderer.invoke("updater:manual-check"),
   openRepo: (): Promise<void> => ipcRenderer.invoke("shell:open-repo"),
   openLogs: (): Promise<void> => ipcRenderer.invoke("app:open-logs"),
+  // 화면 크기(확대·축소) — 이 창에만 적용한다. 0.8~1.5 밖의 값은 가장자리 값으로 맞춘다.
+  setZoom: (factor: number): void => {
+    const f = Number.isFinite(factor) ? Math.min(1.5, Math.max(0.8, factor)) : 1;
+    webFrame.setZoomFactor(f);
+  },
 };
 
 contextBridge.exposeInMainWorld("ohdo", api);

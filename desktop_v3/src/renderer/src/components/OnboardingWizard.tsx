@@ -18,6 +18,7 @@ import { toast } from "@/store/toastStore";
 import { currentLang, setLang, type Lang } from "@/i18n";
 import { Button } from "@/components/ui/button";
 import { useDialog } from "@/hooks/useDialog";
+import { versionText } from "@/components/EnvironmentDialog";
 
 const ONBOARDED_KEY = "ohdo.onboarded";
 
@@ -88,14 +89,14 @@ function EnvStep() {
           <div className="flex justify-between gap-3">
             <span className="text-discord-muted">Python</span>
             <span className="truncate text-right font-mono text-discord-text">
-              {data.python_version ?? data.system_info?.python_version ?? "—"}
+              {versionText(data.python_version ?? data.system_info?.python_version ?? "—", t)}
             </span>
           </div>
           {data.cli_ai && (
             <div className="flex justify-between gap-3">
-              <span className="text-discord-muted">{t("env.cliAi", { command: data.cli_ai.command })}</span>
+              <span className="text-discord-muted">{`${t("settings.engine.cli_ai")} (${data.cli_ai.command})`}</span>
               <span
-                className={data.cli_ai.installed ? "text-discord-green" : "text-red-400/90"}
+                className={data.cli_ai.installed ? "text-discord-green" : "text-red-600 dark:text-red-400"}
               >
                 {data.cli_ai.installed ? t("env.installed") : t("env.notInstalled")}
               </span>

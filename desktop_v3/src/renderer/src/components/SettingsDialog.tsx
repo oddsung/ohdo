@@ -1,17 +1,51 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // 설정 — 실제로 동작에 영향을 주는 항목만 보여 준다 (옛 화면의 쓰이지 않는 항목은 파일에 그대로 남는다).
+// 맨 위 "화면"(언어·테마·화면 크기·패널)은 이 PC 의 취향이라 서버가 아니라 localStorage 에 둔다.
+// 그래도 다른 항목과 똑같이 저장을 눌러야 적용되고, 취소하면 버려진다.
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { CheckCircle2, ChevronDown, Eye, EyeOff, Loader2, X, XCircle } from "lucide-react";
 import { fetchSettings, saveSettings, testAi, type AppSettings } from "@/api/client";
-import { setLang } from "@/i18n";
+import { currentLang, setLang, type Lang } from "@/i18n";
 import { toast } from "@/store/toastStore";
-import { useThemeStore } from "@/store/themeStore";
+import { useThemeStore, type ThemeMode } from "@/store/themeStore";
+import { DEFAULT_PANELS, useLayoutStore, ZOOM_STEPS, type PanelPrefs } from "@/store/layoutStore";
 import { Button } from "@/components/ui/button";
 import { useDialog } from "@/hooks/useDialog";
 
 type Dict = Record<string, unknown>;
+
+/** 이 PC 에만 두는 화면 설정 (서버로 보내지 않는다). */
+interface ScreenPrefs extends PanelPrefs {
+  language: Lang;
+  theme: ThemeMode;
+  zoom: number;
+}
+
+function readScreen(): ScreenPrefs {
+  const { sidebarVisible, sidebarPinned, codeVisible, consoleVisible, zoom } = useLayoutStore.getState();
+  return {
+    language: currentLang(),
+    theme: useThemeStore.getState().mode,
+    zoom,
+    sidebarVisible,
+    sidebarPinned,
+    codeVisible,
+    consoleVisible,
+  };
+}
+
+/** 창을 연 뒤 바꾼 항목만 적용한다 — 창이 열린 동안 단축키로 바꾼 값(화면 크기 등)을 되돌리지 않게. */
+function applyScreen(from: ScreenPrefs, to: ScreenPrefs): void {
+  if (to.language !== from.language) setLang(to.language);
+  if (to.theme !== from.theme) useThemeStore.getState().setMode(to.theme);
+  if (to.zoom !== from.zoom) useLayoutStore.getState().setZoom(to.zoom);
+  const panels: Partial<PanelPrefs> = {};
+  for (const k of ["sidebarVisible", "sidebarPinned", "codeVisible", "consoleVisible"] as const)
+    if (to[k] !== from[k]) panels[k] = to[k];
+  if (Object.keys(panels).length) useLayoutStore.getState().setPanels(panels);
+}
 
 const INPUT =
   "w-full rounded border border-black/20 bg-discord-bg px-2 py-1.5 text-sm text-discord-text placeholder:text-discord-muted outline-none focus:border-primary";
@@ -50,6 +84,7 @@ function Toggle({ label, hint, checked, onChange, id }: ToggleProps) {
     <label htmlFor={id} className="flex cursor-pointer items-start gap-2 py-1.5">
       <input
         id={id}
+        data-testid={id}
         type="checkbox"
         checked={checked}
         onChange={(e) => onChange(e.target.checked)}
@@ -109,9 +144,12 @@ function Section({ title, children }: { title: string; children: React.ReactNode
 }
 
 export function SettingsDialog({ onClose }: { onClose: () => void }) {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const qc = useQueryClient();
-  const { theme, toggle: toggleTheme } = useThemeStore();
+  // 화면 설정 — 열 때의 값(screenOrigin)과 고치는 중인 값(screen).
+  const [screenOrigin] = useState(readScreen);
+  const [screen, setScreen] = useState(screenOrigin);
+  const setScr = <K extends keyof ScreenPrefs>(k: K, v: ScreenPrefs[K]) => setScreen((cur) => ({ ...cur, [k]: v }));
   const { data, isLoading, isError, error } = useQuery({ queryKey: ["settings"], queryFn: fetchSettings });
   const [draft, setDraft] = useState<AppSettings | null>(null);
   const [showKey, setShowKey] = useState(false);
@@ -124,7 +162,9 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
     setDraft(structuredClone(data.settings));
   }, [data]);
 
-  const dirty = !!draft && JSON.stringify(draft) !== origin.current;
+  const serverDirty = !!draft && JSON.stringify(draft) !== origin.current;
+  const screenDirty = JSON.stringify(screen) !== JSON.stringify(screenOrigin);
+  const dirty = serverDirty || screenDirty;
   const close = () => {
     if (dirty && !window.confirm(t("settings.discard"))) return;
     onClose();
@@ -137,11 +177,21 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["settings"] });
       qc.invalidateQueries({ queryKey: ["aiEngines"] });
-      toast.success(t("settings.saved"));
-      onClose();
+      finish();
     },
     onError: (e: Error) => toast.error(t("settings.saveFailed", { message: e.message })),
   });
+  // 화면 설정을 적용하고 닫는다 — 알림은 새로 고른 언어로 보인다.
+  const finish = () => {
+    applyScreen(screenOrigin, screen);
+    toast.success(t("settings.saved", { lng: screen.language }));
+    onClose();
+  };
+  const save = () => {
+    if (!draft || saveMut.isPending) return;
+    if (serverDirty) saveMut.mutate(draft);
+    else finish(); // 화면 설정만 바꿨으면 서버에 보낼 것이 없다
+  };
   const testMut = useMutation({ mutationFn: (s: AppSettings) => testAi(s) });
 
   const get = (path: string[]): unknown =>
@@ -182,6 +232,8 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
     };
     for (const [section, names] of Object.entries(keys))
       for (const k of names) set([section, k], (d[section] as Dict)?.[k]);
+    // 화면 — 언어는 그대로 두고 테마·화면 크기·패널만 처음 값으로
+    setScreen((cur) => ({ ...cur, theme: "dark", zoom: 1, ...DEFAULT_PANELS }));
   };
 
   return (
@@ -220,6 +272,83 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           )}
           {draft && (
             <>
+              <Section title={t("settings.screen")}>
+                <div className="grid grid-cols-1 gap-x-4 sm:grid-cols-3">
+                  <Row label={t("settings.language")} id="set-language">
+                    <select
+                      id="set-language"
+                      data-testid="set-language"
+                      value={screen.language}
+                      onChange={(e) => setScr("language", e.target.value as Lang)}
+                      className={INPUT}
+                    >
+                      <option value="ko">한국어</option>
+                      <option value="en">English</option>
+                    </select>
+                  </Row>
+                  <Row label={t("settings.theme")} id="set-theme">
+                    <select
+                      id="set-theme"
+                      data-testid="set-theme"
+                      value={screen.theme}
+                      onChange={(e) => setScr("theme", e.target.value as ThemeMode)}
+                      className={INPUT}
+                    >
+                      <option value="dark">{t("settings.dark")}</option>
+                      <option value="light">{t("settings.light")}</option>
+                      <option value="system">{t("settings.system")}</option>
+                    </select>
+                  </Row>
+                  <Row label={t("settings.zoom")} id="set-zoom">
+                    <select
+                      id="set-zoom"
+                      data-testid="set-zoom"
+                      value={String(screen.zoom)}
+                      onChange={(e) => setScr("zoom", Number(e.target.value))}
+                      className={INPUT}
+                    >
+                      {/* 목록에 없는 값이 저장돼 있으면(옛 값 등) 그것도 보여 준다 */}
+                      {[...new Set([...ZOOM_STEPS, screen.zoom])].sort((a, b) => a - b).map((z) => (
+                        <option key={z} value={String(z)}>
+                          {Math.round(z * 100)}%
+                        </option>
+                      ))}
+                    </select>
+                  </Row>
+                </div>
+                <fieldset className="pt-1">
+                  <legend className="text-sm text-discord-text">{t("settings.panels")}</legend>
+                  <div className="grid grid-cols-1 gap-x-4 sm:grid-cols-2">
+                    <Toggle
+                      id="set-show-sidebar"
+                      label={t("settings.showSidebar")}
+                      checked={screen.sidebarVisible}
+                      onChange={(v) => setScr("sidebarVisible", v)}
+                    />
+                    <Toggle
+                      id="set-pin-sidebar"
+                      label={t("settings.pinSidebar")}
+                      hint={t("settings.pinSidebarHint")}
+                      checked={screen.sidebarPinned}
+                      onChange={(v) => setScr("sidebarPinned", v)}
+                    />
+                    <Toggle
+                      id="set-show-code"
+                      label={t("settings.showCode")}
+                      checked={screen.codeVisible}
+                      onChange={(v) => setScr("codeVisible", v)}
+                    />
+                    <Toggle
+                      id="set-show-console"
+                      label={t("settings.showConsole")}
+                      checked={screen.consoleVisible}
+                      onChange={(v) => setScr("consoleVisible", v)}
+                    />
+                  </div>
+                </fieldset>
+                <p className="pb-1.5 pt-1 text-xs text-discord-muted">{t("settings.screenHint")}</p>
+              </Section>
+
               <Section title={t("settings.ai")}>
                 <div className="grid gap-2 py-1.5 sm:grid-cols-2" role="radiogroup" aria-label={t("settings.ai")}>
                   {Object.keys(engines).map((k) => (
@@ -497,34 +626,6 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                   onChange={(v) => set(["output_project", "include_run_script"], v)}
                 />
               </Section>
-
-              <Section title={t("settings.screen")}>
-                <div className="grid grid-cols-2 gap-x-4">
-                  <Row label={t("settings.language")} id="set-lang">
-                    <select
-                      id="set-lang"
-                      value={i18n.language.startsWith("ko") ? "ko" : "en"}
-                      onChange={(e) => setLang(e.target.value as "ko" | "en")}
-                      className={INPUT}
-                    >
-                      <option value="ko">한국어</option>
-                      <option value="en">English</option>
-                    </select>
-                  </Row>
-                  <Row label={t("settings.theme")} id="set-theme">
-                    <select
-                      id="set-theme"
-                      value={theme}
-                      onChange={(e) => e.target.value !== theme && toggleTheme()}
-                      className={INPUT}
-                    >
-                      <option value="dark">{t("settings.dark")}</option>
-                      <option value="light">{t("settings.light")}</option>
-                    </select>
-                  </Row>
-                </div>
-                <p className="pb-1.5 text-xs text-discord-muted">{t("settings.screenHint")}</p>
-              </Section>
             </>
           )}
         </div>
@@ -538,7 +639,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
             {t("common.cancel")}
           </Button>
           <Button
-            onClick={() => draft && saveMut.mutate(draft)}
+            onClick={save}
             disabled={!dirty || saveMut.isPending}
             data-testid="settings-save"
           >

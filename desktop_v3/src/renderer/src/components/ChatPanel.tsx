@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// 중앙 채팅/스텝 패널 — 세션 상세(steps) 표시 + 자연어 요청 → AI 코드 생성.
+// 중앙 채팅/스텝 패널 — 작업 상세(steps) 표시 + 자연어 요청 → AI 코드 생성.
 // AI 생성은 /ws/generate 진행상황 스트리밍 (handoff §44). 완료 시 step 목록/코드 뷰어 갱신.
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -9,6 +9,7 @@ import {
   ArrowDown,
   ArrowUp,
   Bot,
+  ChevronRight,
   ChevronsDown,
   Circle,
   Cog,
@@ -17,6 +18,7 @@ import {
   Flag,
   GripVertical,
   Library,
+  ListPlus,
   Loader2,
   MousePointerClick,
   Pencil,
@@ -65,6 +67,7 @@ import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { EngineSwitcher } from "@/components/EngineSwitcher";
 import { SecretAutocomplete } from "@/components/SecretAutocomplete";
+import { ImportStepsDialog } from "@/components/ImportStepsDialog";
 
 interface StepCardProps {
   step: Step;
@@ -177,6 +180,7 @@ function StepCard({
   const needsCheck = saved.length > 0 && step.execution_result?.check === "needed";
   const [request, setRequest] = useState<string | null>(null); // 요청 고치는 중이면 그 글
   const [over, setOver] = useState(false); // 다른 단계를 끌어와 이 자리에 놓으려는 중
+  const [showError, setShowError] = useState(false); // 실패 안내 아래의 원래 오류 글 펼침
   const submitRequest = () => {
     const text = (request ?? "").trim();
     if (!text || blocked) return;
@@ -184,12 +188,12 @@ function StepCard({
     onEditRequest(step.step_id, text);
   };
   const statusColor = needsCheck
-    ? "rounded bg-amber-500/30 px-1.5 py-0.5 font-medium text-discord-text"
+    ? "bg-amber-500/30 text-discord-text"
     : step.status === "completed"
-      ? "text-discord-green"
+      ? "bg-discord-green/15 text-discord-green"
       : step.status === "failed"
-        ? "text-red-600 dark:text-red-400"
-        : "text-discord-muted";
+        ? "bg-red-500/15 text-red-700 dark:text-red-300"
+        : "bg-discord-muted/15 text-discord-muted";
   return (
     <div
       onClick={() => selectStep(step.step_id)}
@@ -222,7 +226,7 @@ function StepCard({
       }`}
     >
       <div className="mb-1 flex items-center justify-between gap-1">
-        <span className="flex items-center gap-1 text-xs font-semibold text-discord-muted">
+        <span className="flex shrink-0 items-center gap-1 text-xs font-semibold text-discord-muted">
           <span
             draggable={!blocked}
             onDragStart={(e) => {
@@ -236,14 +240,17 @@ function StepCard({
           >
             <GripVertical className="h-3.5 w-3.5" />
           </span>
-          <span>{t("chat.stepLabel", { id: step.step_id })}</span>
-        </span>
-        <div className="flex items-center gap-1">
-          <span className={`mr-1 text-xs ${statusColor}`}>{needsCheck ? t("saved.badge") : t(`chat.status.${step.status}`, step.status)}</span>
+          <span className="shrink-0">{t("chat.stepLabel", { id: step.step_id })}</span>
+          {/* 상태는 단계 이름 바로 뒤의 작은 알약 — 오른쪽 버튼이 나타나도 자리가 움직이지 않는다 */}
+          <span className={`ml-1 shrink-0 rounded-full px-1.5 py-0.5 text-[11px] font-medium leading-none ${statusColor}`} data-testid={`step-status-${step.step_id}`}>
+            {needsCheck ? t("saved.badge") : t(`chat.status.${step.status}`, step.status)}
+          </span>
           {(busy || regenerating) && (
-            <Loader2 className="h-3 w-3 animate-spin text-discord-muted" />
+            <Loader2 className="ml-0.5 h-3 w-3 shrink-0 animate-spin text-discord-muted" />
           )}
-          <div className="flex items-center opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
+        </span>
+        <div className="flex min-w-0 items-center justify-end">
+          <div className="flex flex-wrap items-center justify-end opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
             <CardAction title={t("chat.runThisStep")} onClick={() => onRun(step.step_id)} disabled={blocked}>
               <Play className="h-3.5 w-3.5" />
             </CardAction>
@@ -318,15 +325,45 @@ function StepCard({
         </p>
       )}
       {step.status === "failed" && step.execution_result?.error && (
-        <p
+        <div
           className="mt-1 flex items-start gap-1.5 rounded bg-red-500/10 px-2 py-1 text-xs text-red-800 dark:text-red-300"
           data-testid={`step-failure-${step.step_id}`}
         >
           <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
-          <span className={`min-w-0 break-words ${active ? "" : "line-clamp-2"}`}>
-            {failureReason(step.execution_result.error)}
-          </span>
-        </p>
+          {step.execution_result.hint ? (
+            // 무엇을 하면 되는지(hint)를 먼저 보이고, 원래 오류 글은 "자세히"를 눌러야 보인다
+            <span className="min-w-0 flex-1">
+              <span className="block break-words" data-testid={`step-hint-${step.step_id}`}>
+                {step.execution_result.hint}
+              </span>
+              <button
+                type="button"
+                aria-expanded={showError}
+                data-testid={`step-error-toggle-${step.step_id}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setShowError(!showError);
+                }}
+                className="mt-0.5 flex items-center gap-0.5 rounded text-[11px] underline-offset-2 opacity-80 hover:underline hover:opacity-100"
+              >
+                <ChevronRight className={`h-3 w-3 transition-transform ${showError ? "rotate-90" : ""}`} />
+                {t("chat.errorDetails")}
+              </button>
+              {showError && (
+                <span
+                  className="mt-0.5 block max-h-40 overflow-y-auto whitespace-pre-wrap break-words font-mono text-[11px] opacity-90"
+                  data-testid={`step-error-${step.step_id}`}
+                >
+                  {step.execution_result.error}
+                </span>
+              )}
+            </span>
+          ) : (
+            <span className={`min-w-0 break-words ${active ? "" : "line-clamp-2"}`}>
+              {failureReason(step.execution_result.error)}
+            </span>
+          )}
+        </div>
       )}
       {saved.length > 0 && (needsCheck || active) && (
         <SavedCheck
@@ -400,6 +437,11 @@ export function ChatPanel({ sessionId }: { sessionId: string }) {
   const [busyStepId, setBusyStepId] = useState<number | null>(null);
   const [regenStepId, setRegenStepId] = useState<number | null>(null);
   const endRef = useRef<HTMLDivElement>(null); // 목록 맨 끝 — 새 단계가 생기면 여기까지 내린다
+  const revealStep = useRef<number | null>(null); // 가져온 단계의 첫 번째 — 목록이 바뀌면 맨 끝 대신 여기를 보인다
+  const listRef = useRef<HTMLDivElement>(null);
+  const importOpen = useUiStore((st) => st.importStepsOpen);
+  const setImportOpen = useUiStore((st) => st.setImportStepsOpen);
+  const setChatBusy = useUiStore((st) => st.setChatBusy);
   const sending = useRef(false); // 보내는 중 — Enter 를 빠르게 두 번 눌러도 단계가 하나만 생기게
 
   const { data: session, isLoading, isError, refetch } = useQuery({
@@ -430,8 +472,8 @@ export function ChatPanel({ sessionId }: { sessionId: string }) {
     cancel: cancelRec,
   } = useRecordStore();
 
-  // 다른 세션으로 옮기면(App 이 key 로 새로 만든다) 고른 요소를 비운다 — 다른 세션에 붙지 않게.
-  // alive: 떠난 뒤 끝난 만들기가 이 세션의 첨부·선택을 다른 세션 화면에 되살리지 않게 한다.
+  // 다른 작업으로 옮기면(App 이 key 로 새로 만든다) 고른 요소를 비운다 — 다른 작업에 붙지 않게.
+  // alive: 떠난 뒤 끝난 만들기가 이 작업의 첨부·선택을 다른 작업 화면에 되살리지 않게 한다.
   const alive = useRef(true);
   useEffect(() => {
     alive.current = true;
@@ -580,6 +622,13 @@ export function ChatPanel({ sessionId }: { sessionId: string }) {
   // 새 step 이 생기거나 만들기를 시작하면 맨 아래로 스크롤 (스크롤되는 곳은 ScrollArea 안쪽이라 끝 표식을 보이게 한다).
   const generating = genMut.isPending;
   useEffect(() => {
+    const first = revealStep.current;
+    const card = first == null ? null : listRef.current?.querySelector(`[data-testid="step-card-${first}"]`);
+    if (card) {
+      revealStep.current = null;
+      card.scrollIntoView({ block: "start" });
+      return;
+    }
     endRef.current?.scrollIntoView({ block: "end" });
   }, [session?.steps.length, generating]);
 
@@ -631,6 +680,15 @@ export function ChatPanel({ sessionId }: { sessionId: string }) {
   };
 
   const busy = genMut.isPending || acting;
+  // 단계를 만들거나 바꾸는 중에는 "단계 가져오기"를 열지 않는다 — 명령 찾기도 같은 값(chatBusy)을 본다.
+  // 다른 작업으로 가면 열려 있던 창도 닫는다.
+  const importBlocked = running || busy || recording || recBusy || busyStepId !== null || regenStepId !== null;
+  useEffect(() => {
+    setChatBusy(importBlocked);
+    if (importBlocked) setImportOpen(false);
+    return () => setChatBusy(false);
+  }, [importBlocked, setChatBusy, setImportOpen]);
+  useEffect(() => () => setImportOpen(false), [setImportOpen]);
   const send = (req: string) => {
     // 【§67 race fix】 mutate 가 mutationFn 을 microtask 로 지연 실행하므로, 여기서 pending/
     // images 스냅샷을 먼저 떠 mutate 인자로 동기 전달한 뒤 store 를 정리한다. (이전엔 mutate
@@ -668,10 +726,13 @@ export function ChatPanel({ sessionId }: { sessionId: string }) {
   };
 
   return (
-    <div className="flex h-full flex-1 flex-col">
-      <header className="flex h-12 items-center justify-between border-b border-black/20 px-4 shadow-sm">
-        <span className="truncate font-semibold">{session ? session.title : isError ? t("common.loadFailed") : "…"}</span>
-        <div className="flex items-center gap-1">
+    <div className="flex h-full min-w-0 flex-1 flex-col">
+      {/* 좁은 창·큰 확대에서는 버튼이 잘리지 않게 다음 줄로 넘긴다 */}
+      <header className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-black/20 px-4 py-1.5 shadow-sm">
+        <span className="min-w-[6rem] flex-1 truncate font-semibold" title={session?.title}>
+          {session ? session.title : isError ? t("common.loadFailed") : "…"}
+        </span>
+        <div className="flex flex-wrap items-center justify-end gap-1">
           {/* AI 엔진 퀵스위치 — 녹화 중엔 헤더 혼잡 줄이려 숨김. */}
           {!recording && <EngineSwitcher />}
           {/* 녹화 컨트롤 — step 수와 무관하게 항상 노출 (녹화로 step 생성). */}
@@ -730,6 +791,20 @@ export function ChatPanel({ sessionId }: { sessionId: string }) {
             </Button>
           )}
 
+          {/* 다른 작업의 단계 가져오기 — 만들어 둔 자동화를 이 작업 끝에 이어 붙인다. */}
+          <Button
+            size="icon"
+            variant="ghost"
+            className="h-7 w-7 text-discord-muted hover:text-discord-text"
+            title={t("importSteps.title")}
+            aria-label={t("importSteps.title")}
+            data-testid="import-steps-open"
+            disabled={importBlocked || !session}
+            onClick={() => setImportOpen(true)}
+          >
+            <ListPlus className="h-4 w-4" />
+          </Button>
+
           {/* 실행 컨트롤 — step 있을 때만, 녹화 중엔 숨김. */}
           {!recording &&
             session &&
@@ -753,7 +828,7 @@ export function ChatPanel({ sessionId }: { sessionId: string }) {
       </header>
 
       <ScrollArea className="flex-1">
-        <div className="space-y-2 p-3">
+        <div ref={listRef} className="space-y-2 p-3">
           {isLoading && <p className="text-sm text-discord-muted">{t("chat.loadingSession")}</p>}
           {isError && !session && (
             <div className="flex items-center gap-2 px-1 py-4 text-sm text-discord-text" data-testid="chat-load-failed">
@@ -935,6 +1010,15 @@ export function ChatPanel({ sessionId }: { sessionId: string }) {
           </Button>
         </div>
       </div>
+      {importOpen && session && !importBlocked && (
+        <ImportStepsDialog
+          sessionId={sessionId}
+          onClose={() => setImportOpen(false)}
+          onImported={(firstStepId) => {
+            revealStep.current = firstStepId;
+          }}
+        />
+      )}
     </div>
   );
 }

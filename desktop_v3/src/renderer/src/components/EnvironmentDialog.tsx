@@ -2,6 +2,7 @@
 // 환경 점검 다이얼로그 (handoff §53/백로그 #18) — Python/패키지/CLI AI 설치 상태.
 // GET /environment (core EnvironmentScanner.full_scan). 스캔이 수초 걸려 on-demand + 로딩 표시.
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { Check, Loader2, RefreshCw, X } from "lucide-react";
 import { fetchEnvironment, type EnvironmentInfo, type PackageStatus } from "@/api/client";
@@ -12,7 +13,7 @@ function StatusBadge({ ok, label }: { ok: boolean; label: string }) {
   return (
     <span
       className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] ${
-        ok ? "bg-emerald-500/15 text-discord-green" : "bg-red-500/15 text-red-400"
+        ok ? "bg-discord-green/15 text-discord-green" : "bg-red-500/15 text-red-700 dark:text-red-300"
       }`}
     >
       {ok ? <Check className="h-3 w-3" /> : <X className="h-3 w-3" />}
@@ -21,13 +22,25 @@ function StatusBadge({ ok, label }: { ok: boolean; label: string }) {
   );
 }
 
-function PackageRow({ p }: { p: PackageStatus }) {
+/** 설치본은 버전 대신 "bundled" 라고 알려 온다 — 화면에는 "함께 설치됨"으로 보인다. */
+export function versionText(v: string | null | undefined, t: TFunction): string {
+  if (!v) return t("env.installed");
+  if (v === "bundled") return t("env.bundled");
+  return v.replace("(bundled)", `(${t("env.bundled")})`);
+}
+
+function PackageRow({ p, optional = false }: { p: PackageStatus; optional?: boolean }) {
   const { t } = useTranslation();
   return (
     <li className="flex items-center justify-between gap-2 py-0.5 text-xs">
       <span className="font-mono text-discord-text">{p.package}</span>
       {p.installed ? (
-        <span className="text-discord-green">{p.version ?? t("env.installed")}</span>
+        <span className="text-discord-green">{versionText(p.version, t)}</span>
+      ) : optional ? (
+        // 없어도 되는 것 — 빨간 경고가 아니라 흐린 글로
+        <span className="truncate text-discord-muted" title={p.error ?? undefined}>
+          {t("env.optionalMissing")}
+        </span>
       ) : (
         <span className="truncate text-red-600 dark:text-red-400" title={p.error ?? undefined}>
           {p.error ?? t("env.notInstalled")}
@@ -40,7 +53,7 @@ function PackageRow({ p }: { p: PackageStatus }) {
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <section>
-      <h3 className="mb-1 text-xs font-semibold uppercase tracking-wide text-discord-muted">{title}</h3>
+      <h3 className="mb-1 text-xs font-semibold text-discord-muted">{title}</h3>
       <div className="rounded-lg border border-black/10 bg-discord-card/50 px-3 py-2">{children}</div>
     </section>
   );
@@ -60,7 +73,7 @@ function Row({ k, v }: { k: string; v: string }) {
 function Body({ env }: { env: EnvironmentInfo }) {
   const { t } = useTranslation();
   if (!env.success) {
-    return <p className="text-sm text-red-400">{env.error ?? t("env.scanFailed")}</p>;
+    return <p className="text-sm text-red-600 dark:text-red-400">{env.error ?? t("env.scanFailed")}</p>;
   }
   const sys = env.system_info;
   const cli = env.cli_ai;
@@ -70,20 +83,19 @@ function Body({ env }: { env: EnvironmentInfo }) {
       {sys && (
         <Section title={t("env.system")}>
           <Row k={t("env.os")} v={`${sys.os} ${sys.os_version ?? ""}`.trim()} />
-          <Row k={t("env.arch")} v={String(sys.architecture ?? "")} />
-          <Row k="Python" v={env.python_version ?? sys.python_version ?? ""} />
+          <Row k="Python" v={versionText(env.python_version ?? sys.python_version ?? "", t)} />
           {env.python_path && <Row k={t("env.pythonPath")} v={env.python_path} />}
         </Section>
       )}
       {cli && (
-        <Section title={t("env.cliAi", { command: cli.command })}>
+        <Section title={`${t("settings.engine.cli_ai")} (${cli.command})`}>
           <div className="flex items-center justify-between gap-2">
             <StatusBadge ok={cli.installed} label={cli.installed ? t("env.installed") : t("env.notInstalled")} />
             <span
               className="truncate text-right text-xs font-mono text-discord-muted"
               title={cli.installed ? (cli.version ?? "") : (cli.detail ?? cli.error ?? "")}
             >
-              {cli.installed ? (cli.version ?? "") : (cli.detail ?? cli.error ?? "")}
+              {cli.installed ? versionText(cli.version, t) : (cli.detail ?? cli.error ?? "")}
             </span>
           </div>
         </Section>
@@ -113,7 +125,7 @@ function Body({ env }: { env: EnvironmentInfo }) {
               </div>
               <ul>
                 {pkgs.optional.map((p) => (
-                  <PackageRow key={p.package} p={p} />
+                  <PackageRow key={p.package} p={p} optional />
                 ))}
               </ul>
             </>
@@ -174,7 +186,7 @@ export function EnvironmentDialog({ onClose }: { onClose: () => void }) {
             </div>
           )}
           {isError && (
-            <p className="text-sm text-red-400">
+            <p className="text-sm text-red-600 dark:text-red-400">
               {t("env.loadFailed", { message: (error as Error)?.message ?? "" })}
             </p>
           )}

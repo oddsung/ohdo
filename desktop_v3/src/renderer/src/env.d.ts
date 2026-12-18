@@ -46,6 +46,8 @@ export interface OhdoBridge {
   checkForUpdates: () => Promise<{ status: string; version?: string; message?: string }>;
   openRepo: () => Promise<void>;
   openLogs: () => Promise<void>;
+  // 화면 크기(확대·축소, 0.8~1.5) — 이 창에만 적용.
+  setZoom: (factor: number) => void;
 }
 
 declare global {

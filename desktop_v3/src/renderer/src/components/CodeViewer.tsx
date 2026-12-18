@@ -6,11 +6,12 @@ import { useEffect, useState } from "react";
 import Editor from "@monaco-editor/react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { Copy, Pencil, Save, X } from "lucide-react";
+import { Copy, PanelRightClose, Pencil, Save, X } from "lucide-react";
 import { updateStepCode } from "@/api/client";
 import { toast } from "@/store/toastStore";
 import { useThemeStore } from "@/store/themeStore";
 import { useUiStore } from "@/store/uiStore";
+import { useLayoutStore } from "@/store/layoutStore";
 import { Button } from "@/components/ui/button";
 
 interface CodeViewerProps {
@@ -27,6 +28,7 @@ export function CodeViewer({ sessionId, stepId, code, title }: CodeViewerProps) 
   const [draft, setDraft] = useState(code);
   const theme = useThemeStore((st) => st.theme);
   const setCodeDirty = useUiStore((st) => st.setCodeDirty);
+  const setPanels = useLayoutStore((st) => st.setPanels);
 
   const saveMut = useMutation({
     mutationFn: () => updateStepCode(sessionId, stepId as number, draft),
@@ -48,7 +50,7 @@ export function CodeViewer({ sessionId, stepId, code, title }: CodeViewerProps) 
     resetSave();
   }, [code, stepId, resetSave]);
 
-  // 저장하지 않은 편집이 있으면 다른 단계·세션으로 옮기기 전에 묻는다 (uiStore 가 확인).
+  // 저장하지 않은 편집이 있으면 다른 단계·작업으로 옮기기 전에 묻는다 (uiStore 가 확인).
   useEffect(() => {
     setCodeDirty(editing && draft !== code);
   }, [editing, draft, code, setCodeDirty]);
@@ -68,11 +70,11 @@ export function CodeViewer({ sessionId, stepId, code, title }: CodeViewerProps) 
 
   return (
     <div className="flex h-full flex-col bg-discord-rail">
-      <header className="flex h-9 items-center justify-between border-b border-black/30 px-3 text-xs text-discord-muted">
-        <span>
+      <header className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-black/30 px-3 text-xs text-discord-muted">
+        <span className="min-w-0 truncate">
           {title ?? t("code.title")} · {editing ? t("code.editing") : t("code.readOnly")}
         </span>
-        <div className="flex items-center gap-1">
+        <div className="flex shrink-0 items-center gap-1">
           {!!code && (
             <Button
               size="icon"
@@ -121,6 +123,17 @@ export function CodeViewer({ sessionId, stepId, code, title }: CodeViewerProps) 
                 <Pencil className="mr-1 h-3 w-3" /> {t("code.edit")}
               </Button>
             ))}
+          {/* 코드 창 접기 — 저장하지 않은 편집이 있으면 버려도 되는지 먼저 묻는다 (layoutStore) */}
+          <Button
+            size="icon"
+            variant="ghost"
+            className="h-6 w-6"
+            title={t("layout.hideCode")}
+            data-testid="code-collapse"
+            onClick={() => setPanels({ codeVisible: false })}
+          >
+            <PanelRightClose className="h-3.5 w-3.5" />
+          </Button>
         </div>
       </header>
       {saveMut.isError && (
