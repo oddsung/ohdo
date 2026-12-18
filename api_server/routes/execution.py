@@ -112,7 +112,7 @@ async def ws_execute(ws: WebSocket) -> None:
                 start_from_step_id=start_from,
                 stop_after_step_id=stop_after,
                 on_step_start=lambda sid: _emit(
-                    {"type": "log", "message": f"▶ STEP {sid} 실행 중…"}
+                    {"type": "log", "message": f"▶ {sid}단계 실행 중…"}
                 ),
                 on_step_complete=lambda sid, r: _emit(
                     {"type": "step_done", "step_id": sid, "result": step_result_dict(r)}
