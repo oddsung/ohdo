@@ -12022,6 +12022,26 @@ if __name__ == "__main__":
         finally:
             parent.kill()
 
+    def test_325_failure_hints_say_what_to_do(self):
+        """[점검 2026-12-18] 실패한 단계에 영어 예외와 호출 기록만 보여 무엇을 해야 할지 알 수 없었다."""
+        from core.failure_hints import hint_for
+
+        cases = {
+            "selenium.common.exceptions.SessionNotCreatedException: Message: session not created: This version of ChromeDriver only supports Chrome version 120": "최신으로 업데이트",
+            "selenium.common.exceptions.NoSuchWindowException: Message: no such window: target window already closed": "처음부터 다시 실행",
+            "PermissionError: [Errno 13] Permission denied: 'C:\\Users\\me\\매출.xlsx'": "닫고 다시 실행",
+            "FileNotFoundError: [Errno 2] No such file or directory: 'a.xlsx'": "경로와 파일 이름",
+            "selenium.common.exceptions.TimeoutException: Message: ": "다시 만들기",
+            "RuntimeError: 표에서 열 ['합계'] 을(를) 찾지 못했습니다. 표의 제목: [['지점']]": "다시 만들기",
+            "selenium.common.exceptions.WebDriverException: Message: unknown error: net::ERR_NAME_NOT_RESOLVED": "인터넷 연결",
+            "ModuleNotFoundError: No module named 'pandas'": "환경 점검",
+            "pywinauto.findwindows.ElementNotFoundError: {'title_re': '메모장'}": "프로그램 창",
+        }
+        for error, part in cases.items():
+            self.assert_true(part in hint_for(error), f"{error[:50]} → {hint_for(error)!r}")
+        for error in (None, "", "ZeroDivisionError: division by zero", "실행 시간 초과: 이 단계가 30초 안에 끝나지 않아 중단했습니다."):
+            self.assert_equal(hint_for(error), "", f"모르는 오류·이미 쉬운 안내에는 붙이지 않음: {error}")
+
 
 if __name__ == "__main__":
     from tests.test_runner import TestRunner

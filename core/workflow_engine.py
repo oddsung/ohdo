@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from .automation_shim import AUTOMATION_HELPERS_SRC, PUBLIC_HELPERS
+from .failure_hints import hint_for
 from .package_names import PIP_NAMES
 from .saved_preview import review
 
@@ -841,6 +842,9 @@ class WorkflowEngine:
                     "finished_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
                     **check,
                 }
+                hint = "" if result.success else hint_for(result.error)
+                if hint:  # 오류 원문 대신 먼저 보여 줄, 할 일 안내
+                    step_data["execution_result"]["hint"] = hint
 
             if result.success:
                 report.successful_steps += 1
@@ -854,6 +858,8 @@ class WorkflowEngine:
                     on_error(step_id, result.error)
                 if on_log:
                     on_log(f"{step_id}단계 실패")
+                    if hint_for(result.error):
+                        on_log(f"  → {hint_for(result.error)}")
                     if result.error:
                         on_log("─" * 50)
                         for line in result.error.splitlines():
