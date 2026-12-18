@@ -10811,6 +10811,10 @@ if __name__ == "__main__":
         self.assert_equal(names("고객.xlsx 각 줄을 같은 이름 칸에 넣어줘"), ["fill_form"], "폼")
         self.assert_equal(names("위에서부터 기사 5개의 제목을 저장해줘"), ["page_items"], "목록")
         self.assert_equal(names("찾은 글의 제목을 위에서부터 5개 저장해줘"), ["page_items"], "목록의 종류를 말하지 않아도")
+        # [설치본 실측 2026-12-18] '전부' 라는 요청에 limit=20 을 넣어 23줄 표의 끝 3줄이 말없이 빠졌다
+        for req in ("화면에 있는 상품 이름과 가격을 전부 저장해줘", "표에서 순위와 이름을 전부 저장해줘"):
+            hints = " ".join(helper_hints(req, {"web"}, ""))
+            self.assert_true("'전부·모두' 면 넣지 마세요" in hints, f"전부 읽을 때 limit 을 넣지 않게 안내: {req}")
         rest = helper_hints("다운로드 폴더 정리해줘. pdf 는 '문서', 그 밖은 '기타' 폴더로", {"web"})
         self.assert_true(any("말한 종류에만" in h for h in rest), "분류 범위")
         shown = helper_hints("화면에 나온 등록 결과 문구를 a.txt 에 저장해줘", {"web"})
@@ -11624,6 +11628,10 @@ if __name__ == "__main__":
         args = {"session": Session(session_id="s", title="t"), "user_request": "부처를 저장해줘"}
         self.assert_true("span <날짜>" in build(**args, page_outline=text)[1], "요청에 들어감")
         self.assert_true("화면의 구조" not in build(**args)[1], "없으면 넣지 않음")
+        # [설치본 실측 2026-12-18] 구조를 받은 AI 가 목록 제목을 링크 글자만 읽고, '○○ 다음' 을 순서로 짐작하고,
+        # 나뉜 문구의 한쪽만 저장했다 (모두 '완료' 로 끝남)
+        for must in ("page_items / page_table 로 읽으세요", "그 글자를 화면에서 찾아", "following-sibling", "모두 읽으세요"):
+            self.assert_true(must in text, f"구조 안내에 있어야 함: {must}")
 
         class _Kernel:
             is_alive = True
