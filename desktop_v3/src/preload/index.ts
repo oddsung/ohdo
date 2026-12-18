@@ -38,11 +38,11 @@ const api = {
     ipcRenderer.invoke("runfx:stop", r),
   // 자동 업데이트 (handoff §82) — main 의 electron-updater 이벤트 구독 + 재시작 설치.
   onUpdaterEvent: (
-    cb: (e: { status: string; info?: { version?: string; message?: string } }) => void,
+    cb: (e: { status: string; info?: { version?: string; message?: string; percent?: number } }) => void,
   ): (() => void) => {
     const listener = (
       _event: unknown,
-      payload: { status: string; info?: { version?: string; message?: string } },
+      payload: { status: string; info?: { version?: string; message?: string; percent?: number } },
     ) => cb(payload);
     ipcRenderer.on("updater:event", listener);
     return () => ipcRenderer.removeListener("updater:event", listener);

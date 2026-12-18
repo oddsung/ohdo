@@ -29,7 +29,8 @@ export async function runExecution(
   if (!info) throw new Error(i18n.t("bridge.disconnected"));
 
   const wsBase = info.baseUrl.replace(/^http/, "ws");
-  const params = new URLSearchParams({ token: info.token, session_id: sessionId, mode });
+  // lang: 콘솔에 나오는 서버의 글을 화면 언어로 받는다
+  const params = new URLSearchParams({ token: info.token, session_id: sessionId, mode, lang: i18n.language });
   if (stepId != null) params.set("step_id", String(stepId));
 
   const ws = new WebSocket(`${wsBase}/ws/execute?${params.toString()}`);

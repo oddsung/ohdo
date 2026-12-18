@@ -12063,6 +12063,32 @@ if __name__ == "__main__":
         for error in (None, "", "ZeroDivisionError: division by zero", "실행 시간 초과: 이 단계가 30초 안에 끝나지 않아 중단했습니다."):
             self.assert_equal(hint_for(error), "", f"모르는 오류·이미 쉬운 안내에는 붙이지 않음: {error}")
 
+    def test_326_run_console_follows_ui_language(self):
+        """[점검 2026-12-19] 영어 화면에서도 실행 콘솔의 글이 한글로 나왔다."""
+        import asyncio
+        import contextvars
+
+        from core.ui_text import language, set_language, tr
+
+        def in_new_context(lang):
+            def run():
+                if lang is not None:
+                    set_language(lang)
+                return language(), tr("3단계 완료", "Step 3 done")
+
+            return contextvars.copy_context().run(run)
+
+        self.assert_equal(in_new_context(None), ("ko", "3단계 완료"), "알려 주지 않으면 한국어")
+        self.assert_equal(in_new_context("en-US"), ("en", "Step 3 done"), "영어")
+        self.assert_equal(in_new_context("fr"), ("ko", "3단계 완료"), "모르는 언어는 한국어")
+        self.assert_equal(language(), "ko", "다른 요청의 언어가 새어 들지 않음")
+
+        async def threaded():
+            set_language("en")
+            return await asyncio.to_thread(lambda: tr("가", "a"))
+
+        self.assert_equal(contextvars.copy_context().run(lambda: asyncio.run(threaded())), "a", "스레드로 넘긴 작업에도 전해짐")
+
 
 if __name__ == "__main__":
     from tests.test_runner import TestRunner

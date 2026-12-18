@@ -37,6 +37,7 @@ export const ko = {
   updater: {
     downloaded: "새 버전 v{{version}} 이 준비되었습니다.",
     detail: "지금 재시작하면 업데이트가 적용됩니다. 나중에 해도 앱 종료 시 자동 설치됩니다.",
+    downloading: "새 버전 v{{version}} 받는 중… {{percent}}%",
     restart: "재시작하여 업데이트",
     later: "나중에",
   },

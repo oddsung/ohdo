@@ -16,8 +16,10 @@ from api_server.deps import (
     step_result_dict,
     to_dict,
 )
+from core.ui_text import set_language, tr
 
 logger = logging.getLogger(__name__)
+
 router = APIRouter()
 
 
@@ -49,6 +51,7 @@ async def ws_execute(ws: WebSocket) -> None:
         return
 
     await ws.accept()
+    set_language(ws.query_params.get("lang"))  # 콘솔에 나가는 글을 화면 언어로
     session_id = ws.query_params.get("session_id", "")
     mode = ws.query_params.get("mode", "all")
     step_id_raw = ws.query_params.get("step_id")
@@ -71,12 +74,12 @@ async def ws_execute(ws: WebSocket) -> None:
 
     ids = [to_dict(s).get("step_id") for s in session.steps]
     if mode in ("single", "from") and step_id not in ids:
-        await ws.send_json({"type": "error", "message": "실행할 단계를 찾지 못했습니다. 화면을 새로 고친 뒤 다시 실행해 주세요."})
+        await ws.send_json({"type": "error", "message": tr("실행할 단계를 찾지 못했습니다. 화면을 새로 고친 뒤 다시 실행해 주세요.", "The step to run was not found. Reopen the task and run again.")})
         await ws.close()
         return
     # 한 번에 하나만 — 실행이 겹치면 같은 작업이 두 번 실행된다
     if getattr(app.state, "run_active", False):
-        await ws.send_json({"type": "error", "message": "이미 실행 중입니다. 끝나거나 중단한 뒤 다시 실행해 주세요."})
+        await ws.send_json({"type": "error", "message": tr("이미 실행 중입니다. 끝나거나 중단한 뒤 다시 실행해 주세요.", "A run is already in progress. Wait for it to finish or stop it, then run again.")})
         await ws.close()
         return
     app.state.run_active = True
@@ -85,7 +88,7 @@ async def ws_execute(ws: WebSocket) -> None:
     except Exception:
         app.state.run_active = False
         logger.exception("실행기 시작 실패")
-        await ws.send_json({"type": "error", "message": "실행 준비에 실패했습니다. ohdo 를 다시 시작한 뒤 실행해 주세요."})
+        await ws.send_json({"type": "error", "message": tr("실행 준비에 실패했습니다. ohdo 를 다시 시작한 뒤 실행해 주세요.", "Could not get ready to run. Restart ohdo and run again.")})
         await ws.close()
         return
 
@@ -112,7 +115,7 @@ async def ws_execute(ws: WebSocket) -> None:
                 start_from_step_id=start_from,
                 stop_after_step_id=stop_after,
                 on_step_start=lambda sid: _emit(
-                    {"type": "log", "message": f"▶ {sid}단계 실행 중…"}
+                    {"type": "log", "message": tr(f"▶ {sid}단계 실행 중…", f"▶ Running step {sid}…")}
                 ),
                 on_step_complete=lambda sid, r: _emit(
                     {"type": "step_done", "step_id": sid, "result": step_result_dict(r)}
