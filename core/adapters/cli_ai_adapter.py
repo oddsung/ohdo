@@ -30,6 +30,26 @@ from typing import Optional
 
 from .base_adapter import AIResponse, BaseAIAdapter
 
+
+def _kill_tree(proc) -> None:
+    """AI 프로그램과 그것이 띄운 프로세스를 함께 끝낸다.
+
+    윈도우의 CLI 는 대개 cmd 묶음(.cmd) → node 로 이어진다. 맨 위만 끝내면 node 가 남아
+    시간 초과·'그만' 뒤에도 계속 돌았다 (응답을 기다리며 토큰도 계속 쓴다).
+    """
+    if os.name == "nt":
+        try:
+            subprocess.run(
+                ["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True, timeout=10, check=False,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )  # fmt: skip
+        except Exception:  # noqa: BLE001 — 아래에서 한 번 더 끝낸다
+            pass
+    try:
+        proc.kill()
+    except OSError:
+        pass
+
 # 2026-05-29 (handoff §36 hotfix 3): Windows TTY 우회 — agy 등 Go TUI 라이브러리
 # 기반 CLI 는 부모 콘솔을 상속하면 ``WriteConsoleW`` 같은 Win32 API 로 직접 쓸 수
 # 있어 Python subprocess 의 stdout pipe 가 빈 채로 끝남. CREATE_NO_WINDOW 로
@@ -280,7 +300,7 @@ class CliAIAdapter(BaseAIAdapter):
         proc = self._proc
         if proc is not None and proc.poll() is None:
             try:
-                proc.kill()
+                _kill_tree(proc)
             except OSError:
                 pass
 
@@ -442,7 +462,7 @@ class CliAIAdapter(BaseAIAdapter):
             )
             returncode = self._proc.returncode
         except subprocess.TimeoutExpired:
-            self._proc.kill()
+            _kill_tree(self._proc)
             self._proc.communicate()
             raise
         finally:
@@ -615,7 +635,7 @@ class CliAIAdapter(BaseAIAdapter):
                     raw_output = (stdout or "").strip()
                     stderr_output = (stderr or "").strip()
                 except subprocess.TimeoutExpired:
-                    self._proc.kill()
+                    _kill_tree(self._proc)
                     self._proc.communicate()
                     raise
                 finally:
@@ -647,7 +667,7 @@ class CliAIAdapter(BaseAIAdapter):
                     raw_output = (stdout or "").strip()
                     stderr_output = (stderr or "").strip()
                 except subprocess.TimeoutExpired:
-                    self._proc.kill()
+                    _kill_tree(self._proc)
                     self._proc.communicate()
                     raise
                 finally:

@@ -12089,6 +12089,23 @@ if __name__ == "__main__":
 
         self.assert_equal(contextvars.copy_context().run(lambda: asyncio.run(threaded())), "a", "스레드로 넘긴 작업에도 전해짐")
 
+    def test_327_stopping_the_cli_ai_stops_its_children(self):
+        """[점검 2026-12-19] AI 프로그램을 끝내도 그것이 띄운 프로세스(node 등)는 남아 계속 돌았다."""
+        import subprocess
+        import time
+
+        from core.adapters.cli_ai_adapter import _kill_tree
+        from core.execution_kernel import _children_named
+
+        self.require_windows()
+        parent = subprocess.Popen(["cmd", "/c", "ping", "-n", "30", "127.0.0.1"], stdout=subprocess.DEVNULL)
+        time.sleep(1.0)
+        self.assert_equal(len(_children_named(parent.pid, "ping.exe")), 1, "자식이 떠 있음")
+        _kill_tree(parent)
+        time.sleep(1.0)
+        self.assert_true(parent.poll() is not None, "맨 위 프로세스 끝남")
+        self.assert_equal(_children_named(parent.pid, "ping.exe"), [], "자식도 끝남")
+
 
 if __name__ == "__main__":
     from tests.test_runner import TestRunner
