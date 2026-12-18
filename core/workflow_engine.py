@@ -796,11 +796,11 @@ class WorkflowEngine:
                 )
                 if not replay.success and not getattr(kernel, "is_alive", True):
                     dead_at = dead_at or (
-                        f"앞 단계 {step_id} 을 다시 실행하다 실행기가 멈춰 이 단계는 실행하지 못했습니다. {replay.error}"
+                        tr(f"앞의 {step_id}단계를 다시 실행하다 실행기가 멈춰 이 단계는 실행하지 못했습니다. {replay.error}", f"The runner stopped while re-running step {step_id}, so this step did not run. {replay.error}")
                     )
                 elif not replay.success and not self.should_stop:
                     last = (replay.error or "").strip().splitlines()[-1:] or [""]
-                    replay_failed = replay_failed or f"앞 단계 {step_id} 을 다시 실행하다 실패했습니다: {last[0][:300]}"
+                    replay_failed = replay_failed or tr(f"앞의 {step_id}단계를 다시 실행하다 실패했습니다: {last[0][:300]}", f"Re-running step {step_id} failed: {last[0][:300]}")
                     if on_log:
                         on_log(f"⚠️ {replay_failed}")
                 continue
@@ -822,7 +822,7 @@ class WorkflowEngine:
                         on_log(tr(f"{step_id}단계 실행을 멈췄습니다.", f"Step {step_id} stopped."))
                     break
                 if not result.success and not getattr(kernel, "is_alive", True):
-                    dead_at = f"앞 단계 {step_id} 에서 실행기가 멈춰 이 단계는 실행하지 못했습니다."
+                    dead_at = tr(f"앞의 {step_id}단계에서 실행기가 멈춰 이 단계는 실행하지 못했습니다.", f"The runner stopped at step {step_id}, so this step did not run.")
                 elif not result.success and replay_failed:
                     result.error = f"{replay_failed}\n\n{result.error or ''}"
             result.step_id = step_id

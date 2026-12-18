@@ -11277,7 +11277,7 @@ if __name__ == "__main__":
         for args in ((1, None), (3, 3)):
             step3, ran = run(*args)
             self.assert_true(step3["status"] == "failed" and 3 not in ran, "멈춘 뒤에는 실행하지 않음")
-            self.assert_true("앞 단계 2" in step3["execution_result"]["error"], "어느 단계 때문인지 알림")
+            self.assert_true("앞의 2단계" in step3["execution_result"]["error"], "어느 단계 때문인지 알림")
 
     def test_303_web_pick_fallback_is_web_code(self):
         """[네이버 증권 실측 2026-12-17] 웹 요소인데 데스크톱 예비 코드(그때의 크롬 PID·좌표)가 들어갔다."""

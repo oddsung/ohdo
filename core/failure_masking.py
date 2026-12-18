@@ -57,7 +57,8 @@ _VOCAB = frozenset(
 # 실행기(execution_kernel)가 직접 내는 안내 — 가리면 시간 초과인지도 알 수 없다
 _KERNEL_TEXTS = (
     "실행 시간 초과 초 실행을 중단했습니다 앞 단계 을 다시 실행하다 에서 실행기가 멈춰 이 단계는 실행하지 못했습니다 커널 프로세스가 예기치 않게 종료되었습니다 "
-    "커널이 실행 중이 아닙니다 start 를 먼저 호출하세요 커널 stdin 쓰기 오류"
+    "커널이 실행 중이 아닙니다 start 를 먼저 호출하세요 커널 stdin 쓰기 오류 "
+    "앞의 단계를 단계에서 실패했습니다 The runner stopped while re-running step so this did not run at Re-running failed"
 )
 
 
