@@ -12039,6 +12039,20 @@ if __name__ == "__main__":
         }
         for error, part in cases.items():
             self.assert_true(part in hint_for(error), f"{error[:50]} → {hint_for(error)!r}")
+        # 화면이 자기 언어로 보여 줄 수 있게 이름을 함께 준다 — 두 언어 파일에 그 이름이 모두 있어야 한다
+        from pathlib import Path as _P
+
+        from core.failure_hints import _HINTS, hint_code_for
+
+        self.assert_equal(hint_code_for("PermissionError: [Errno 13]")[0], "file_locked", "이름")
+        self.assert_equal(hint_code_for("실행 시간 초과: 이 단계가"), ("", ""), "이미 쉬운 안내에는 이름도 없음")
+        locales = _P(__file__).parent.parent / "desktop_v3" / "src" / "renderer" / "src" / "i18n" / "locales"
+        for lang in ("ko.ts", "en.ts"):
+            text = (locales / lang).read_text(encoding="utf-8")
+            block = text[text.index("  hints: {"):]
+            for code, _, hint in _HINTS:
+                if hint:
+                    self.assert_true(f"    {code}: " in block, f"{lang} 에 hints.{code}")
         for error in (None, "", "ZeroDivisionError: division by zero", "실행 시간 초과: 이 단계가 30초 안에 끝나지 않아 중단했습니다."):
             self.assert_equal(hint_for(error), "", f"모르는 오류·이미 쉬운 안내에는 붙이지 않음: {error}")
 

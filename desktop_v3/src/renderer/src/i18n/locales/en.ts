@@ -533,4 +533,17 @@ export const en: Catalog = {
   },
   // Config-key labels (English keys in config/settings.json → human-readable names).
   // SettingsDialog renders these instead of raw keys (raw key kept as tooltip). Unknown keys fall back to the raw key.
+  // 실패한 단계의 '할 일' 안내 — 이름은 core/failure_hints.py 와 같다
+  hints: {
+    driver_version: "Chrome and its driver are different versions. Update Chrome to the latest version, then run again.",
+    chrome_missing: "Chrome was not found. Check that Chrome is installed on this PC.",
+    window_closed: "The Chrome window the automation was using has been closed. Use Run all to start again from the first step.",
+    network: "Could not reach the site. Check your internet connection and the address.",
+    file_locked: "The file is open in another program (such as Excel) or the location is not writable. Close the file and run again.",
+    file_missing: "A file or folder was not found. Check the path and file name in your request.",
+    module_missing: "A component this task needs is not installed. Check it under Environment check in the menu.",
+    app_window_missing: "The program window was not found. Make sure the program is open, then run again.",
+    not_found: "Something the step looked for is not on the screen. The screen may have changed or not finished loading. Leave the screen as it is and press Regenerate.",
+    encoding: "The file's text encoding could not be read. Save it again as UTF-8 from Excel or Notepad.",
+  },
 };

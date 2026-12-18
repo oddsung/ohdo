@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from .automation_shim import AUTOMATION_HELPERS_SRC, PUBLIC_HELPERS
-from .failure_hints import hint_for
+from .failure_hints import hint_code_for, hint_for
 from .package_names import PIP_NAMES
 from .saved_preview import review
 
@@ -842,9 +842,9 @@ class WorkflowEngine:
                     "finished_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
                     **check,
                 }
-                hint = "" if result.success else hint_for(result.error)
-                if hint:  # 오류 원문 대신 먼저 보여 줄, 할 일 안내
-                    step_data["execution_result"]["hint"] = hint
+                code, hint = ("", "") if result.success else hint_code_for(result.error)
+                if hint:  # 오류 원문 대신 먼저 보여 줄, 할 일 안내 (code 는 화면이 자기 언어 문구를 고르는 이름)
+                    step_data["execution_result"].update(hint=hint, hint_code=code)
 
             if result.success:
                 report.successful_steps += 1

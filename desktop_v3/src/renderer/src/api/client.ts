@@ -41,6 +41,7 @@ export interface Step {
   execution_result?: {
     success?: boolean;
     error?: string | null;
+    hint_code?: string; // 안내의 이름 — 화면 언어에 맞는 문구(hints.<이름>)를 고른다. 없으면 hint 를 그대로 보인다
     hint?: string; // 실패했을 때 무엇을 하면 되는지 쉬운 말로 적은 한 줄 (서버가 붙인다, 없을 수 있음)
     output?: string;
     saved?: SavedFile[]; // 웹 작업에서 방금 저장된 파일의 앞뒤 몇 줄 (이 PC 에서만 표시)

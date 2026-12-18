@@ -334,7 +334,9 @@ function StepCard({
             // 무엇을 하면 되는지(hint)를 먼저 보이고, 원래 오류 글은 "자세히"를 눌러야 보인다
             <span className="min-w-0 flex-1">
               <span className="block break-words" data-testid={`step-hint-${step.step_id}`}>
-                {step.execution_result.hint}
+                {step.execution_result.hint_code
+                  ? t(`hints.${step.execution_result.hint_code}`, step.execution_result.hint)
+                  : step.execution_result.hint}
               </span>
               <button
                 type="button"

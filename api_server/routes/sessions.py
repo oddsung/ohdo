@@ -92,14 +92,14 @@ def get_session(session_id: str, request: Request, _: None = Depends(require_tok
         raise HTTPException(status_code=404, detail=f"session not found: {session_id}")
     data = to_dict(session)
     # 안내가 생기기 전에 실패한 단계에도 '할 일' 안내를 붙여 보낸다 (파일은 고치지 않는다)
-    from core.failure_hints import hint_for
+    from core.failure_hints import hint_code_for
 
     for step in data.get("steps") or []:
         result = step.get("execution_result") if isinstance(step, dict) else None
-        if isinstance(result, dict) and result.get("success") is False and not result.get("hint"):
-            hint = hint_for(result.get("error"))
+        if isinstance(result, dict) and result.get("success") is False and not result.get("hint_code"):
+            code, hint = hint_code_for(result.get("error"))
             if hint:
-                result["hint"] = hint
+                result.update(hint=hint, hint_code=code)
     return {"session": data}
 
 
