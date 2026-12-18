@@ -290,14 +290,11 @@ async function main(): Promise<number> {
     const failed = steps.find((x) => x.status === "failed");
     if (!failed) break;
     log(`⟳ 재생성 ${t}/${REGEN_TRIES}: STEP ${failed.step_id}`);
-    const card = win
-      .locator("div.group")
-      .filter({ has: win.getByText(`STEP ${failed.step_id}`, { exact: true }) })
-      .first();
+    const card = win.getByTestId(`step-card-${failed.step_id}`);
     await card.hover();
     const before = failed.generated_code ?? "";
     const beforeDesc = failed.ai_description ?? "";
-    await card.getByTitle(/재생성|Regenerate/).click();
+    await card.getByTitle(/같은 요청으로 다시 만들기|Regenerate/).click();
     const regenerated = await waitGenerated(
       win,
       async () => {

@@ -9,6 +9,7 @@ import { ArrowDown, ArrowUp, Loader2, Trash2, X } from "lucide-react";
 import type { Step } from "@/api/client";
 import { useRecordStore } from "@/store/recordStore";
 import { Button } from "@/components/ui/button";
+import { useDialog } from "@/hooks/useDialog";
 
 export function RecordingReviewDialog() {
   const { t } = useTranslation();
@@ -23,6 +24,13 @@ export function RecordingReviewDialog() {
   // 편집용 로컬 사본 — reviewOpen 이 켜질 때 previewSteps 로 초기화.
   const [steps, setSteps] = useState<Step[]>([]);
   const [seeded, setSeeded] = useState(false);
+  // 닫기·버리기 — 남은 단계가 있으면 녹화 전체를 버려도 되는지 먼저 묻는다.
+  const askDiscard = () => {
+    if (busy) return;
+    if (steps.length > 0 && !window.confirm(t("review.discardConfirm", { count: steps.length }))) return;
+    discardReview();
+  };
+  const { backdrop } = useDialog(open, askDiscard);
   if (open && !seeded) {
     setSteps(initial.map((s) => ({ ...s })));
     setSeeded(true);
@@ -52,13 +60,21 @@ export function RecordingReviewDialog() {
   };
 
   return (
-    <div className="fixed inset-0 z-[55] flex items-center justify-center bg-black/60 animate-in fade-in duration-150">
-      <div className="flex max-h-[88vh] w-[min(720px,94vw)] flex-col overflow-hidden rounded-xl border border-black/10 bg-discord-bg shadow-2xl">
+    <div
+      ref={backdrop.ref}
+      className="fixed inset-0 z-[55] flex items-center justify-center bg-black/60 animate-in fade-in duration-150"
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={t("review.title", { count: steps.length })}
+        className="flex max-h-[88vh] w-[min(720px,94vw)] flex-col overflow-hidden rounded-xl border border-black/10 bg-discord-bg shadow-2xl"
+      >
         <div className="flex items-center justify-between border-b border-black/10 px-4 py-3">
           <h2 className="text-sm font-semibold text-discord-text">
             {t("review.title", { count: steps.length })}
           </h2>
-          <Button size="icon" variant="ghost" className="h-7 w-7" title={t("common.close")} onClick={discardReview}>
+          <Button size="icon" variant="ghost" className="h-7 w-7" title={t("common.close")} onClick={askDiscard}>
             <X className="h-4 w-4" />
           </Button>
         </div>
@@ -72,7 +88,7 @@ export function RecordingReviewDialog() {
               {steps.map((s, i) => (
                 <li key={i} className="rounded-lg border border-black/10 bg-discord-card/50 p-3">
                   <div className="mb-1.5 flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-discord-muted">STEP {i + 1}</span>
+                    <span className="text-xs font-semibold text-discord-muted">{t("chat.stepLabel", { id: i + 1 })}</span>
                     <div className="flex items-center gap-1">
                       <Button
                         size="icon"
@@ -125,7 +141,7 @@ export function RecordingReviewDialog() {
         </div>
 
         <div className="flex items-center justify-between border-t border-black/10 px-4 py-3">
-          <Button variant="ghost" size="sm" className="text-discord-muted" onClick={discardReview} disabled={busy}>
+          <Button variant="ghost" size="sm" className="text-discord-muted" onClick={askDiscard} disabled={busy}>
             {t("review.discard")}
           </Button>
           <Button size="sm" onClick={confirm} disabled={busy || steps.length === 0}>

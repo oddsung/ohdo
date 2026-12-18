@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// 커맨드 팔레트 (handoff §51, 백로그 #16) — Ctrl+K 로 열어 세션 전환/실행/녹화/요소선택/
-// 설정/테마/언어 등 주요 동작을 검색·실행. 기존 스토어/액션 재사용 (백엔드 무관, core 0줄).
+// 커맨드 팔레트 (handoff §51, 백로그 #16) — Ctrl+K 로 열어 작업 전환/실행/녹화/요소선택/
+// 보기(작업 목록·코드 창·콘솔·화면 크기)/설정 등 주요 동작을 검색·실행. 제목 줄 메뉴의 기능이 여기에도 모두 있다.
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
@@ -11,9 +11,15 @@ import {
   Download,
   Hash,
   HelpCircle,
+  Info,
+  Keyboard,
   KeyRound,
-  Languages,
+  ListPlus,
   Moon,
+  PanelBottom,
+  PanelLeft,
+  PanelRight,
+  Pin,
   MousePointerClick,
   Play,
   Plus,
@@ -21,20 +27,20 @@ import {
   Square,
   Sun,
   Upload,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-react";
-import {
-  duplicateSession,
-  fetchSessions,
-  importSession,
-} from "@/api/client";
-import { exportTo } from "@/lib/session";
+import { duplicateSession, fetchSessions } from "@/api/client";
+import { exportTo, importFromFolder } from "@/lib/session";
+import { KEYS } from "@/lib/shortcuts";
+import { useLayoutStore } from "@/store/layoutStore";
 import { useUiStore } from "@/store/uiStore";
 import { usePickStore } from "@/store/pickStore";
 import { useRecordStore } from "@/store/recordStore";
 import { useThemeStore } from "@/store/themeStore";
 import { useExecution } from "@/hooks/useExecution";
+import { useDialog } from "@/hooks/useDialog";
 import { toast } from "@/store/toastStore";
-import { currentLang, setLang } from "@/i18n";
 
 interface Command {
   id: string;
@@ -45,7 +51,7 @@ interface Command {
 }
 
 export function CommandPalette() {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const qc = useQueryClient();
   const open = useUiStore((s) => s.paletteOpen);
   const setOpen = useUiStore((s) => s.setPaletteOpen);
@@ -73,9 +79,13 @@ export function CommandPalette() {
   const startPick = usePickStore((s) => s.startPick);
   const theme = useThemeStore((s) => s.theme);
   const toggleTheme = useThemeStore((s) => s.toggle);
-  const lang = (i18n.language || currentLang()).startsWith("ko") ? "ko" : "en";
+  const setAboutOpen = useUiStore((s) => s.setAboutOpen);
+  const setShortcutsOpen = useUiStore((s) => s.setShortcutsOpen);
+  const setImportStepsOpen = useUiStore((s) => s.setImportStepsOpen);
+  const chatBusy = useUiStore((s) => s.chatBusy);
+  const layout = useLayoutStore();
 
-  // 새 세션은 이름 입력 다이얼로그(§89, NewSessionDialog)를 연다.
+  // 새 작업은 이름 입력 다이얼로그(§89, NewSessionDialog)를 연다.
   const setNewSessionOpen = useUiStore((s) => s.setNewSessionOpen);
 
   // 팔레트 열릴 때 검색어/선택 리셋 + 입력 포커스.
@@ -88,21 +98,22 @@ export function CommandPalette() {
   }, [open]);
 
   const close = () => setOpen(false);
+  const { backdrop } = useDialog(open, close); // Esc 는 입력칸 밖에 포커스가 있어도 닫는다
 
-  // 컨텍스트(세션 선택/실행/녹화 상태)에 따라 사용 가능한 명령만 구성.
+  // 컨텍스트(작업 선택/실행/녹화 상태)에 따라 사용 가능한 명령만 구성.
   const commands: Command[] = [];
   commands.push({
     id: "new-session",
     label: t("palette.newSession"),
-    hint: "Ctrl+N",
+    hint: KEYS.newTask,
     icon: <Plus className="h-4 w-4" />,
     run: () => setNewSessionOpen(true),
   });
   if (selectedSessionId && !recording) {
     commands.push(
       running
-        ? { id: "stop", label: t("palette.stop"), hint: "Ctrl+R", icon: <Square className="h-4 w-4" />, run: () => stop() }
-        : { id: "run-all", label: t("palette.runAll"), hint: "Ctrl+R", icon: <Play className="h-4 w-4" />, run: () => run("all", null) },
+        ? { id: "stop", label: t("palette.stop"), hint: KEYS.runToggle, icon: <Square className="h-4 w-4" />, run: () => stop() }
+        : { id: "run-all", label: t("palette.runAll"), hint: KEYS.runToggle, icon: <Play className="h-4 w-4" />, run: () => run("all", null) },
     );
   }
   if (selectedSessionId && !running) {
@@ -123,6 +134,14 @@ export function CommandPalette() {
       label: t("palette.pickElement"),
       icon: <MousePointerClick className="h-4 w-4" />,
       run: () => startPick(selectedSessionId ?? undefined),
+    });
+  }
+  if (selectedSessionId && !running && !recording && !chatBusy) {
+    commands.push({
+      id: "import-steps",
+      label: t("importSteps.title"),
+      icon: <ListPlus className="h-4 w-4" />,
+      run: () => setImportStepsOpen(true),
     });
   }
   if (selectedSessionId) {
@@ -163,18 +182,56 @@ export function CommandPalette() {
     id: "import",
     label: t("palette.importProject"),
     icon: <Upload className="h-4 w-4" />,
-    run: async () => {
-      const dir = await window.ohdo.pickDirectory();
-      if (!dir) return;
-      try {
-        const s = await importSession(dir);
-        qc.invalidateQueries({ queryKey: ["sessions"] });
-        selectSession(s.session_id);
-        toast.success(t("session.imported"));
-      } catch (e) {
-        toast.error(t("session.importFailed", { message: (e as Error).message }));
-      }
-    },
+    run: () => void importFromFolder(qc),
+  });
+  // ── 보기 — 제목 줄 메뉴의 "보기" 묶음과 같은 동작 ──
+  commands.push({
+    id: "view-sidebar",
+    label: t(layout.sidebarVisible && (layout.sidebarPinned || layout.sidebarPeek) ? "palette.hideSidebar" : "palette.showSidebar"),
+    hint: KEYS.sidebar,
+    icon: <PanelLeft className="h-4 w-4" />,
+    run: () => layout.toggleSidebar(),
+  });
+  if (layout.sidebarVisible) {
+    commands.push({
+      id: "pin-sidebar",
+      label: t(layout.sidebarPinned ? "sidebar.unpin" : "sidebar.pin"),
+      icon: <Pin className="h-4 w-4" />,
+      run: () => layout.setPanels({ sidebarPinned: !layout.sidebarPinned }),
+    });
+  }
+  commands.push({
+    id: "view-code",
+    label: t(layout.codeVisible ? "layout.hideCode" : "layout.showCode"),
+    icon: <PanelRight className="h-4 w-4" />,
+    run: () => layout.setPanels({ codeVisible: !layout.codeVisible }),
+  });
+  commands.push({
+    id: "view-console",
+    label: t(layout.consoleVisible ? "layout.hideConsole" : "layout.showConsole"),
+    icon: <PanelBottom className="h-4 w-4" />,
+    run: () => layout.setPanels({ consoleVisible: !layout.consoleVisible }),
+  });
+  commands.push({
+    id: "zoom-in",
+    label: t("menu.zoomIn"),
+    hint: KEYS.zoomIn,
+    icon: <ZoomIn className="h-4 w-4" />,
+    run: () => layout.stepZoom(1),
+  });
+  commands.push({
+    id: "zoom-out",
+    label: t("menu.zoomOut"),
+    hint: KEYS.zoomOut,
+    icon: <ZoomOut className="h-4 w-4" />,
+    run: () => layout.stepZoom(-1),
+  });
+  commands.push({
+    id: "zoom-reset",
+    label: t("menu.zoomReset"),
+    hint: KEYS.zoomReset,
+    icon: <ZoomIn className="h-4 w-4" />,
+    run: () => layout.setZoom(1),
   });
   commands.push({
     id: "environment",
@@ -197,6 +254,7 @@ export function CommandPalette() {
   commands.push({
     id: "settings",
     label: t("palette.settings"),
+    hint: KEYS.settings,
     icon: <Settings className="h-4 w-4" />,
     run: () => setSettingsOpen(true),
   });
@@ -207,10 +265,16 @@ export function CommandPalette() {
     run: () => toggleTheme(),
   });
   commands.push({
-    id: "lang",
-    label: t("palette.toggleLanguage"),
-    icon: <Languages className="h-4 w-4" />,
-    run: () => setLang(lang === "ko" ? "en" : "ko"),
+    id: "shortcuts",
+    label: t("shortcuts.title"),
+    icon: <Keyboard className="h-4 w-4" />,
+    run: () => setShortcutsOpen(true),
+  });
+  commands.push({
+    id: "about",
+    label: t("about.title"),
+    icon: <Info className="h-4 w-4" />,
+    run: () => setAboutOpen(true),
   });
   for (const s of sessions ?? []) {
     if (s.session_id === selectedSessionId) continue;
@@ -242,11 +306,13 @@ export function CommandPalette() {
   return (
     <div
       className="fixed inset-0 z-[60] flex items-start justify-center bg-black/50 pt-[18vh] animate-in fade-in duration-100"
-      onClick={close}
+      {...backdrop}
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={t("palette.placeholder")}
         className="w-[min(560px,92vw)] overflow-hidden rounded-xl border border-black/10 bg-discord-bg shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
       >
         <input
           ref={inputRef}
@@ -257,10 +323,7 @@ export function CommandPalette() {
           }}
           onKeyDown={(e) => {
             if (e.nativeEvent.isComposing) return;
-            if (e.key === "Escape") {
-              e.stopPropagation();
-              close();
-            } else if (e.key === "ArrowDown") {
+            if (e.key === "ArrowDown") {
               e.preventDefault();
               setActive((a) => Math.min(a + 1, filtered.length - 1));
             } else if (e.key === "ArrowUp") {
@@ -272,6 +335,7 @@ export function CommandPalette() {
             }
           }}
           placeholder={t("palette.placeholder")}
+          aria-label={t("palette.placeholder")}
           className="w-full border-b border-black/10 bg-transparent px-4 py-3 text-sm text-discord-text placeholder:text-discord-muted focus:outline-none"
         />
         <ul className="max-h-[50vh] overflow-y-auto py-1">
@@ -285,6 +349,7 @@ export function CommandPalette() {
                 ref={i === activeIdx ? activeRef : null}
                 onMouseEnter={() => setActive(i)}
                 onClick={() => execute(c)}
+                data-testid={`palette-${c.id}`}
                 className={`flex w-full items-center gap-3 px-4 py-2 text-left text-sm ${
                   i === activeIdx ? "bg-indigo-600/30 text-discord-text" : "text-discord-text hover:bg-discord-card"
                 }`}

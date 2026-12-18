@@ -19,7 +19,7 @@ import logging
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
-from api_server.deps import get_app_service, to_dict
+from api_server.deps import current_page_outline, get_app_service, to_dict
 
 logger = logging.getLogger(__name__)
 
@@ -108,6 +108,10 @@ async def ws_generate(ws: WebSocket) -> None:
         req = await ws.receive_json()
     except WebSocketDisconnect:
         return
+    except Exception:  # noqa: BLE001 — 깨진 첫 메시지
+        await ws.send_json({"type": "error", "message": "요청을 읽지 못했습니다. 다시 보내 주세요."})
+        await ws.close()
+        return
     user_request = (req or {}).get("user_request", "")
     element_context = (req or {}).get("element_context")
     is_browser_element = bool((req or {}).get("is_browser_element", False))
@@ -134,6 +138,9 @@ async def ws_generate(ws: WebSocket) -> None:
                 element_context=element_context,
                 is_browser_element=is_browser_element,
                 images=images,
+                page_outline=""
+                if element_context
+                else await current_page_outline(app, session_id, user_request, len(session.steps) + 1),
                 on_progress=lambda m: _emit({"type": "progress", "message": str(m)}),
             )
             if step is None or not response.success:

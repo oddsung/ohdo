@@ -6,6 +6,7 @@
 코드 샌드박스를 통해 안전하게 실행하며, 에러 처리와 재시도를 지원합니다.
 """
 
+import asyncio
 import ctypes
 import importlib.util
 import logging
@@ -20,6 +21,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from .automation_shim import AUTOMATION_HELPERS_SRC, PUBLIC_HELPERS
+from .failure_hints import hint_code_for, hint_for
 from .package_names import PIP_NAMES
 from .saved_preview import review
 
@@ -463,7 +465,7 @@ class WorkflowEngine:
         for i, step_data in enumerate(steps):
             if self.should_stop:
                 if on_log:
-                    on_log("워크플로우 실행이 중지되었습니다.")
+                    on_log("실행을 멈췄습니다.")
                 break
 
             # 일시정지 대기
@@ -478,14 +480,14 @@ class WorkflowEngine:
 
             if not code.strip():
                 if on_log:
-                    on_log(f"스텝 #{step_id}: 실행할 코드 없음, 건너뜀")
+                    on_log(f"{step_id}단계: 실행할 코드가 없어 건너뜁니다")
                 continue
 
             # 스텝 시작 알림
             if on_step_start:
                 on_step_start(step_id)
             if on_log:
-                on_log(f"스텝 #{step_id} 실행 시작...")
+                on_log(f"{step_id}단계 실행 시작…")
 
             # 실행
             result = self.sandbox.execute(code)
@@ -495,7 +497,7 @@ class WorkflowEngine:
             if result.success:
                 report.successful_steps += 1
                 if on_log:
-                    on_log(f"스텝 #{step_id} 완료 ({result.duration_ms}ms)")
+                    on_log(f"{step_id}단계 완료 ({result.duration_ms / 1000:.1f}초)")
                     if result.output:
                         on_log(f"  출력: {result.output[:200]}")
             else:
@@ -503,7 +505,7 @@ class WorkflowEngine:
                 if on_error:
                     on_error(step_id, result.error)
                 if on_log:
-                    on_log(f"스텝 #{step_id} 실행 완료: 실패")
+                    on_log(f"{step_id}단계 실패")
                     # 에러 전체 내용을 줄별로 분리해서 출력 (traceback 전체 표시)
                     if result.error:
                         on_log("─" * 50)
@@ -703,15 +705,18 @@ class WorkflowEngine:
         if lib_needs_run and lib_block.strip():
             if on_log:
                 changed = (
-                    "변경 감지"
+                    "바뀌어 다시 준비하는"
                     if (prev_lib_hash is not None and prev_lib_hash != new_lib_hash)
-                    else "초기화"
+                    else "준비하는"
                 )
-                on_log(f"📦 라이브러리 블럭 {changed} 중...")
+                on_log(f"📦 공통 코드를 {changed} 중…")
             # AI 환각 import (예: FindBestMatchException) 자동 교정 후 idempotent 가드.
             # 환각 import 가 라이브러리 블럭에서 ImportError 로 죽으면 후속 import 도 skip
             # → 모든 step cascade fail (사용자 보고 5/5 그룹웨어 세션).
-            lib_result = kernel.execute_block(
+            # 실행은 모두 별도 스레드에서 한다. 여기서 바로 부르면 단계가 끝날 때까지 서버 전체가 멈춰
+            # 중단 요청도, 로그도, 다른 화면 요청도 전달되지 않았다 (2026-12-18 점검).
+            lib_result = await asyncio.to_thread(
+                kernel.execute_block,
                 guard_library_imports(
                     make_browser_init_idempotent(fix_hallucinated_imports(lib_block))
                 ),
@@ -720,7 +725,8 @@ class WorkflowEngine:
             )
             if not lib_result.success:
                 if on_log:
-                    on_log(f"⚠️ 라이브러리 블럭 실행 오류: {lib_result.error}")
+                    on_log("⚠️ 공통 준비 코드가 실패했습니다. 아래 단계들이 이 때문에 실패할 수 있습니다:")
+                    on_log(f"  {lib_result.error}")
             else:
                 # hash 갱신 (다음 호출에서 같으면 skip)
                 try:
@@ -732,10 +738,11 @@ class WorkflowEngine:
         prev_step_dict: dict | None = None
         seen_code = ""  # 여기까지의 스텝 코드 — 웹에서 읽은 값을 저장하는 작업인지 본다
         dead_at = ""  # 실행기가 멈춘 곳 — 뒤 스텝이 이유 없는 오류를 내지 않게 알려 준다
+        replay_failed = ""  # 조용히 다시 실행한 앞 단계의 실패 — 대상 단계가 엉뚱한 오류로 보이지 않게
         for step_data in session.steps:
             if self.should_stop:
                 if on_log:
-                    on_log("워크플로우 실행이 중지되었습니다.")
+                    on_log("실행을 멈췄습니다.")
                 break
 
             while self.is_paused:
@@ -763,7 +770,10 @@ class WorkflowEngine:
                 # 다음 step 의 marker 누락 시 prev_body="" 로 delta 계산 → 전체 cumulative
                 # 실행 → driver.get/maximize 중복 → 새로고침 반복).
                 if on_log:
-                    on_log(f"스텝 #{step_id}: 실행할 코드 없음, 건너뜀")
+                    on_log(f"{step_id}단계: 실행할 코드가 없어 건너뜁니다")
+                # 빈 단계를 '이 단계만 실행' 했을 때 다음 단계가 대신 실행되지 않게
+                if stop_after_step_id is not None and step_id >= stop_after_step_id:
+                    break
                 continue
             prev_step_dict = step
             seen_code += delta_code + "\n"
@@ -778,27 +788,41 @@ class WorkflowEngine:
             # start_from 이전이면서 커널에 없으면 silent replay
             if is_silent:
                 if on_log:
-                    on_log(f"⏩ 스텝 #{step_id} silent replay...")
-                replay = kernel.execute_block(delta_code, step_id=step_id, silent=True)
+                    on_log(f"⏩ {step_id}단계를 다시 실행해 앞 상태를 맞추는 중…")
+                replay = await asyncio.to_thread(
+                    kernel.execute_block, delta_code, step_id=step_id, silent=True
+                )
                 if not replay.success and not getattr(kernel, "is_alive", True):
                     dead_at = dead_at or (
                         f"앞 단계 {step_id} 을 다시 실행하다 실행기가 멈춰 이 단계는 실행하지 못했습니다. {replay.error}"
                     )
+                elif not replay.success and not self.should_stop:
+                    last = (replay.error or "").strip().splitlines()[-1:] or [""]
+                    replay_failed = replay_failed or f"앞 단계 {step_id} 을 다시 실행하다 실패했습니다: {last[0][:300]}"
+                    if on_log:
+                        on_log(f"⚠️ {replay_failed}")
                 continue
 
             # 정상 실행
             if on_step_start:
                 on_step_start(step_id)
             if on_log:
-                on_log(f"스텝 #{step_id} 실행 시작...")
+                on_log(f"{step_id}단계 실행 시작…")
 
             began = time.time()
             if dead_at:
                 result = StepResult(success=False, error=dead_at)
             else:
-                result = kernel.execute_block(delta_code, step_id=step_id)
+                result = await asyncio.to_thread(kernel.execute_block, delta_code, step_id=step_id)
+                if self.should_stop and not result.success:
+                    # 사용자가 중단해 실행기를 끈 것 — 실패로 기록하지 않는다
+                    if on_log:
+                        on_log(f"{step_id}단계 실행을 멈췄습니다.")
+                    break
                 if not result.success and not getattr(kernel, "is_alive", True):
                     dead_at = f"앞 단계 {step_id} 에서 실행기가 멈춰 이 단계는 실행하지 못했습니다."
+                elif not result.success and replay_failed:
+                    result.error = f"{replay_failed}\n\n{result.error or ''}"
             result.step_id = step_id
             report.executed_steps += 1
 
@@ -818,11 +842,14 @@ class WorkflowEngine:
                     "finished_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
                     **check,
                 }
+                code, hint = ("", "") if result.success else hint_code_for(result.error)
+                if hint:  # 오류 원문 대신 먼저 보여 줄, 할 일 안내 (code 는 화면이 자기 언어 문구를 고르는 이름)
+                    step_data["execution_result"].update(hint=hint, hint_code=code)
 
             if result.success:
                 report.successful_steps += 1
                 if on_log:
-                    on_log(f"스텝 #{step_id} 완료 ({result.duration_ms}ms)")
+                    on_log(f"{step_id}단계 완료 ({result.duration_ms / 1000:.1f}초)")
                     if result.output:
                         on_log(f"  출력: {result.output[:300]}")
             else:
@@ -830,7 +857,9 @@ class WorkflowEngine:
                 if on_error:
                     on_error(step_id, result.error)
                 if on_log:
-                    on_log(f"스텝 #{step_id} 실패")
+                    on_log(f"{step_id}단계 실패")
+                    if hint_for(result.error):
+                        on_log(f"  → {hint_for(result.error)}")
                     if result.error:
                         on_log("─" * 50)
                         for line in result.error.splitlines():
@@ -845,7 +874,7 @@ class WorkflowEngine:
             # 단독 실행 모드 — stop_after 도달 시 종료 (다음 step 안 함)
             if stop_after_step_id is not None and step_id >= stop_after_step_id:
                 if on_log:
-                    on_log(f"⏹ stop_after_step_id={stop_after_step_id} 도달, 종료")
+                    on_log(f"⏹ {stop_after_step_id}단계까지 실행하고 멈췄습니다")
                 break
 
             # Step 사이 대기 — 우선순위: step.wait_after_ms > session.settings.step_delay_ms
@@ -860,7 +889,7 @@ class WorkflowEngine:
                 step_wait = session_default if session_default is not None else self.step_delay_ms
             if step_wait > 0:
                 if on_log and step.get("wait_after_ms") is not None:
-                    on_log(f"⏱ Step {step_id} 후 {step_wait}ms 대기 (개별 설정)")
+                    on_log(f"⏱ {step_id}단계 뒤 {step_wait / 1000:g}초 쉼 (이 단계의 설정)")
                 await self._async_sleep(step_wait / 1000.0)
 
         report.total_time_ms = int((time.time() - start_time) * 1000)
@@ -868,8 +897,8 @@ class WorkflowEngine:
 
         if on_log:
             on_log(
-                f"블럭 실행 완료: {report.successful_steps}/{report.executed_steps} "
-                f"성공 ({report.total_time_ms}ms)"
+                f"실행 끝: {report.executed_steps}단계 가운데 {report.successful_steps}단계 성공 "
+                f"({report.total_time_ms / 1000:.1f}초)"
             )
         return report
 

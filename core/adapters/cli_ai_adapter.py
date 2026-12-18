@@ -471,6 +471,18 @@ class CliAIAdapter(BaseAIAdapter):
         images: Optional[list[str]] = None,
         system: Optional[str] = None,
     ) -> AIResponse:
+        """CLI AI 호출. 별도 스레드에서 돈다 — 여기서 바로 기다리면 답이 올 때까지(최대 몇 분)
+        서버 전체가 멈춰 '그만' 도 전달되지 않았다."""
+        import asyncio
+
+        return await asyncio.to_thread(self._generate_blocking, prompt, images, system)
+
+    def _generate_blocking(
+        self,
+        prompt: str,
+        images: Optional[list[str]] = None,
+        system: Optional[str] = None,
+    ) -> AIResponse:
         """CLI AI 호출 → AIResponse 반환.
 
         - system role 있으면 prompt 앞에 prepend (대부분 CLI 가 role 분리 미지원).

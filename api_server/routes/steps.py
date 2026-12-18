@@ -16,6 +16,7 @@ from api_server.deps import (
     MoveStepRequest,
     RegenerateRequest,
     UpdateStepRequest,
+    current_page_outline,
     drop_kernel,
     get_app_service,
     require_token,
@@ -110,11 +111,12 @@ def update_step(
     # manually_edited 로 마킹(run-time 이 이 step_code 를 우선 실행). 누적 generated_code 는
     # _rebuild_generated_code_chain 으로 재구성(이전엔 generated_code 에 편집 블록을 통째로 덮어
     # 누적 코드가 그 블록으로 줄어들고 후속 step 의 delta 가 깨졌음).
-    service.update_step(
-        session_id,
-        step_id,
-        {"step_code": body.generated_code, "manually_edited": True},
-    )
+    updates = {"step_code": body.generated_code, "manually_edited": True}
+    old = next((s for s in session.steps if _step_field(s, "step_id") == step_id), None)
+    if (_step_field(old, "step_code") or "").strip() != (body.generated_code or "").strip():
+        # 코드가 바뀌었으면 앞의 실행 결과는 이 코드의 것이 아니다 — '완료' 표시와 결과를 지운다
+        updates.update(status="pending", execution_result=None)
+    service.update_step(session_id, step_id, updates)
     try:
         _rebuild_generated_code_chain(service, session_id)
     except Exception:
@@ -360,14 +362,15 @@ async def regenerate_step(
         is_browser_element=body.is_browser_element,
         replaces_step_id=step_id,
         error_context=failure,
+        page_outline=await current_page_outline(app, session_id, user_request, step_id, regenerating=True),
     )
-    drop_kernel(app, session_id)
     if new_step is None or not response.success:
         return {
             "success": False,
             "error": response.error or "AI 응답 실패",
             "partial": getattr(response, "partial", False),
         }
+    drop_kernel(app, session_id)  # 코드가 바뀌었다 — 다음 실행은 처음부터 (실패했으면 열어 둔 브라우저를 그대로 둔다)
     return {
         "success": True,
         "step": to_dict(new_step),

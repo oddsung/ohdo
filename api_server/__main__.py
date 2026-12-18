@@ -157,7 +157,13 @@ def main(argv: "list[str] | None" = None) -> None:
     sock, port = _bind_free_socket(args.host, args.port)
 
     app = create_app(token=token, data_dir=args.data_dir, config_dir=args.config_dir)
-    config = uvicorn.Config(app, log_level="info")
+    parent = os.environ.get("OHDO_ELECTRON_PID", "")
+    if parent.isdigit():
+        from api_server.deps import watch_parent
+
+        watch_parent(app, int(parent))
+    # 접속 기록은 남기지 않는다 — 화면이 초당 여러 번 묻는 주소가 있어 기록 파일이 몇 분 만에 넘친다
+    config = uvicorn.Config(app, log_level="info", access_log=False)
     server = uvicorn.Server(config)
 
     # 소켓이 이미 bind+listen 상태이므로, 이 줄 이후 들어오는 연결은 큐잉되어

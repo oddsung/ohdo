@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ko">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <!-- 오버레이는 IPC(preload)로만 통신 — 네트워크 불필요. 최소 CSP (self 스크립트만). -->
@@ -53,7 +53,8 @@
   </head>
   <body>
     <div id="sel"></div>
-    <div id="hint">드래그해서 캡처할 영역을 선택하세요 · Esc 취소</div>
+    <!-- 안내 글은 capture_overlay.ts 가 언어에 맞춰 넣는다 -->
+    <div id="hint"></div>
     <script type="module" src="/capture_overlay.ts"></script>
   </body>
 </html>

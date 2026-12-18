@@ -362,14 +362,61 @@ def check_python():
         bad.append(f"csv설명={(S._read('csv설명.txt') or '')[:150]!r}")
     return _result(bad, "소식 5·검색 5·표 2개·설명 일치")
 
+# ── 맞춰 본 적 없는 사이트 2 (site_quotes, 2026-12-18): 화면 구조 알려 주기를 설치본으로 볼 때 처음 썼다 ──
+# quotes.toscrape.com 은 자동화 연습용으로 운영되는 사이트다.
+
+
+def check_quotes():
+    from lxml import html
+
+    def squash(s: str) -> str:
+        return re.sub(r"\s+", " ", s).strip().strip("“”\"")
+
+    def quotes(url: str) -> list:
+        page = html.fromstring(_get(url))
+        return [
+            [
+                squash(q.xpath("string(.//span[@class='text'])")),
+                squash(q.xpath("string(.//small[@class='author'])")),
+                [squash(t.text_content()) for t in q.xpath(".//a[@class='tag']")],
+                q.xpath(".//a[contains(@href,'/author/')]/@href")[0],
+            ]
+            for q in page.xpath("//div[@class='quote']")
+        ]
+
+    bad = []
+    home, love = quotes("https://quotes.toscrape.com/"), quotes("https://quotes.toscrape.com/tag/love/")
+    rows = [" ".join(squash(c) for c in r) for r in _cells("명언.xlsx")]
+    hit = [q for q in home[:5] if any(q[0] in r and q[1] in r for r in rows)]
+    if len(hit) != 5 or not 5 <= len(rows) <= 6:
+        bad.append(f"명언: 5개 중 {len(hit)}개 일치, 저장 {len(rows)}줄, 예) {rows[:2]}")
+    who = html.fromstring(_get("https://quotes.toscrape.com" + home[0][3]))
+    want = [squash(who.xpath(f"string(//*[@class='{c}'])")) for c in ("author-title", "author-born-date")]
+    place = re.sub(r"^in\s+", "", squash(who.xpath("string(//*[@class='author-born-location'])")))
+    got = squash(S._read("작가.txt") or "")
+    miss = [w for w in (*want, place) if w not in got]
+    if miss or len(got) > 300:
+        bad.append(f"작가: 빠진 값 {miss}, 저장 {got[:200]!r}")
+    count = _nums([S._read("개수.txt") or ""])
+    if len(love) not in count:
+        bad.append(f"개수: 기대 {len(love)}, 실제 {(S._read('개수.txt') or '')[:80]!r}")
+    tags = squash(S._read("태그.txt") or "")
+    lost = [t for t in (love[0][1], *love[0][2]) if t not in tags]
+    extra = [t for q in love[1:] for t in q[2] if t not in love[0][2] and re.search(rf"\b{re.escape(t)}\b", tags)]
+    if lost or extra:
+        bad.append(f"태그: 빠짐 {lost}, 다른 명언의 태그 {extra[:4]}, 저장 {tags[:200]!r}")
+    return _result(bad, f"명언 5·작가·사랑 명언 {len(love)}개·첫 명언 태그 일치")
+
 
 PY, DOCS = "Welcome to Python.org", r"^Python [\d.]+ documentation"
 KR = "대한민국 정책브리핑"
+QUOTES = "Quotes to Scrape"
 # 사람이 보면 아는 부처 이름 (값 확인에서 눈 역할)
 DEPT = (
     r"(외교|법무|국방|통일|국토교통|보건복지|고용노동|교육|환경|행정안전|문화체육관광|농림축산식품|해양수산|산업통상|중소벤처기업"
     r"|재정경제|기획재정|기후에너지환경|과학기술정보통신|성평등가족|국가보훈)부|(법제|식품의약품안전|인사혁신|기획예산|국가데이터|지식재산)처"
-    r"|\w+(청|위원회)$|국무조정실"
+    # 화면 쪽(JS)에서도 쓰이는 식이다 — JS 의 \w 는 한글을 못 읽으므로 [가-힣] 로 적는다
+    r"|[가-힣]+(청|위원회)$|국무조정실"
 )
 SCENARIOS = {
     "site_korea": {
@@ -388,6 +435,19 @@ SCENARIOS = {
             _say(f"{W}\\보도자료.xlsx 에 부처별로 몇 건인지 세어서 '부처별' 시트로 추가해줘"),
         ],
         "check": check_korea,
+    },
+    "site_quotes": {
+        "steps": [
+            _say("크롬으로 https://quotes.toscrape.com 열어줘"),
+            _say(f"명언과 그 명언을 말한 사람을 위에서부터 5개 {W}\\명언.xlsx 에 저장해줘"),
+            _p(QUOTES, "name:(about)|Hyperlink"),
+            {**_say(f"이 사람의 이름, 태어난 날짜, 태어난 곳을 {W}\\작가.txt 에 저장해줘"), "look": {"must": r"\d{4}", "note": "태어난 날짜가 없어요"}},
+            _say("이전 페이지로 돌아가줘"),
+            _p(QUOTES, "name:love|Hyperlink"),
+            _say(f"이 화면에 명언이 모두 몇 개 있는지 {W}\\개수.txt 에 저장해줘"),
+            _say(f"첫 번째 명언을 말한 사람과 그 명언에 붙은 태그들을 {W}\\태그.txt 에 저장해줘"),
+        ],
+        "check": check_quotes,
     },
     "site_python": {
         "steps": [

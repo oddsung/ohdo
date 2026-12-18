@@ -59,7 +59,8 @@ def seed_config_dir(config_dir: "str | Path", source_dir: "str | Path | None" = 
 
 def load_json(path: Path) -> dict:
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
     except Exception:
         return {}
 
@@ -87,6 +88,8 @@ def prepare_run(app, service, kernel, session_id: str) -> None:
             return default
 
     service.set_step_delay(int(number("execution", "step_delay_ms", 0, 60_000, 500)))
+    # 한 단계의 최대 실행 시간 — 전에는 60초 고정이라 '2분 기다려' 같은 단계가 늘 실패했다
+    kernel.default_timeout = int(number("execution", "step_timeout_seconds", 10, 3600, 300))
     folder = session_captures_dir(service, session_id)
     confidence = number("execution", "image_confidence", 0.6, 0.99, 0.9)
     kernel.execute_block(
@@ -152,9 +155,16 @@ class UpdateStepRequest(BaseModel):
 
 
 class RenameSessionRequest(BaseModel):
-    """세션 이름변경 (handoff §47 백로그 #9 — save_session 위임)."""
+    """작업의 이름·폴더 바꾸기. 준 것만 바꾼다 (folder 가 빈 글자면 폴더에서 꺼냄)."""
 
-    title: str
+    title: Optional[str] = None
+    folder: Optional[str] = None
+
+
+class ImportStepsRequest(BaseModel):
+    """다른 작업의 단계를 이 작업 끝에 복사해 붙이기."""
+
+    source_id: str
 
 
 class DuplicateSessionRequest(BaseModel):
@@ -226,8 +236,68 @@ class ImportRequest(BaseModel):
 
 
 def save_json(path: Path, data: dict) -> None:
-    """dict 를 들여쓰기 JSON(UTF-8)으로 저장 — config/settings.json 쓰기용."""
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    """dict 를 들여쓰기 JSON(UTF-8)으로 저장 — config/settings.json 쓰기용.
+
+    다 쓴 뒤 한 번에 바꾼다 — 쓰는 도중 꺼지거나 다른 요청이 읽으면 API 키가 든 설정이 잘렸다.
+    """
+    import os
+
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    try:
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def read_settings_for_update(path: Path) -> dict:
+    """설정을 고쳐 쓰려고 읽는다. 파일이 있는데 읽지 못하면 예외 — 빈 설정으로 덮어써 키를 지우지 않게."""
+    if not path.exists():
+        return {}
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("settings.json 의 모양이 맞지 않습니다")
+    return data
+
+
+def clean_settings(settings: dict, defaults: dict) -> dict:
+    """저장할 설정의 숫자 값을 확인한다 — 빈칸·글자·범위 밖이면 기본값으로.
+
+    확인 없이 저장하면 AI 연결이 만들어지지 않아, 저장은 '성공'인데 다음 만들기에서 알 수 없는 오류가 났다.
+    """
+    limits = {
+        ("execution", "step_delay_ms"): (0, 60_000),
+        ("execution", "step_timeout_seconds"): (10, 3600),
+        ("execution", "image_confidence"): (0.6, 0.99),
+    }
+    out = json.loads(json.dumps(settings))
+
+    def fix(section: dict, base: dict, key: str, low: float, high: float) -> None:
+        if key not in section:
+            return
+        try:
+            value = float(section[key])
+            if not low <= value <= high:
+                raise ValueError
+            section[key] = int(value) if float(value).is_integer() and not isinstance(base.get(key), float) else value
+        except (TypeError, ValueError):
+            if key in base:
+                section[key] = base[key]
+            else:
+                section.pop(key)
+
+    for (name, key), (low, high) in limits.items():
+        if isinstance(out.get(name), dict):
+            fix(out[name], defaults.get(name) or {}, key, low, high)
+    ai, base_ai = out.get("ai"), defaults.get("ai") or {}
+    if isinstance(ai, dict):
+        for engine, conf in ai.items():
+            if isinstance(conf, dict):
+                base = base_ai.get(engine) if isinstance(base_ai.get(engine), dict) else {}
+                fix(conf, base, "timeout_seconds", 5, 3600)
+                fix(conf, base, "max_tokens", 256, 200_000)
+                fix(conf, base, "temperature", 0, 2)
+    return out
 
 
 # ── AppService / 인증 / kernel / 녹화 컨트롤러 ─────────
@@ -252,11 +322,25 @@ def get_app_service(app):
         from core.app_service import AppService, PromptBuilder
 
         # settings.json 은 --config-dir(사용자 영속) 우선, prompts.json 은 항상 번들 (handoff §81).
-        settings = load_json(settings_path(app))
+        path = Path(settings_path(app))
+        if path.exists():
+            try:
+                read_settings_for_update(path)
+            except Exception:  # noqa: BLE001 — 손상된 설정은 덮어쓰지 않고 옆에 보관한다
+                try:
+                    path.replace(path.with_name("settings.damaged.json"))
+                    app.state.settings_reset = True
+                except OSError:
+                    pass
+        settings = load_json(path)
         service = AppService.create_default(data_dir=app.state.data_dir, settings=settings)
         if settings.get("ai"):
             service.reload_ai(settings)
         service.set_prompt_builder(PromptBuilder(load_json(CONFIG_DIR / "prompts.json")))
+        try:  # 휴지통의 30일 지난 세션을 지운다 (전에는 부르는 곳이 없어 영원히 남았다)
+            service._repo.manager.purge_trash()
+        except Exception:  # noqa: BLE001
+            pass
         app.state.app_service = service
     return app.state.app_service
 
@@ -306,6 +390,80 @@ def get_kernel(app, service, session_id: str):
                 pass
             app.state.kernels[session_id] = kernel
     return kernel
+
+
+async def current_page_outline(app, session_id: str, user_request: str, step_id: int, regenerating: bool = False) -> str:
+    """이 세션의 실행기가 열어 둔 웹 화면의 구조(값은 가림). 없으면 '' — 실행기를 새로 띄우지 않는다.
+
+    step_id: 만들 단계의 번호. 브라우저가 그 단계가 볼 화면에 있을 때만 — 바로 앞 단계까지 실행했거나 그 단계를
+    마지막으로 실행했을 때. 전체 실행 뒤 가운데 단계를 다시 만들면 브라우저는 다른 화면에 있고, 그 구조를 알려 주면
+    짐작보다 나쁘다.
+    """
+    import asyncio
+
+    from core.page_outline import read_outline, wants_outline
+
+    kernel = app.state.kernels.get(session_id)
+    if kernel is None or not wants_outline(user_request, regenerating):
+        return ""
+    if getattr(kernel, "last_step_id", -1) not in (step_id - 1, step_id):
+        return ""
+    try:
+        return await asyncio.to_thread(read_outline, kernel)
+    except Exception:
+        return ""
+
+
+_STOP_LOCK = __import__("threading").Lock()
+
+
+def stop_everything(app) -> None:
+    """실행 중인 자동화(실행기)를 모두 멈춘다 — 앱 종료·부모 프로세스 소멸 때.
+
+    한 번에 하나만: 둘이 함께 부르면 뒤의 것이 '남은 것 없음' 으로 보고 프로세스를 먼저 끝내
+    앞의 것이 멈추던 실행기가 살아남았다 (실측 2026-12-18, 설치본에서 창을 닫은 뒤에도 자동화가 계속 돎).
+    """
+    with _STOP_LOCK:
+        for session_id in list(app.state.kernels):
+            drop_kernel(app, session_id)
+
+
+def watch_parent(app, pid: int, interval: float = 2.0) -> None:
+    """앱(Electron)이 사라지면 자동화를 멈추고 이 프로세스도 끝낸다 (강제 종료·충돌 대비).
+
+    이것이 없으면 실행 프로그램과 자동화가 주인 없이 남아 포트와 설치 폴더를 잡고 있는다.
+    """
+    import os
+    import threading
+    import time
+
+    def alive() -> bool:
+        if os.name != "nt":
+            try:
+                os.kill(pid, 0)
+                return True
+            except OSError:
+                return False
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+        if not handle:
+            return False
+        try:
+            return kernel32.WaitForSingleObject(handle, 0) == 0x102  # WAIT_TIMEOUT = 아직 실행 중
+        finally:
+            kernel32.CloseHandle(handle)
+
+    def loop() -> None:
+        while alive():
+            time.sleep(interval)
+        try:
+            stop_everything(app)
+        finally:
+            os._exit(0)
+
+    threading.Thread(target=loop, name="ohdo-parent-watch", daemon=True).start()
 
 
 def drop_kernel(app, session_id: str) -> None:

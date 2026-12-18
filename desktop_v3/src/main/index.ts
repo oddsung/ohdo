@@ -11,15 +11,68 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "child_process";
 import { createServer } from "net";
 import { randomBytes } from "crypto";
-import { existsSync, readFileSync, writeFileSync } from "fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "fs";
 import { join } from "path";
-import { app, BrowserWindow, dialog, ipcMain, screen, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, screen, shell } from "electron";
 import { autoUpdater } from "electron-updater";
 
 const READY_MARKER = "OHDO_API_READY";
 const PREFERRED_PORT = 8765;
 const READY_TIMEOUT_MS = 30_000;
 const KILL_GRACE_MS = 5_000;
+
+// ── 로그 파일 ────────────────────────────────────────────────────────
+// 설치본은 콘솔이 없어 문제가 생겨도 남는 것이 없었다. userData\logs\main.log 에 남기고
+// (2MB 를 넘으면 main.old.log 로 한 번 넘긴다) 정보 창에서 폴더를 열 수 있게 한다.
+// 접속 토큰은 가린다 — 사용자가 이 파일을 보내 줄 수 있어야 한다.
+const LOG_DIR = join(app.getPath("userData"), "logs");
+const LOG_FILE = join(LOG_DIR, "main.log");
+function redact(text: string): string {
+  return text
+    .replace(/(token["'=:\s]+)[A-Za-z0-9_\-]{16,}/gi, "$1***")
+    .replace(/(Bearer\s+)[A-Za-z0-9_\-]{16,}/g, "$1***");
+}
+function writeLog(level: string, parts: unknown[]): void {
+  try {
+    mkdirSync(LOG_DIR, { recursive: true });
+    try {
+      if (statSync(LOG_FILE).size > 2 * 1024 * 1024) renameSync(LOG_FILE, join(LOG_DIR, "main.old.log"));
+    } catch {
+      /* 아직 파일이 없음 */
+    }
+    const text = parts
+      .map((p) => (p instanceof Error ? p.stack || p.message : typeof p === "string" ? p : JSON.stringify(p)))
+      .join(" ");
+    appendFileSync(LOG_FILE, `${new Date().toISOString()} ${level} ${redact(text)}\n`);
+  } catch {
+    /* 로그 실패로 앱이 멈추면 안 된다 */
+  }
+}
+for (const level of ["log", "warn", "error"] as const) {
+  const original = console[level].bind(console);
+  console[level] = (...parts: unknown[]) => {
+    original(...parts);
+    writeLog(level, parts);
+  };
+}
+
+/** 화면 언어를 모르는 main 의 안내문 — 윈도우 언어가 한국어면 한국어. */
+function say(ko: string, en: string): string {
+  return app.getLocale().startsWith("ko") ? ko : en;
+}
+
+// 설치본은 하나만 띄운다 — 둘이 뜨면 같은 세션·설정 파일을 서로 덮어쓴다.
+// (개발 실행은 제외: 시험 도구가 사용자 앱이 켜진 채로도 돌 수 있어야 한다)
+const hasLock = !app.isPackaged || app.requestSingleInstanceLock();
+if (!hasLock) app.quit();
+else app.on("second-instance", () => focusMain());
+
+process.on("uncaughtException", (err) => {
+  console.error("[main] uncaughtException", err);
+});
+process.on("unhandledRejection", (err) => {
+  console.error("[main] unhandledRejection", err);
+});
 
 // ── GPU 샌드박스 자동 fallback (handoff §85) ─────────────────────────
 // 일부 환경(보안 에이전트의 경로 기반 인젝션 등)에서 **설치 경로의 앱만** GPU 샌드박스
@@ -64,6 +117,8 @@ interface ApiInfo {
 
 let pyProc: ChildProcessWithoutNullStreams | null = null;
 let apiInfo: ApiInfo | null = null;
+let bridgeReady: Promise<ApiInfo | null> = Promise.resolve(null);
+let quitting = false;
 let mainWindow: BrowserWindow | null = null;
 // element picker 오버레이: **디스플레이마다 1개**. 단일 spanning 투명창은 Windows 에서
 // 보조 모니터(특히 다른 DPI)에 합성/렌더되지 않아 붉은 박스가 주모니터에서만 보였다(§77).
@@ -98,11 +153,16 @@ const runFx: RunFxState = {
   closeTimer: null,
 };
 
+function devRendererUrl(): string | undefined {
+  return app.isPackaged ? undefined : process.env.ELECTRON_RENDERER_URL;
+}
+
 /** 프로젝트 루트 = desktop_v3/ 의 부모. dev 에서 .venv 와 api_server 가 여기에 있다. */
 function projectRoot(): string {
   // dev: app.getAppPath() === .../ohdo/desktop_v3 → 부모가 프로젝트 루트.
   // packaged: OHDO_PROJECT_ROOT override 가 없으면 resourcesPath (frozen 번들 spawn 시 cwd 미사용).
-  return process.env.OHDO_PROJECT_ROOT || join(app.getAppPath(), "..");
+  // 설치본은 환경 변수로 다른 폴더·파이썬·화면 주소를 가리키지 못하게 한다 (개발용 값).
+  return (!app.isPackaged && process.env.OHDO_PROJECT_ROOT) || join(app.getAppPath(), "..");
 }
 
 /** Python 브리지 실행 커맨드 (handoff §46).
@@ -122,7 +182,7 @@ function projectRoot(): string {
 function bridgeCommand(port: number): { cmd: string; args: string[]; cwd: string } {
   const root = projectRoot();
 
-  if (process.env.OHDO_PYTHON) {
+  if (process.env.OHDO_PYTHON && !app.isPackaged) {
     return {
       cmd: process.env.OHDO_PYTHON,
       args: ["-m", "api_server", "--port", String(port)],
@@ -183,14 +243,22 @@ function findFreePort(): Promise<number> {
 function startPythonBridge(): Promise<ApiInfo> {
   return new Promise(async (resolve, reject) => {
     const token = randomBytes(32).toString("hex");
-    const port = await findFreePort();
+    let port: number;
+    try {
+      port = await findFreePort();
+    } catch (err) {
+      reject(err);
+      return;
+    }
     const { cmd, args, cwd } = bridgeCommand(port);
 
     console.log(`[main] python bridge spawn: ${cmd} ${args.join(" ")} (cwd=${cwd})`);
 
     const child = spawn(cmd, args, {
       cwd,
-      env: { ...process.env, OHDO_API_TOKEN: token, PYTHONUNBUFFERED: "1" },
+      // OHDO_ELECTRON_PID: 이 앱이 강제 종료돼도 실행 프로그램이 남지 않게 스스로 끝낸다.
+      env: { ...process.env, OHDO_API_TOKEN: token, PYTHONUNBUFFERED: "1", OHDO_ELECTRON_PID: String(process.pid) },
+      windowsHide: true,
     });
     pyProc = child;
 
@@ -200,6 +268,7 @@ function startPythonBridge(): Promise<ApiInfo> {
     const timer = setTimeout(() => {
       if (!settled) {
         settled = true;
+        child.kill(); // 늦게 뜬 프로세스가 쓰이지도 않은 채 남지 않게
         reject(new Error(`Python 브리지 READY 타임아웃 (${READY_TIMEOUT_MS}ms)`));
       }
     }, READY_TIMEOUT_MS);
@@ -239,6 +308,15 @@ function startPythonBridge(): Promise<ApiInfo> {
         settled = true;
         clearTimeout(timer);
         reject(new Error(`Python 브리지가 READY 전에 종료됨 (code=${code})`));
+      } else if (!quitting) {
+        apiInfo = null;
+        offerRestart(
+          say("실행 프로그램이 멈췄습니다", "The automation engine stopped"),
+          say(
+            "ohdo 를 다시 시작하면 계속 쓸 수 있습니다. 만든 단계는 저장되어 있습니다.",
+            "Restart ohdo to continue. Your steps are saved.",
+          ),
+        );
       }
     });
 
@@ -252,18 +330,53 @@ function startPythonBridge(): Promise<ApiInfo> {
   });
 }
 
-/** Python 브리지를 정중히(SIGTERM) 종료하고, 유예 후 강제 종료한다. */
-function stopPythonBridge(): void {
-  const child = pyProc;
-  if (!child || child.killed) return;
-  console.log("[main] python bridge SIGTERM");
-  child.kill("SIGTERM");
-  setTimeout(() => {
-    if (pyProc && !pyProc.killed) {
-      console.log("[main] python bridge 강제 종료(SIGKILL)");
-      pyProc.kill("SIGKILL");
+/** 다시 시작을 권하는 창 — 실행 프로그램이 죽었거나 시작하지 못했을 때. */
+let restartOffered = false;
+function offerRestart(title: string, detail: string): void {
+  if (restartOffered || quitting) return;
+  restartOffered = true;
+  const options = {
+    type: "warning" as const,
+    message: title,
+    detail,
+    buttons: [say("다시 시작", "Restart"), say("닫기", "Close")],
+    defaultId: 0,
+    cancelId: 1,
+    noLink: true,
+  };
+  const shown =
+    mainWindow && !mainWindow.isDestroyed()
+      ? dialog.showMessageBox(mainWindow, options)
+      : dialog.showMessageBox(options);
+  void shown.then((r) => {
+    restartOffered = false;
+    if (r.response === 0) {
+      app.relaunch();
+      app.quit();
     }
-  }, KILL_GRACE_MS);
+  });
+}
+
+/** 실행 프로그램을 끝낸다. 먼저 스스로 정리(실행 중인 자동화 중지)하게 하고, 안 끝나면 강제 종료.
+ *  윈도우의 kill 은 즉시 종료라 정리할 틈이 없어, 앱을 닫은 뒤에도 자동화가 계속 돌았다. */
+async function stopPythonBridge(): Promise<void> {
+  const child = pyProc;
+  if (!child || child.exitCode !== null) return;
+  const gone = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+  const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+  if (apiInfo) {
+    await fetch(`${apiInfo.baseUrl}/shutdown`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${apiInfo.token}` },
+      signal: AbortSignal.timeout(2000),
+    }).catch(() => {});
+    await Promise.race([gone, wait(KILL_GRACE_MS)]);
+  }
+  if (child.exitCode === null) {
+    console.log("[main] python bridge 강제 종료");
+    child.kill();
+    await Promise.race([gone, wait(1000)]);
+  }
 }
 
 // ── 커스텀 타이틀바 + 창 상태 영속 (OpenCode/VS Code 스타일 IDE 셸) ──
@@ -340,13 +453,21 @@ function saveWindowState(): void {
 
 function createWindow(): void {
   const state = loadWindowState();
+  // 작은 화면(예: 1920x1080 을 150% 로 쓰는 노트북 = 1280x720)에서 창이 화면보다 커지지 않게
+  const area = (
+    typeof state.x === "number" && typeof state.y === "number"
+      ? screen.getDisplayNearestPoint({ x: state.x, y: state.y })
+      : screen.getPrimaryDisplay()
+  ).workArea;
+  state.width = Math.min(state.width, area.width);
+  state.height = Math.min(state.height, area.height);
   mainWindow = new BrowserWindow({
     x: state.x,
     y: state.y,
     width: state.width,
     height: state.height,
-    minWidth: 940,
-    minHeight: 600,
+    minWidth: Math.min(1024, area.width),
+    minHeight: Math.min(600, area.height),
     backgroundColor: "#313338",
     show: false,
     autoHideMenuBar: true,
@@ -364,10 +485,37 @@ function createWindow(): void {
   if (state.maximized) mainWindow.maximize();
   mainWindow.on("ready-to-show", () => mainWindow?.show());
   mainWindow.on("close", () => saveWindowState());
+  // 창을 닫으면 앱도 끝낸다 — 실행·고르기 표시 창이 남아 있으면 window-all-closed 가 오지 않아
+  // 화면 표시와 자동화가 창 없이 계속 남았다.
+  mainWindow.on("closed", () => {
+    mainWindow = null;
+    app.quit();
+  });
+  // 앱 화면은 다른 주소로 바뀌지 않는다 (파일을 창에 떨어뜨리면 화면이 그 파일로 바뀌던 문제).
+  mainWindow.webContents.on("will-navigate", (event, url) => {
+    if (url !== mainWindow?.webContents.getURL()) event.preventDefault();
+  });
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
+    return { action: "deny" };
+  });
+  mainWindow.webContents.on("render-process-gone", (_event, details) => {
+    console.error(`[main] renderer gone: ${details.reason}`);
+    if (quitting || details.reason === "clean-exit") return;
+    void dialog
+      .showMessageBox({
+        type: "warning",
+        message: say("화면에 문제가 생겼습니다", "The window stopped working"),
+        detail: say("화면을 다시 불러옵니다. 만든 단계는 저장되어 있습니다.", "The window will reload. Your steps are saved."),
+        buttons: [say("다시 불러오기", "Reload")],
+      })
+      .then(() => mainWindow?.webContents.reload());
+  });
 
   // electron-vite 가 dev 서버 URL 을 ELECTRON_RENDERER_URL 로 주입한다.
-  if (process.env.ELECTRON_RENDERER_URL) {
-    mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL);
+  const devUrl = devRendererUrl();
+  if (devUrl) {
+    mainWindow.loadURL(devUrl);
   } else {
     mainWindow.loadFile(join(__dirname, "../renderer/index.html"));
   }
@@ -383,7 +531,7 @@ function createWindow(): void {
 function createPickOverlay(): void {
   if (overlayWindows.length) return;
 
-  const devUrl = process.env.ELECTRON_RENDERER_URL;
+  const devUrl = devRendererUrl();
   // 디스플레이마다 1개 — 단일 spanning 투명창은 멀티모니터(특히 다른 DPI)에서 보조모니터에
   // 합성 안 됨(§77). 각 창은 자기 디스플레이의 bounds(DIP)만 덮어 그 모니터에 정상 렌더.
   for (const d of screen.getAllDisplays()) {
@@ -500,7 +648,7 @@ function createCaptureOverlay(): void {
   });
   captureWindow.setAlwaysOnTop(true, "screen-saver");
 
-  const devUrl = process.env.ELECTRON_RENDERER_URL;
+  const devUrl = devRendererUrl();
   if (devUrl) {
     captureWindow.loadURL(`${devUrl}/capture_overlay.html`);
   } else {
@@ -514,7 +662,7 @@ function createCaptureOverlay(): void {
 
 function closeCaptureOverlay(): void {
   if (captureWindow) {
-    captureWindow.destroy();
+    if (!captureWindow.isDestroyed()) captureWindow.destroy();
     captureWindow = null;
   }
 }
@@ -557,7 +705,7 @@ function physicalRectToOverlayCss(
 /** 실행 FX 오버레이 생성/해제 (handoff §79) — picker 오버레이(§77)와 동일 창 구조. */
 function createRunOverlays(): void {
   if (runOverlays.length) return;
-  const devUrl = process.env.ELECTRON_RENDERER_URL;
+  const devUrl = devRendererUrl();
   for (const d of screen.getAllDisplays()) {
     const win = new BrowserWindow({
       x: d.bounds.x,
@@ -771,7 +919,7 @@ function registerPickIpc(): void {
           ipcMain.removeListener("capture:done", onDone);
           ipcMain.removeListener("capture:cancel", onCancel);
           closeCaptureOverlay();
-          if (mainWindow?.isMinimized()) mainWindow.restore();
+          if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isMinimized()) mainWindow.restore();
         };
         const finish = (value: { left: number; top: number; width: number; height: number } | null) => {
           if (settled) return;
@@ -858,6 +1006,14 @@ function registerPickIpc(): void {
 // 배너를 무시해도 autoInstallOnAppQuit(기본 true)로 앱 종료 시 설치된다.
 // v1.0 은 미서명(§81 결정) — electron-updater 는 실행 중 앱이 미서명이면 서명 검증을
 // 건너뛰므로 동작에 문제없다. repo 가 private 인 동안 확인은 404 로 조용히 실패(로그만).
+/** a 가 b 보다 새 버전인가 (1.2.10 > 1.2.9). 같거나 설치된 것이 더 새것이면 false. */
+function isNewer(a: string, b: string): boolean {
+  const parts = (v: string) => v.split(/[.+-]/).map((n) => parseInt(n, 10) || 0);
+  const [x, y] = [parts(a), parts(b)];
+  for (let i = 0; i < 3; i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) > (y[i] ?? 0);
+  return false;
+}
+
 function setupAutoUpdater(): void {
   // About 다이얼로그의 수동 "업데이트 확인" (handoff §90). packaged 가드는 핸들러
   // 내부에서 — dev 에서도 invoke 가 throw 하지 않고 status="dev" 를 받게 한다.
@@ -867,14 +1023,15 @@ function setupAutoUpdater(): void {
       const current = app.getVersion();
       const r = await autoUpdater.checkForUpdates();
       const next = r?.updateInfo?.version;
-      if (next && next !== current) {
+      if (next && isNewer(next, current)) {
         // autoDownload=true 라 이 시점부터 내려받는 중 — 완료되면 update-downloaded
         // 이벤트가 renderer 배너(UpdateNotice)를 띄운다.
         return { status: "available", version: next };
       }
       return { status: "latest", version: current };
     } catch (e) {
-      return { status: "error", message: e instanceof Error ? e.message : String(e) };
+      console.warn("[updater] manual check failed:", e);
+      return { status: "error" };
     }
   });
 
@@ -904,8 +1061,19 @@ function setupAutoUpdater(): void {
 }
 
 app.whenReady().then(async () => {
+  if (!hasLock) return;
+  // 설치본에서는 기본 메뉴의 단축키(Ctrl+R 새로고침, Ctrl+W 닫기, 개발자 도구)가 살아 있으면 안 된다.
+  if (app.isPackaged) Menu.setApplicationMenu(null);
   // renderer 가 API 접속 정보를 요청할 때 응답 (preload → contextBridge).
-  ipcMain.handle("ohdo:get-api-info", () => apiInfo);
+  // 실행 프로그램이 뜰 때까지 기다렸다가 답한다 — 창은 먼저 보여 준다.
+  ipcMain.handle("ohdo:get-api-info", (event) => {
+    if (event.sender !== mainWindow?.webContents) return null; // 접속 정보는 앱 화면에만
+    return apiInfo ?? bridgeReady;
+  });
+  ipcMain.handle("app:open-logs", () => {
+    mkdirSync(LOG_DIR, { recursive: true });
+    void shell.openPath(LOG_DIR);
+  });
   // About 다이얼로그 (handoff §90) — 앱/런타임 버전 정보.
   ipcMain.handle("app:get-info", () => ({
     version: app.getVersion(),
@@ -923,15 +1091,27 @@ app.whenReady().then(async () => {
   registerRunFxIpc();
   setupAutoUpdater();
 
-  try {
-    apiInfo = await startPythonBridge();
-    console.log(`[main] bridge ready at ${apiInfo.baseUrl}`);
-  } catch (err) {
-    console.error("[main] Python 브리지 시작 실패:", err);
-    // 브리지가 없어도 창은 띄운다 — renderer 가 에러 상태를 표시한다.
-    apiInfo = null;
-  }
-
+  console.log(`[main] ohdo ${app.getVersion()} start (packaged=${app.isPackaged})`);
+  // 창을 먼저 띄운다 — 실행 프로그램이 뜨는 몇 초 동안 아무것도 안 보이면 사용자가 다시 더블클릭한다.
+  bridgeReady = startPythonBridge().then(
+    (info) => {
+      apiInfo = info;
+      console.log(`[main] bridge ready at ${info.baseUrl}`);
+      return info;
+    },
+    (err) => {
+      console.error("[main] Python 브리지 시작 실패:", err);
+      apiInfo = null;
+      offerRestart(
+        say("실행 프로그램을 시작하지 못했습니다", "The automation engine could not start"),
+        say(
+          "다시 시작해 보세요. 계속 안 되면 정보 창에서 로그 폴더를 열어 main.log 를 보내 주세요.",
+          "Try restarting. If it keeps failing, open the log folder from About and send main.log.",
+        ),
+      );
+      return null;
+    },
+  );
   createWindow();
 
   app.on("activate", () => {
@@ -939,13 +1119,26 @@ app.whenReady().then(async () => {
   });
 });
 
-app.on("before-quit", () => {
+let bridgeStopped = false;
+let bridgeStopping = false;
+app.on("before-quit", (event) => {
+  quitting = true;
   closePickOverlay();
   closeRunOverlays();
-  stopPythonBridge();
+  closeCaptureOverlay();
+  if (bridgeStopped || !pyProc) return;
+  // 실행 프로그램이 정리할 시간을 준 뒤 끝낸다
+  event.preventDefault();
+  // 이 이벤트는 여러 번 온다(창 닫힘 + 모든 창 닫힘). 종료 요청이 두 번 가면 실행 프로그램이
+  // 자동화를 멈추는 도중에 먼저 끝나 자동화가 주인 없이 남았다 (실측 2026-12-18).
+  if (bridgeStopping) return;
+  bridgeStopping = true;
+  void stopPythonBridge().finally(() => {
+    bridgeStopped = true;
+    app.quit();
+  });
 });
 
 app.on("window-all-closed", () => {
-  stopPythonBridge();
   if (process.platform !== "darwin") app.quit();
 });

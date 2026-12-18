@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
@@ -13,8 +14,10 @@ from api_server.deps import (
     get_kernel,
     prepare_run,
     step_result_dict,
+    to_dict,
 )
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
@@ -66,7 +69,25 @@ async def ws_execute(ws: WebSocket) -> None:
         # executor 스레드 → asyncio 큐 (thread-safe).
         loop.call_soon_threadsafe(queue.put_nowait, msg)
 
-    kernel = get_kernel(app, service, session_id)
+    ids = [to_dict(s).get("step_id") for s in session.steps]
+    if mode in ("single", "from") and step_id not in ids:
+        await ws.send_json({"type": "error", "message": "실행할 단계를 찾지 못했습니다. 화면을 새로 고친 뒤 다시 실행해 주세요."})
+        await ws.close()
+        return
+    # 한 번에 하나만 — 실행이 겹치면 같은 작업이 두 번 실행된다
+    if getattr(app.state, "run_active", False):
+        await ws.send_json({"type": "error", "message": "이미 실행 중입니다. 끝나거나 중단한 뒤 다시 실행해 주세요."})
+        await ws.close()
+        return
+    app.state.run_active = True
+    try:
+        kernel = get_kernel(app, service, session_id)
+    except Exception:
+        app.state.run_active = False
+        logger.exception("실행기 시작 실패")
+        await ws.send_json({"type": "error", "message": "실행 준비에 실패했습니다. ohdo 를 다시 시작한 뒤 실행해 주세요."})
+        await ws.close()
+        return
 
     # mode → run_blocks 인자 매핑 (ui_v2 _on_run_* 패턴):
     #   all    : 전체 (start=1, stop=None)
@@ -79,7 +100,10 @@ async def ws_execute(ws: WebSocket) -> None:
     else:
         start_from, stop_after = 1, None
 
+    finished = False  # 실행이 끝났는가 — 끝난 뒤의 연결 끊김은 정상이다
+
     async def _run() -> None:
+        nonlocal finished
         try:
             await asyncio.to_thread(prepare_run, app, service, kernel, session_id)
             await service.run_blocks(
@@ -88,7 +112,7 @@ async def ws_execute(ws: WebSocket) -> None:
                 start_from_step_id=start_from,
                 stop_after_step_id=stop_after,
                 on_step_start=lambda sid: _emit(
-                    {"type": "log", "message": f"▶ STEP {sid} 실행 중…"}
+                    {"type": "log", "message": f"▶ {sid}단계 실행 중…"}
                 ),
                 on_step_complete=lambda sid, r: _emit(
                     {"type": "step_done", "step_id": sid, "result": step_result_dict(r)}
@@ -99,6 +123,7 @@ async def ws_execute(ws: WebSocket) -> None:
         except Exception as exc:  # noqa: BLE001 — 사용자에게 전달
             _emit({"type": "error", "message": str(exc)})
         finally:
+            finished = True
             _emit({"type": "__end__"})  # 소비 루프 종료 신호
 
     run_task = asyncio.create_task(_run())
@@ -112,7 +137,13 @@ async def ws_execute(ws: WebSocket) -> None:
                     service.stop_blocks()
                     drop_kernel(app, session_id)
         except WebSocketDisconnect:
+            _abandoned()
+
+    def _abandoned() -> None:
+        """화면이 사라졌다(창 닫힘·새로 고침) — 멈출 방법이 없어진 자동화를 계속 돌리지 않는다."""
+        if not finished:
             service.stop_blocks()
+            drop_kernel(app, session_id)
 
     stop_task = asyncio.create_task(_listen_stop())
 
@@ -123,8 +154,9 @@ async def ws_execute(ws: WebSocket) -> None:
                 break
             await ws.send_json(msg)
     except WebSocketDisconnect:
-        service.stop_blocks()
+        _abandoned()
     finally:
+        app.state.run_active = False
         stop_task.cancel()
         run_task.cancel()
         try:

@@ -12,6 +12,7 @@ export interface SessionSummary {
   updated_at: string;
   total_steps: number;
   completed_steps: number;
+  folder: string; // 목록에서 묶어 보여 줄 폴더 이름 ("" = 폴더 없음). 이름표일 뿐 디스크 경로가 아니다
 }
 
 // core/saved_preview.py — gap: 이 줄 수 뒤에 생략된 줄이 있다
@@ -40,6 +41,8 @@ export interface Step {
   execution_result?: {
     success?: boolean;
     error?: string | null;
+    hint_code?: string; // 안내의 이름 — 화면 언어에 맞는 문구(hints.<이름>)를 고른다. 없으면 hint 를 그대로 보인다
+    hint?: string; // 실패했을 때 무엇을 하면 되는지 쉬운 말로 적은 한 줄 (서버가 붙인다, 없을 수 있음)
     output?: string;
     saved?: SavedFile[]; // 웹 작업에서 방금 저장된 파일의 앞뒤 몇 줄 (이 PC 에서만 표시)
     check?: "needed" | "ok";
@@ -54,6 +57,7 @@ export interface SessionDetail {
   project_type: string;
   created_at: string;
   updated_at: string;
+  folder?: string;
   steps: Step[];
   settings?: Record<string, unknown>;
   workflow_metadata?: Record<string, unknown>;
@@ -83,22 +87,34 @@ async function apiInfo(): Promise<{ baseUrl: string; token: string }> {
 
 async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const { baseUrl, token } = await apiInfo();
-  const res = await fetch(`${baseUrl}${path}`, {
-    ...init,
-    headers: {
-      Authorization: `Bearer ${token}`,
-      ...(init?.body ? { "Content-Type": "application/json" } : {}),
-      ...(init?.headers ?? {}),
-    },
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${baseUrl}${path}`, {
+      ...init,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        ...(init?.body ? { "Content-Type": "application/json" } : {}),
+        ...(init?.headers ?? {}),
+      },
+    });
+  } catch (e) {
+    console.warn(`[api] ${path} → network error`, e);
+    throw new Error(i18n.t("bridge.disconnected"));
+  }
   if (!res.ok) {
-    let detail = "";
+    let detail: unknown;
     try {
-      detail = (await res.json())?.detail ?? "";
+      detail = (await res.json())?.detail;
     } catch {
       /* non-JSON error body */
     }
-    throw new Error(`${path} → HTTP ${res.status}${detail ? `: ${detail}` : ""}`);
+    // 경로·상태 코드는 기록에만 남기고, 화면에는 서버가 준 문장이나 쉬운 말만 보인다.
+    console.warn(`[api] ${path} → HTTP ${res.status}`, detail ?? "");
+    if (typeof detail === "string" && detail.trim()) throw new Error(detail);
+    const s = res.status;
+    const key =
+      s === 401 || s === 403 ? "errors.auth" : s === 404 ? "errors.notFound" : s >= 500 ? "errors.server" : "errors.request";
+    throw new Error(i18n.t(key));
   }
   return res.json() as Promise<T>;
 }
@@ -220,7 +236,7 @@ export async function fetchCaptureObjectUrl(sessionId: string, filename: string)
   const res = await fetch(`${baseUrl}/sessions/${sessionId}/captures/${encodeURIComponent(filename)}`, {
     headers: { Authorization: `Bearer ${token}` },
   });
-  if (!res.ok) throw new Error(`capture load failed: ${res.status}`);
+  if (!res.ok) throw new Error(i18n.t("common.loadFailed"));
   return URL.createObjectURL(await res.blob());
 }
 
@@ -325,12 +341,31 @@ export function recordingCommit(
 
 // ── v3 패리티 (A)유형 세션/step 변경 (§47) ───────────
 
-export async function renameSession(sessionId: string, title: string): Promise<SessionDetail> {
+/** 작업의 이름·폴더 바꾸기 — 준 것만 바뀐다. folder 가 "" 이면 폴더에서 꺼낸다. */
+export async function updateSession(
+  sessionId: string,
+  change: { title?: string; folder?: string },
+): Promise<SessionDetail> {
   const data = await apiFetch<{ session: SessionDetail }>(`/sessions/${sessionId}`, {
     method: "PATCH",
-    body: JSON.stringify({ title }),
+    body: JSON.stringify(change),
   });
   return data.session;
+}
+
+export function renameSession(sessionId: string, title: string): Promise<SessionDetail> {
+  return updateSession(sessionId, { title });
+}
+
+/** 다른 작업(sourceId)의 단계를 모두 이 작업 끝에 복사해 붙인다. added = 붙인 단계 수. */
+export function importSteps(
+  sessionId: string,
+  sourceId: string,
+): Promise<{ success: boolean; added: number; session: SessionDetail }> {
+  return apiFetch(`/sessions/${sessionId}/import-steps`, {
+    method: "POST",
+    body: JSON.stringify({ source_id: sourceId }),
+  });
 }
 
 export async function deleteSession(sessionId: string): Promise<void> {

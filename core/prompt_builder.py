@@ -200,14 +200,16 @@ _HELPER_HINTS = (
         r"\d+\s*(?:개|건|위)|위에서|상위|전부|모두",
         "웹 화면의 목록을 읽는 것이면 `page_items(driver, limit=N)` 로 읽으세요 "
         "(가격이 없는 목록은 priced=False, 요청에 묶음의 이름이 있으면 section='그 이름'). "
-        "name 은 잘리지 않은 제목입니다. 링크를 모두 모으거나 화면 구조를 짐작해 읽지 마세요.",
+        "name 은 잘리지 않은 제목입니다. 링크를 모두 모으거나 화면 구조를 짐작해 읽지 마세요. "
+        "limit 은 요청에 개수가 있을 때만 넣고, '전부·모두' 면 넣지 마세요.",
     ),
     (
         r"순위|\d+\s*위|환율|시세|표(?:에|의|를|로)",
         r"저장|읽|적어|가져|알려|정리|뽑",
         "웹 화면의 표를 읽는 것이면 `page_table(driver, columns=[열 제목, ...], rows=…, limit=…)` 로 읽으세요. "
         "열 제목을 모르면 같은 뜻의 이름을 묶어 주세요: columns=['과목', ['점수', '성적']] (결과의 이름은 첫째 것). 예시의 낱말을 그대로 쓰지 말고 이번 화면에 있을 만한 이름을 쓰세요. "
-        "rows 를 주면 그 순서대로 돌려주니 이름을 다시 비교하지 마세요. 라벨 하나의 값이면 `labeled_value` 를 쓰세요.",
+        "rows 를 주면 그 순서대로 돌려주니 이름을 다시 비교하지 마세요. 라벨 하나의 값이면 `labeled_value` 를 쓰세요. "
+        "limit 은 요청에 개수가 있을 때만 넣고, '전부·모두' 면 넣지 마세요 (넣으면 뒤 줄이 버려집니다).",
     ),
     (
         r"순으로|순서로|정렬",
@@ -290,6 +292,7 @@ class PromptBuilder:
         previous_warnings: Optional[list[dict]] = None,
         file_outline: str = "",
         capture_names: Optional[list[str]] = None,
+        page_outline: str = "",
     ) -> str:
         """
         단계별 대화 프롬프트를 생성합니다.
@@ -315,6 +318,7 @@ class PromptBuilder:
             previous_warnings=previous_warnings,
             file_outline=file_outline,
             capture_names=capture_names,
+            page_outline=page_outline,
         )
         return (system_text + "\n\n" + user_text) if system_text else user_text
 
@@ -332,6 +336,7 @@ class PromptBuilder:
         previous_warnings: Optional[list[dict]] = None,
         file_outline: str = "",
         capture_names: Optional[list[str]] = None,
+        page_outline: str = "",
     ) -> tuple[str, str]:
         """P1b: build_step_prompt 의 split 버전 — (system_text, user_text) 반환.
 
@@ -355,6 +360,7 @@ class PromptBuilder:
             previous_warnings=previous_warnings,
             file_outline=file_outline,
             capture_names=capture_names,
+            page_outline=page_outline,
         )
 
     def _build_step_prompt_parts(
@@ -371,6 +377,7 @@ class PromptBuilder:
         previous_warnings: Optional[list[dict]] = None,
         file_outline: str = "",
         capture_names: Optional[list[str]] = None,
+        page_outline: str = "",
     ) -> tuple[str, str]:
         """내부 빌더 — (system_text, user_text) 반환. system 은 self.system_context,
         user 는 사용자 요청 + 컨텍스트 + 규칙. 두 호출자 (build_step_prompt /
@@ -407,6 +414,12 @@ class PromptBuilder:
         parts.append(
             "※ 요청에 포함된 ID, 비밀번호, 입력 텍스트 등 따옴표 안의 값은 공백 추가나 변경 없이 코드에 정확히 그대로 사용하세요. (@, #, % 등 특수문자로 시작하는 값 포함)"
         )
+        if re.search(r"입력|타이핑|\btype\b|\benter\b", user_request, re.IGNORECASE):
+            # 실측(2026-12-18, 설치본): 검색칸을 고르고 "여기에 csv 입력해줘" → 앞 단계가 저장한 파일의 내용을 입력했다
+            parts.append(
+                "※ '○○ 입력해줘' 의 ○○ 는 입력할 글자 그 자체입니다. 그 낱말이 파일 종류나 앞 단계의 결과처럼 보여도, "
+                "파일을 읽으라거나 앞에서 읽은 값을 넣으라는 말이 요청에 없으면 그 낱말을 그대로 입력하세요."
+            )
         parts.append(
             "※ 코드 내 주석(#으로 시작하는 줄)은 반드시 한 줄로만 작성하세요. 주석 안에 줄바꿈(\\n)을 포함하면 Python 문법 오류가 발생합니다."
         )
@@ -425,6 +438,9 @@ class PromptBuilder:
             parts.append("")
         if file_outline:
             parts.append(file_outline)
+            parts.append("")
+        if page_outline:
+            parts.append(page_outline)
             parts.append("")
 
         # ═══════════════════════════════════════════
@@ -932,13 +948,14 @@ class PromptBuilder:
             "     ⑥-2 웹 목록 읽기 표준 함수: 상품·기사처럼 반복되는 목록은 ohdo 가 자동 주입한 "
             "page_items(driver, limit=10) 로 읽으세요 → [{'name','price'(숫자),'text','link'}, ...]. "
             "할인 전 가격·배송비는 알아서 뺍니다. 가격이 없는 목록(기사 제목 등)은 "
-            "page_items(driver, limit=10, priced=False). 페이지 구조를 짐작해 직접 긁지 마세요."
+            "page_items(driver, limit=10, priced=False). 페이지 구조를 짐작해 직접 긁지 마세요. "
+            "limit 은 요청에 개수가 있을 때만 — 전부 읽을 때는 빼세요."
         )
         parts.append(
             "     ⑥-2b 웹 표 읽기 표준 함수: 열 제목이 있는 표는 ohdo 가 자동 주입한 "
             "page_table(driver, columns=['과목', ['점수', '성적']], limit=10) 로 읽으세요 → [{'과목': …, '점수': 숫자}, ...]. "
             "특정 줄만 필요하면 rows=[['국어', 'Korean'], ['수학', 'Math']] 처럼 줄마다 화면에 적힐 만한 이름을 여러 개 주세요. "
-            "화면 글자에서 숫자를 정규식으로 골라내지 마세요."
+            "화면 글자에서 숫자를 정규식으로 골라내지 마세요. limit 은 요청에 개수가 있을 때만 — 전부 읽을 때는 빼세요."
         )
         parts.append(
             "     ⑥-3 웹 폼 채우기 표준 함수: 칸 이름(라벨)과 값을 알면 ohdo 가 자동 주입한 "

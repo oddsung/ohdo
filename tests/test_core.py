@@ -1308,7 +1308,7 @@ if __name__ == "__main__":
         # handoff §36: 변수명 gemini_exec → cli_exec (일반화).
         import inspect
 
-        gen_src = inspect.getsource(CliAIAdapter.generate)
+        gen_src = inspect.getsource(CliAIAdapter._generate_blocking)
         self.assert_true(
             "self._build_args(cli_exec)" in gen_src,
             "[회귀] stdin path Popen 가 self._build_args(cli_exec) 사용 필수 "
@@ -3067,7 +3067,7 @@ if __name__ == "__main__":
             f"[ADR 0003 D1] 에러 메시지에 label 명시 필수: {msg}",
         )
         self.assert_true(
-            "Settings" in msg or "시크릿" in msg,
+            "Settings" in msg or "시크릿" in msg or "비밀값 보관함" in msg,
             f"[ADR 0003 D1] 사용자 안내 (Settings/시크릿) 필수: {msg}",
         )
 
@@ -10811,6 +10811,10 @@ if __name__ == "__main__":
         self.assert_equal(names("고객.xlsx 각 줄을 같은 이름 칸에 넣어줘"), ["fill_form"], "폼")
         self.assert_equal(names("위에서부터 기사 5개의 제목을 저장해줘"), ["page_items"], "목록")
         self.assert_equal(names("찾은 글의 제목을 위에서부터 5개 저장해줘"), ["page_items"], "목록의 종류를 말하지 않아도")
+        # [설치본 실측 2026-12-18] '전부' 라는 요청에 limit=20 을 넣어 23줄 표의 끝 3줄이 말없이 빠졌다
+        for req in ("화면에 있는 상품 이름과 가격을 전부 저장해줘", "표에서 순위와 이름을 전부 저장해줘"):
+            hints = " ".join(helper_hints(req, {"web"}, ""))
+            self.assert_true("'전부·모두' 면 넣지 마세요" in hints, f"전부 읽을 때 limit 을 넣지 않게 안내: {req}")
         rest = helper_hints("다운로드 폴더 정리해줘. pdf 는 '문서', 그 밖은 '기타' 폴더로", {"web"})
         self.assert_true(any("말한 종류에만" in h for h in rest), "분류 범위")
         shown = helper_hints("화면에 나온 등록 결과 문구를 a.txt 에 저장해줘", {"web"})
@@ -11118,6 +11122,17 @@ if __name__ == "__main__":
         self.assert_equal(
             table(drv, ["종목명", "현재가"], limit=1), [{"종목명": "삼성전자", "현재가": 179100}], "순위는 떼고 숫자로"
         )
+        import contextlib
+        import io
+
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            table(drv, ["종목명"], limit=1)
+        self.assert_true("2줄 가운데 위 1줄만" in said.getvalue(), f"잘라 읽으면 알림: {said.getvalue()!r}")
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            table(drv, ["종목명"])
+        self.assert_equal(said.getvalue(), "", "전부 읽으면 알림 없음")
         got = table(drv, ["통화", "매매기준율"], rows=[["미국 달러", "미국"], ["유로", "EUR"]])
         self.assert_equal([r["매매기준율"] for r in got], [1345.7, 1437.01], "다른 이름·국기 설명으로도 찾음")
         for bad in (
@@ -11595,6 +11610,458 @@ if __name__ == "__main__":
             except Exception:
                 pass
             self.assert_true(asked and asked[0] == [title], f"{title}: {asked[:1]}")
+
+    def test_314_page_outline_hides_values(self):
+        """[정책브리핑 실측 2026-12-18] 화면 구조를 알려 주면 이름표 없는 값을 맞게 읽는다 — 글자는 보내지 않는다."""
+        from core.page_outline import format_outline, read_outline, wants_outline
+        from core.prompt_builder import PromptBuilder
+        from core.session_manager import Session
+
+        self.assert_true(wants_outline("제목을 파일에 저장해줘"), "읽는 요청")
+        self.assert_true(not wants_outline("검색 버튼 눌러줘"), "누르기만 하면 보내지 않음")
+        self.assert_true(wants_outline("눌러줘", regenerating=True), "다시 만들 때")
+        self.assert_equal(format_outline([]), "", "빈 화면")
+        self.assert_true("생략" in format_outline(["div.box"] * 5000), "길이 제한")
+
+        text = format_outline(["div.info", "  span <날짜>"])
+        build = PromptBuilder({}).build_step_prompt_split
+        args = {"session": Session(session_id="s", title="t"), "user_request": "부처를 저장해줘"}
+        self.assert_true("span <날짜>" in build(**args, page_outline=text)[1], "요청에 들어감")
+        self.assert_true("화면의 구조" not in build(**args)[1], "없으면 넣지 않음")
+        # [설치본 실측 2026-12-18] "여기에 csv 입력해줘" 에 앞 단계가 저장한 파일의 내용을 입력했다
+        literal = "그 낱말을 그대로 입력하세요"
+        self.assert_true(literal in build(**{**args, "user_request": "여기에 csv 입력해줘"})[1], "입력할 글자는 그대로")
+        self.assert_true(literal not in build(**args)[1], "입력 요청이 아니면 넣지 않음")
+        # [설치본 실측 2026-12-18] 구조를 받은 AI 가 목록 제목을 링크 글자만 읽고, '○○ 다음' 을 순서로 짐작하고,
+        # 나뉜 문구의 한쪽만 저장했다 (모두 '완료' 로 끝남)
+        for must in ("page_items / page_table 로 읽으세요", "그 글자를 화면에서 찾아", "following-sibling", "모두 읽으세요"):
+            self.assert_true(must in text, f"구조 안내에 있어야 함: {must}")
+
+        class _Kernel:
+            is_alive = True
+
+            def execute_if_idle(self, code, timeout):
+                compile(code, "outline", "exec")
+                return None
+
+        self.assert_equal(read_outline(None), "", "실행기 없음")
+        self.assert_equal(read_outline(_Kernel()), "", "실행 중이면 기다리지 않음")
+
+        # 브라우저가 그 단계가 볼 화면에 있을 때만 — 전체 실행 뒤 가운데 단계를 다시 만들 때는 보내지 않는다
+        import asyncio
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from api_server.deps import current_page_outline
+
+        kernel = SimpleNamespace(last_step_id=5)
+        app = SimpleNamespace(state=SimpleNamespace(kernels={"s": kernel}))
+        with mock.patch("core.page_outline.read_outline", return_value="구조"):
+            for step_id, want in ((6, "구조"), (5, "구조"), (3, ""), (8, "")):
+                got = asyncio.run(current_page_outline(app, "s", "값을 저장해줘", step_id))
+                self.assert_equal(got, want, f"마지막 실행 5 → {step_id}번 만들기")
+            self.assert_equal(asyncio.run(current_page_outline(app, "없음", "값을 저장해줘", 1)), "", "실행기 없음")
+        self.assert_true(not wants_outline("확인 버튼 눌러줘"), "버튼 이름의 '확인'")
+
+    def test_315_page_outline_in_real_browser(self):
+        """실제 크롬(보이지 않게): 글자·주소·입력값·긴 번호가 나가지 않고, 떠 있는 알림창을 닫지 않는다."""
+        self.require_windows()
+        self.require_package("selenium")
+        from core.execution_kernel import ExecutionKernel
+        from core.page_outline import read_outline
+
+        page = (
+            "<body><h1>홍길동 계약서</h1><div class='info' id='cust20261218'><span>2026.12.18</span>"
+            "<span><a href='https://secret.example/kim'>총무부</a></span><b>1,234,000원</b></div>"
+            "<input id='memo' value='비밀메모' placeholder='힌트글'><img alt='그림설명'>"
+            "<ul class='rows'>" + "<li><a>항목이름</a></li>" * 9 + "</ul></body>"
+        )
+        kernel = ExecutionKernel()
+        kernel.start()
+        try:
+            opened = kernel.execute_block(
+                "from selenium import webdriver\no = webdriver.ChromeOptions()\no.add_argument('--headless=new')\n"
+                "driver = webdriver.Chrome(options=o)\ndriver.get('about:blank')\n"
+                f"driver.execute_script('document.documentElement.innerHTML = arguments[0]', {page!r})",
+                timeout=90,
+            )
+            if not opened.success:
+                self.skip("크롬을 열 수 없음")
+            body = read_outline(kernel).split("```")[1]
+            for part in ("<날짜>", "<금액>", "<한글 3자>", "div.info", "input#memo", "9개"):
+                self.assert_true(part in body, f"구조에 {part}: {body}")
+            for value in ("홍길동", "총무부", "2026", "1,234", "비밀메모", "힌트글", "그림설명", "항목이름", "secret", "http"):
+                self.assert_true(value not in body, f"나가면 안 됨: {value}")
+            kernel.execute_block(
+                "import time\ndriver.execute_script('setTimeout(() => alert(7), 0)')\ntime.sleep(1)", timeout=30
+            )
+            self.assert_equal(read_outline(kernel), "", "알림창이 떠 있으면 읽지 않음")
+            left = kernel.execute_block("a = driver.switch_to.alert\nprint(a.text)\na.accept()", timeout=30)
+            self.assert_equal(left.output.strip(), "7", "알림창이 그대로 있음")
+        finally:
+            kernel.execute_block("driver.quit()", timeout=30)
+            kernel.stop()
+
+    def test_316_stop_reaches_server_while_a_step_runs(self):
+        """[점검 2026-12-18] 단계가 도는 동안 서버가 멈춰 중단이 전달되지 않았다 — 실행은 스레드에서."""
+        import asyncio
+        import time as _t
+        from types import SimpleNamespace
+
+        from core.execution_kernel import StepResult
+        from core.workflow_engine import WorkflowEngine
+
+        calls: list = []
+
+        class _Kernel:
+            executed_steps: list = []
+            library_hash = None
+            is_alive = True
+
+            def execute_block(self, code, step_id=-1, timeout=None, silent=False):
+                calls.append(step_id)
+                _t.sleep(0.6)  # 오래 걸리는 단계
+                return StepResult(step_id=step_id, success=not engine.should_stop, error="stopped")
+
+        step = lambda i: {"step_id": i, "step_code": f"x = {i}", "generated_code": f"x = {i}", "status": "pending"}  # noqa: E731
+        session = SimpleNamespace(session_id="s", steps=[step(1), step(2), step(3)], settings={})
+        engine = WorkflowEngine()
+        engine.step_delay_ms = 0
+        ticks = 0
+
+        async def scenario():
+            nonlocal ticks
+            task = asyncio.ensure_future(engine.execute_session_blocks(session=session, kernel=_Kernel()))
+            for _ in range(18):  # 실행 중에도 다른 일이 돌아야 한다
+                await asyncio.sleep(0.05)
+                ticks += 1
+            engine.stop()
+            await task
+
+        asyncio.run(scenario())
+        self.assert_true(ticks == 18, "단계가 도는 동안 서버가 멈추지 않음")
+        self.assert_equal([c for c in calls if c >= 1], [1], f"중단 뒤 다음 단계를 실행하지 않음: {calls}")
+        self.assert_equal(session.steps[0]["status"], "pending", "중단한 단계를 실패로 기록하지 않음")
+
+    def test_317_single_run_of_empty_step_does_not_run_next(self):
+        """[점검 2026-12-18] 빈 단계를 '이 단계만 실행' 하면 다음 단계가 대신 실행됐다."""
+        import asyncio
+        from types import SimpleNamespace
+
+        from core.execution_kernel import StepResult
+        from core.workflow_engine import WorkflowEngine
+
+        ran: list = []
+
+        class _Kernel:
+            executed_steps = [1]
+            library_hash = None
+            is_alive = True
+
+            def execute_block(self, code, step_id=-1, timeout=None, silent=False):
+                ran.append(step_id)
+                return StepResult(step_id=step_id, success=True)
+
+        steps = [
+            {"step_id": 1, "step_code": "a = 1", "generated_code": "a = 1"},
+            {"step_id": 2, "step_code": "", "generated_code": ""},
+            {"step_id": 3, "step_code": "b = 2", "generated_code": "a = 1\nb = 2"},
+        ]
+        session = SimpleNamespace(session_id="s", steps=steps, settings={})
+        asyncio.run(
+            WorkflowEngine().execute_session_blocks(
+                session=session, kernel=_Kernel(), start_from_step_id=2, stop_after_step_id=2
+            )
+        )
+        self.assert_true(3 not in ran, f"다음 단계가 실행됨: {ran}")
+
+    def test_318_worker_survives_exit_and_closed_input(self):
+        """[점검 2026-12-18] 만든 코드의 exit() 가 실행기를 끝내 뒤 단계가 모두 실패했다."""
+        from core.execution_kernel import ExecutionKernel
+
+        kernel = ExecutionKernel()
+        kernel.start()
+        try:
+            kernel.execute_block("kept = 7", timeout=30)
+            done = kernel.execute_block("print('끝')\nimport sys\nsys.exit(0)", timeout=30)
+            self.assert_true(done.success and "끝" in done.output, f"exit(0) 은 정상 끝: {done.error}")
+            bad = kernel.execute_block("raise SystemExit(3)", timeout=30)
+            self.assert_true(not bad.success, "exit(3) 은 실패")
+            after = kernel.execute_block("print(kept)", timeout=30)
+            self.assert_equal(after.output.strip(), "7", "실행기와 변수가 그대로")
+            proc = kernel._proc
+            proc.stdin.close()  # 부모가 닫으면 스스로 끝난다 (강제 종료를 기다리지 않는다)
+            self.assert_equal(proc.wait(timeout=5), 0, "입력이 닫히면 조용히 종료")
+        finally:
+            kernel.stop()
+
+    def test_319_damaged_or_foreign_session_files(self):
+        """[점검 2026-12-18] 손상된 세션 하나가 목록 전체를 막고, 경로가 섞인 번호로 다른 폴더를 지울 수 있었다."""
+        import json as _json
+        import tempfile
+        from pathlib import Path
+
+        from core.session_manager import SessionDamaged, SessionManager
+
+        root = Path(tempfile.mkdtemp())
+        m = SessionManager(root / "data")
+        good = m.create_session("정상", "desktop")
+        for name, text in (("null-meta", '{"session_id": "x", "workflow_metadata": null, "updated_at": null}'),
+                           ("cut", '{"session_id": "c", "ti'), ("list", "[1, 2]")):
+            (m.sessions_dir / name).mkdir()
+            (m.sessions_dir / name / "session.json").write_text(text, encoding="utf-8")
+        listed = [s.session_id for s in m.list_sessions()]
+        self.assert_true(good.session_id in listed, f"정상 세션은 보임: {listed}")
+        for name in ("cut", "list"):
+            try:
+                m.load_session(name)
+                self.assert_true(False, f"{name}: 예외 필수")
+            except SessionDamaged as e:
+                self.assert_true("손상" in str(e), "쉬운 안내")
+
+        outside = root / "밖의 폴더"
+        outside.mkdir()
+        (outside / "session.json").write_text(_json.dumps({"session_id": "o"}), encoding="utf-8")
+        for bad_id in (str(outside), "..\\..\\밖의 폴더", "a/b", "", "x" * 200):
+            for call in (m.load_session, m.trash_session, m.get_captures_dir, m.delete_session):
+                try:
+                    call(bad_id)
+                    self.assert_true(False, f"{call.__name__}({bad_id!r}): 거부 필수")
+                except FileNotFoundError:
+                    pass
+        self.assert_true((outside / "session.json").exists(), "저장소 밖 폴더는 그대로")
+
+        # 가져오기: 깨진 파일은 저장소에 아무것도 남기지 않는다
+        before = sorted(p.name for p in m.sessions_dir.iterdir())
+        for text in ("{", '{"session_id": "a", "steps": null}', '{"title": "번호 없음"}'):
+            (outside / "session.json").write_text(text, encoding="utf-8")
+            try:
+                m.import_session_folder(outside)
+                self.assert_true(False, "예외 필수")
+            except ValueError:
+                pass
+        self.assert_equal(sorted(p.name for p in m.sessions_dir.iterdir()), before, "남은 것이 없어야 함")
+        self.assert_true(not list((root / "data").glob("import-*")), "임시 폴더도 남지 않음")
+
+    def test_320_export_is_safe_to_hand_over(self):
+        """[점검 2026-12-18] 제목에 \\U 가 있으면 내보낸 main.py 가 문법 오류, 실행 결과가 함께 나갔다."""
+        import json as _json
+        import tempfile
+        from pathlib import Path
+
+        from core.session_manager import SessionManager
+
+        root = Path(tempfile.mkdtemp())
+        m = SessionManager(root / "data")
+        session = m.create_session('C:\\Users 정리 """끝', "desktop")
+        session.steps = [{
+            "step_id": 1, "status": "completed", "user_request": "인사", "step_code": "print('hi')",
+            "generated_code": "# === Step 1 ===\nprint('hi')", "captures": [],
+            "execution_result": {"success": True, "output": "화면에서 읽은 값 12345", "error": None},
+        }]
+        m.save_session(session)
+        out = root / "내보낸 폴더"
+        m.export_as_project(session, out, {"auto_requirements": False})
+        compile((out / "main.py").read_text(encoding="utf-8"), "main.py", "exec")
+        self.assert_true((out / "requirements.txt").exists(), "run.bat 이 쓰는 파일은 항상 있음")
+        saved = (out / "session.json").read_text(encoding="utf-8")
+        self.assert_true("12345" not in saved, "실행 결과는 내보내지 않음")
+        self.assert_equal(_json.loads(saved)["steps"][0]["status"], "pending", "상태도 처음으로")
+
+    def test_321_settings_are_checked_and_saved_whole(self):
+        """[점검 2026-12-18] 설정 저장이 겹치면 API 키가 지워지고, 빈 숫자 칸이 AI 연결을 깨뜨렸다."""
+        import json as _json
+        import tempfile
+        from pathlib import Path
+
+        from api_server.deps import clean_settings, read_settings_for_update, save_json
+
+        defaults = {"execution": {"step_delay_ms": 500, "step_timeout_seconds": 300, "image_confidence": 0.9},
+                    "ai": {"openai_compat": {"timeout_seconds": 120, "max_tokens": 8000, "temperature": 0.2}}}
+        got = clean_settings({
+            "execution": {"step_delay_ms": "", "step_timeout_seconds": 5, "image_confidence": "0.8"},
+            "ai": {"selected": "openai_compat",
+                   "openai_compat": {"api_key": "k", "timeout_seconds": "abc", "max_tokens": -1, "temperature": 0.7}},
+        }, defaults)
+        self.assert_equal(got["execution"], {"step_delay_ms": 500, "step_timeout_seconds": 300, "image_confidence": 0.8}, "범위 밖은 기본값")
+        self.assert_equal(got["ai"]["openai_compat"], {"api_key": "k", "timeout_seconds": 120, "max_tokens": 8000, "temperature": 0.7}, "AI 숫자")
+        self.assert_equal(got["ai"]["selected"], "openai_compat", "다른 값은 그대로")
+
+        path = Path(tempfile.mkdtemp()) / "settings.json"
+        save_json(path, {"ai": {"openai_compat": {"api_key": "k"}}})
+        self.assert_equal(read_settings_for_update(path)["ai"]["openai_compat"]["api_key"], "k", "저장·읽기")
+        self.assert_equal([p.name for p in path.parent.iterdir()], ["settings.json"], "임시 파일이 남지 않음")
+        path.write_text('{"ai": {"openai', encoding="utf-8")
+        try:
+            read_settings_for_update(path)
+            self.assert_true(False, "읽지 못하면 예외 — 빈 설정으로 덮어쓰지 않는다")
+        except ValueError:
+            pass
+        self.assert_true(_json.dumps(clean_settings({}, defaults)) == "{}", "없는 묶음을 만들지 않음")
+
+    def test_322_closing_the_app_stops_the_automation(self):
+        """[설치본 실측 2026-12-18] 실행 중에 창을 닫자 종료 요청이 두 번 가, 실행기가 살아남아 끝까지 돌았다."""
+        import subprocess
+        import sys
+        import tempfile
+        import threading
+        import time
+        import types
+        from pathlib import Path
+
+        from api_server.deps import stop_everything
+
+        done = []
+
+        class Slow:
+            def stop(self):
+                time.sleep(0.3)
+                done.append(1)
+
+        app = types.SimpleNamespace(state=types.SimpleNamespace(kernels={"a": Slow()}))
+        first = threading.Thread(target=stop_everything, args=(app,))
+        first.start()
+        time.sleep(0.05)
+        stop_everything(app)  # 겹쳐 부른 쪽은 앞의 것이 끝날 때까지 기다린다 (그 뒤에 프로세스를 끝내므로)
+        self.assert_equal(done, [1], "겹친 종료는 앞의 정리가 끝난 뒤에 돌아옴")
+        first.join()
+
+        self.require_windows()
+        beat = Path(tempfile.mkdtemp()) / "beat.txt"
+        worker = Path(__file__).parent.parent / "core" / "kernel_worker.py"
+        python = getattr(sys, "_base_executable", None) or sys.executable  # venv 의 중계 프로그램을 거치지 않게
+        parent = (
+            "import subprocess, sys, time, os\n"
+            f"p = subprocess.Popen([sys.executable, '-u', r'{worker}'], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+            f"p.stdin.write((\"import time\\nfor i in range(200):\\n    open('{beat.as_posix()}', 'w').write(str(i))\\n    time.sleep(0.1)\\n<<<EXECUTE_END>>>\\n\").encode())\n"
+            "p.stdin.flush()\n"
+            "time.sleep(2.5)\n"
+            "os._exit(0)\n"
+        )
+        ran = subprocess.run([python, "-c", parent], timeout=30, check=False, capture_output=True, text=True)
+        self.assert_equal(ran.stderr.strip(), "", "부모 스크립트 오류 없음")
+        self.assert_true(beat.exists(), "실행기가 코드를 돌리기 시작함")
+        time.sleep(1.0)
+        seen = beat.read_text()
+        time.sleep(1.0)
+        self.assert_equal(beat.read_text(), seen, "부모가 끝나면 실행기도 끝남 (자동화가 계속 돌지 않음)")
+        self.assert_true(int(seen or 0) < 150, f"끝까지 돌고 멈춘 것이 아님: {seen}")
+
+    def test_323_folders_and_importing_steps(self):
+        """[2026-12-18 사용자 요청] 작업을 폴더로 묶고, 만들어 둔 작업의 단계를 다른 작업에 이어 붙인다."""
+        import tempfile
+        from pathlib import Path
+
+        from fastapi.testclient import TestClient
+
+        from api_server.server import create_app
+        from core.session_manager import Session, SessionManager, Step, clean_folder
+
+        self.assert_equal(clean_folder("  월말\n 보고  "), "월말 보고", "폴더 이름 다듬기")
+        self.assert_equal(clean_folder(None), "", "글자가 아니면 빈 값")
+        self.assert_equal(len(clean_folder("가" * 100)), 40, "길이 제한")
+        self.assert_equal(Session(session_id="x").folder, "", "예전 파일에는 폴더가 없다")
+
+        root = Path(tempfile.mkdtemp())
+        m = SessionManager(data_dir=root)
+        a, b = m.create_session("로그인"), m.create_session("보고서")
+        m.add_step(a, Step(step_code="print(1)", user_request="하나", status="completed", captures=[f"{a.session_id}/captures/btn.png"],
+                           execution_result={"output": "비밀"}))
+        m.add_step(a, Step(step_code="print(2)", user_request="둘"))
+        (m.get_captures_dir(a.session_id) / "btn.png").write_bytes(b"png")
+        m.add_step(b, Step(step_code="print(0)", user_request="영"))
+        self.assert_equal(m.import_steps(b, a), 2, "붙인 단계 수")
+        got = m.load_session(b.session_id).steps
+        self.assert_equal([s["step_id"] for s in got], [1, 2, 3], "번호를 이어 매김")
+        self.assert_equal([s["user_request"] for s in got], ["영", "하나", "둘"], "끝에 붙음")
+        self.assert_equal((got[1]["status"], got[1]["execution_result"]), ("pending", None), "실행 결과는 가져오지 않음")
+        self.assert_true(b.session_id in got[1]["captures"][0], f"캡처 경로는 이 작업 것으로: {got[1]['captures']}")
+        self.assert_true((m.get_captures_dir(b.session_id) / "btn.png").exists(), "캡처 그림도 복사")
+        self.assert_equal(len(m.load_session(a.session_id).steps), 2, "원본은 그대로")
+        try:
+            m.import_steps(b, m.load_session(b.session_id))
+            self.assert_true(False, "같은 작업은 거부")
+        except ValueError:
+            pass
+
+        client = TestClient(create_app(token="t", data_dir=str(root), config_dir=str(root / "config")))
+        auth = {"Authorization": "Bearer t"}
+        r = client.patch(f"/sessions/{a.session_id}", json={"folder": " 월말  보고 "}, headers=auth)
+        self.assert_equal((r.status_code, r.json()["session"]["folder"], r.json()["session"]["title"]), (200, "월말 보고", "로그인"), "폴더만 바꿈")
+        listed = {s["session_id"]: s["folder"] for s in client.get("/sessions", headers=auth).json()["sessions"]}
+        self.assert_equal(listed, {a.session_id: "월말 보고", b.session_id: ""}, "목록에 폴더")
+        r = client.patch(f"/sessions/{a.session_id}", json={"title": "로그인2"}, headers=auth)
+        self.assert_equal((r.json()["session"]["folder"], r.json()["session"]["title"]), ("월말 보고", "로그인2"), "이름만 바꾸면 폴더 유지")
+        self.assert_equal(client.patch(f"/sessions/{a.session_id}", json={"folder": ""}, headers=auth).json()["session"]["folder"], "", "폴더에서 꺼냄")
+        self.assert_equal(client.patch(f"/sessions/{a.session_id}", json={}, headers=auth).status_code, 400, "바꿀 것이 없으면 거부")
+        self.assert_equal(client.patch(f"/sessions/{a.session_id}", json={"title": "  "}, headers=auth).status_code, 400, "빈 이름 거부")
+        r = client.post(f"/sessions/{a.session_id}/import-steps", json={"source_id": b.session_id}, headers=auth)
+        self.assert_equal((r.status_code, r.json()["added"], len(r.json()["session"]["steps"])), (200, 3, 5), "API 로 가져오기")
+        self.assert_true("print(0)" in r.json()["session"]["steps"][-1]["generated_code"], "이어 붙인 코드가 전체 코드에 들어감")
+        self.assert_equal(client.post(f"/sessions/{a.session_id}/import-steps", json={"source_id": a.session_id}, headers=auth).status_code, 400, "같은 작업 거부")
+        self.assert_equal(client.post(f"/sessions/{a.session_id}/import-steps", json={"source_id": "none"}, headers=auth).status_code, 404, "없는 작업")
+        # [설치본 실측 2026-12-19] 코드를 고쳐 저장해도 앞의 '완료' 와 실행 결과가 그대로 남았다
+        first = client.get(f"/sessions/{a.session_id}", headers=auth).json()["session"]["steps"][0]
+        self.assert_equal(first["status"], "completed", "고치기 전")
+        same = client.put(f"/sessions/{a.session_id}/steps/1", json={"generated_code": first["step_code"]}, headers=auth).json()["session"]["steps"][0]
+        self.assert_equal(same["status"], "completed", "내용이 같으면 그대로")
+        changed = client.put(f"/sessions/{a.session_id}/steps/1", json={"generated_code": "print(9)"}, headers=auth).json()["session"]["steps"][0]
+        self.assert_equal((changed["status"], changed["execution_result"], changed["step_code"]), ("pending", None, "print(9)"), "코드가 바뀌면 결과를 지움")
+
+    def test_324_kernel_cleans_up_its_driver(self):
+        """[점검 2026-12-18] 실행기를 끌 때마다 그 실행기가 띄운 크롬 드라이버가 남아 쌓였다."""
+        import subprocess
+        import time
+
+        from core.execution_kernel import _children_named, _kill_pid
+
+        self.assert_equal(_children_named(0, "nothing.exe"), [], "없으면 빈 목록")
+        self.require_windows()
+        parent = subprocess.Popen(["cmd", "/c", "ping", "-n", "30", "127.0.0.1"], stdout=subprocess.DEVNULL)
+        try:
+            time.sleep(1.0)
+            kids = _children_named(parent.pid, "PING.EXE")
+            self.assert_equal(len(kids), 1, "직접 띄운 프로세스를 이름으로 찾음 (대소문자 무시)")
+            self.assert_equal(_children_named(parent.pid, "chromedriver.exe"), [], "다른 이름은 건드리지 않음")
+            _kill_pid(kids[0])
+            time.sleep(1.0)
+            self.assert_equal(_children_named(parent.pid, "ping.exe"), [], "끝냄")
+        finally:
+            parent.kill()
+
+    def test_325_failure_hints_say_what_to_do(self):
+        """[점검 2026-12-18] 실패한 단계에 영어 예외와 호출 기록만 보여 무엇을 해야 할지 알 수 없었다."""
+        from core.failure_hints import hint_for
+
+        cases = {
+            "selenium.common.exceptions.SessionNotCreatedException: Message: session not created: This version of ChromeDriver only supports Chrome version 120": "최신으로 업데이트",
+            "selenium.common.exceptions.NoSuchWindowException: Message: no such window: target window already closed": "처음부터 다시 실행",
+            "PermissionError: [Errno 13] Permission denied: 'C:\\Users\\me\\매출.xlsx'": "닫고 다시 실행",
+            "FileNotFoundError: [Errno 2] No such file or directory: 'a.xlsx'": "경로와 파일 이름",
+            "selenium.common.exceptions.TimeoutException: Message: ": "다시 만들기",
+            "RuntimeError: 표에서 열 ['합계'] 을(를) 찾지 못했습니다. 표의 제목: [['지점']]": "다시 만들기",
+            "selenium.common.exceptions.WebDriverException: Message: unknown error: net::ERR_NAME_NOT_RESOLVED": "인터넷 연결",
+            "ModuleNotFoundError: No module named 'pandas'": "환경 점검",
+            "pywinauto.findwindows.ElementNotFoundError: {'title_re': '메모장'}": "프로그램 창",
+        }
+        for error, part in cases.items():
+            self.assert_true(part in hint_for(error), f"{error[:50]} → {hint_for(error)!r}")
+        # 화면이 자기 언어로 보여 줄 수 있게 이름을 함께 준다 — 두 언어 파일에 그 이름이 모두 있어야 한다
+        from pathlib import Path as _P
+
+        from core.failure_hints import _HINTS, hint_code_for
+
+        self.assert_equal(hint_code_for("PermissionError: [Errno 13]")[0], "file_locked", "이름")
+        self.assert_equal(hint_code_for("실행 시간 초과: 이 단계가"), ("", ""), "이미 쉬운 안내에는 이름도 없음")
+        locales = _P(__file__).parent.parent / "desktop_v3" / "src" / "renderer" / "src" / "i18n" / "locales"
+        for lang in ("ko.ts", "en.ts"):
+            text = (locales / lang).read_text(encoding="utf-8")
+            block = text[text.index("  hints: {"):]
+            for code, _, hint in _HINTS:
+                if hint:
+                    self.assert_true(f"    {code}: " in block, f"{lang} 에 hints.{code}")
+        for error in (None, "", "ZeroDivisionError: division by zero", "실행 시간 초과: 이 단계가 30초 안에 끝나지 않아 중단했습니다."):
+            self.assert_equal(hint_for(error), "", f"모르는 오류·이미 쉬운 안내에는 붙이지 않음: {error}")
 
 
 if __name__ == "__main__":

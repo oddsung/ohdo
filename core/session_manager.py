@@ -118,6 +118,7 @@ class Session:
     title: str = ""
     description: str = ""
     project_type: str = "desktop"  # "desktop" | "web"
+    folder: str = ""  # 목록에서 묶어 보여 줄 폴더 이름 (빈 값 = 폴더 없음). 화면 표시용 이름표일 뿐 디스크 경로가 아니다
 
     settings: dict = field(
         default_factory=lambda: {
@@ -162,6 +163,7 @@ class SessionSummary:
     updated_at: str
     total_steps: int
     completed_steps: int
+    folder: str = ""
 
 
 # ──────────────────────────────────────────────
@@ -179,6 +181,36 @@ def _retry_locked(fn, timeout: float = 3.0):
             if time.monotonic() >= deadline:
                 raise
             time.sleep(0.01)
+
+
+class SessionDamaged(Exception):
+    """세션 파일이 손상되어 열 수 없다."""
+
+    def __init__(self, session_id: str):
+        super().__init__("이 작업의 파일이 손상되어 열 수 없습니다. 지운 뒤 새로 만들어 주세요.")
+        self.session_id = session_id
+
+
+def _session_from(data) -> "Session":
+    """session.json 의 내용 → Session. 모양이 맞지 않으면 ValueError."""
+    if not isinstance(data, dict) or not data.get("session_id"):
+        raise ValueError("session.json 의 모양이 맞지 않습니다")
+    session = Session(**{k: v for k, v in data.items() if k in Session.__dataclass_fields__})
+    if not isinstance(session.steps, list) or not all(isinstance(s, dict) for s in session.steps):
+        raise ValueError("steps 가 목록이 아닙니다")
+    if not isinstance(session.workflow_metadata, dict):
+        session.workflow_metadata = {}
+    if not isinstance(session.title, str) or not session.title.strip():
+        session.title = "제목 없음"
+    session.folder = clean_folder(session.folder)
+    return session
+
+
+def clean_folder(name) -> str:
+    """폴더 이름 다듬기 — 글자가 아니면 빈 값, 줄바꿈·앞뒤 공백 제거, 40자까지."""
+    if not isinstance(name, str):
+        return ""
+    return " ".join(name.split())[:40]
 
 
 class SessionManager:
@@ -235,6 +267,13 @@ class SessionManager:
 
         return session
 
+    def _folder(self, session_id: str, base: "Path | None" = None) -> Path:
+        """세션 번호 → 폴더. 번호에 경로가 섞여 있으면(\\ / : ..) 없는 세션으로 본다 —
+        그대로 이어 붙이면 저장소 밖의 폴더를 읽거나 지울 수 있다."""
+        if not isinstance(session_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", session_id):
+            raise FileNotFoundError(f"작업을 찾을 수 없습니다: {str(session_id)[:60]}")
+        return (base or self.sessions_dir) / session_id
+
     def save_session(self, session: Session):
         """세션을 JSON 파일로 저장합니다."""
         # 실행 결과(status)만 바꾸고 저장하는 경로가 있어, 목록의 '완료/전체' 가 0/N 으로
@@ -242,7 +281,7 @@ class SessionManager:
         self._update_step_metadata(session)
         session.updated_at = datetime.now().isoformat()
 
-        session_dir = self.sessions_dir / session.session_id
+        session_dir = self._folder(session.session_id)
         session_dir.mkdir(parents=True, exist_ok=True)
 
         session_file = session_dir / "session.json"
@@ -262,14 +301,16 @@ class SessionManager:
 
     def load_session(self, session_id: str) -> Session:
         """세션 JSON 파일을 읽어 Session 객체로 반환합니다."""
-        session_file = self.sessions_dir / session_id / "session.json"
+        session_file = self._folder(session_id) / "session.json"
 
         if not session_file.exists():
-            raise FileNotFoundError(f"세션을 찾을 수 없습니다: {session_id}")
+            raise FileNotFoundError(f"작업을 찾을 수 없습니다: {session_id}")
 
-        data = json.loads(_retry_locked(lambda: session_file.read_text(encoding="utf-8")))
-
-        session = Session(**{k: v for k, v in data.items() if k in Session.__dataclass_fields__})
+        try:
+            data = json.loads(_retry_locked(lambda: session_file.read_text(encoding="utf-8")))
+            session = _session_from(data)
+        except (ValueError, TypeError, AttributeError) as e:
+            raise SessionDamaged(session_id) from e
 
         logger.info(f"세션 로드: {session.title} ({session_id})")
         return session
@@ -286,23 +327,23 @@ class SessionManager:
                 continue
 
             try:
-                with open(session_file, "r", encoding="utf-8") as f:
-                    data = json.load(f)
+                data = json.loads(_retry_locked(lambda f=session_file: f.read_text(encoding="utf-8")))
 
-                metadata = data.get("workflow_metadata", {})
+                metadata = data.get("workflow_metadata") or {}
                 summaries.append(
                     SessionSummary(
-                        session_id=data.get("session_id", session_dir.name),
-                        title=data.get("title", "제목 없음"),
-                        description=data.get("description", ""),
-                        project_type=data.get("project_type", "desktop"),
-                        created_at=data.get("created_at", ""),
-                        updated_at=data.get("updated_at", ""),
-                        total_steps=metadata.get("total_steps", len(data.get("steps", []))),
-                        completed_steps=metadata.get("completed_steps", 0),
+                        session_id=session_dir.name,
+                        title=str(data.get("title") or "제목 없음"),
+                        description=str(data.get("description") or ""),
+                        project_type=str(data.get("project_type") or "desktop"),
+                        created_at=str(data.get("created_at") or ""),
+                        updated_at=str(data.get("updated_at") or ""),
+                        total_steps=int(metadata.get("total_steps") or len(data.get("steps") or [])),
+                        completed_steps=int(metadata.get("completed_steps") or 0),
+                        folder=clean_folder(data.get("folder")),
                     )
                 )
-            except (json.JSONDecodeError, KeyError) as e:
+            except Exception as e:  # noqa: BLE001 — 손상된 파일 하나 때문에 목록 전체가 사라지면 안 된다
                 logger.warning(f"세션 파일 읽기 실패: {session_file} - {e}")
 
         # 최신순 정렬
@@ -314,7 +355,7 @@ class SessionManager:
         import gc
         import time
 
-        session_dir = self.sessions_dir / session_id
+        session_dir = self._folder(session_id)
         if not session_dir.exists():
             logger.warning(f"삭제할 세션을 찾을 수 없습니다: {session_id}")
             return
@@ -349,22 +390,22 @@ class SessionManager:
 
     def trash_session(self, session_id: str) -> None:
         """세션 폴더를 휴지통으로 옮긴다 (되돌리기용)."""
-        src = self.sessions_dir / session_id
+        src = self._folder(session_id)
         if not src.exists():
-            raise FileNotFoundError(f"세션을 찾을 수 없습니다: {session_id}")
+            raise FileNotFoundError(f"작업을 찾을 수 없습니다: {session_id}")
         self.trash_dir.mkdir(parents=True, exist_ok=True)
-        dst = self.trash_dir / session_id
+        dst = self._folder(session_id, self.trash_dir)
         if dst.exists():
             shutil.rmtree(dst, ignore_errors=True)
         _retry_locked(lambda: os.replace(src, dst))
         os.utime(dst)  # 지운 시각 — purge_trash 가 본다
 
     def restore_session(self, session_id: str) -> Session:
-        src, dst = self.trash_dir / session_id, self.sessions_dir / session_id
+        src, dst = self._folder(session_id, self.trash_dir), self._folder(session_id)
         if not src.exists():
             raise FileNotFoundError(f"휴지통에 없습니다: {session_id}")
         if dst.exists():
-            raise ValueError("같은 세션이 이미 있습니다.")
+            raise ValueError("같은 작업이 이미 있습니다.")
         _retry_locked(lambda: os.replace(src, dst))
         return self.load_session(session_id)
 
@@ -417,6 +458,42 @@ class SessionManager:
                 self.save_session(session)
                 return i + 2
         raise FileNotFoundError(f"단계를 찾을 수 없습니다: {step_id}")
+
+    def import_steps(self, session: Session, source: Session) -> int:
+        """다른 작업의 단계를 이 작업의 끝에 복사해 붙인다 → 붙인 단계 수.
+
+        실행 결과는 빼고(아직 실행하지 않은 상태), 단계가 쓰는 캡처 그림은 이 작업의 폴더로 함께 복사한다.
+        복사이므로 원본을 나중에 고쳐도 이 작업은 바뀌지 않는다.
+        """
+        import shutil
+
+        if source.session_id == session.session_id:
+            raise ValueError("같은 작업의 단계는 가져올 수 없습니다.")
+        added = []
+        for s in source.steps:
+            data = s if isinstance(s, dict) else asdict(s)
+            new = json.loads(json.dumps(data, ensure_ascii=False))
+            new.update(status="pending", execution_result=None, created_at=datetime.now().isoformat())
+            new["captures"] = [
+                str(c).replace(source.session_id, session.session_id) for c in new.get("captures") or []
+            ]
+            added.append(new)
+        if not added:
+            return 0
+        src_dir = self._folder(source.session_id) / "captures"
+        dst_dir = self.get_captures_dir(session.session_id)
+        for name in self.used_captures(source):
+            src = src_dir / name
+            if src.is_file() and not (dst_dir / name).exists():
+                try:
+                    shutil.copy2(src, dst_dir / name)
+                except OSError as e:
+                    logger.warning(f"캡처 복사 실패: {src} - {e}")
+        session.steps.extend(added)
+        self._renumber_steps(session)
+        self._update_step_metadata(session)
+        self.save_session(session)
+        return len(added)
 
     def add_step(self, session: Session, step: Step):
         """세션에 새로운 스텝을 추가하고 저장합니다."""
@@ -597,17 +674,17 @@ class SessionManager:
 
     def get_session_dir(self, session_id: str) -> Path:
         """세션 디렉터리 경로를 반환합니다."""
-        return self.sessions_dir / session_id
+        return self._folder(session_id)
 
     def get_captures_dir(self, session_id: str) -> Path:
         """세션의 캡처 이미지 디렉터리 경로를 반환합니다."""
-        captures_dir = self.sessions_dir / session_id / "captures"
+        captures_dir = self._folder(session_id) / "captures"
         captures_dir.mkdir(parents=True, exist_ok=True)
         return captures_dir
 
     def get_scripts_dir(self, session_id: str) -> Path:
         """세션의 스크립트 디렉터리 경로를 반환합니다."""
-        scripts_dir = self.sessions_dir / session_id / "scripts"
+        scripts_dir = self._folder(session_id) / "scripts"
         scripts_dir.mkdir(parents=True, exist_ok=True)
         return scripts_dir
 
@@ -631,13 +708,13 @@ class SessionManager:
         from core.import_manager import assemble_script, extract_imports, merge_imports
         from core.workflow_engine import with_runtime_helpers
 
+        # 주석으로 적는다 — 문서 문자열에 넣으면 제목의 \\U, \\x, 따옴표 때문에 문법 오류가 났다
+        title = " ".join(str(session.title).split())
         header = (
             "#!/usr/bin/env python3\n"
-            f'"""\n'
-            f"AI RPA 워크플로우: {session.title}\n"
-            f"생성일: {session.created_at}\n"
-            f"스텝 수: {len(session.steps)}\n"
-            f'"""\n'
+            f"# ohdo 로 만든 자동화: {title}\n"
+            f"# 만든 날: {session.created_at}\n"
+            f"# 단계 수: {len(session.steps)}\n"
         )
 
         all_imports = []
@@ -711,12 +788,11 @@ class SessionManager:
         logger.info(f"main.py 생성 완료: {output_dir / 'main.py'}")
 
         # ── 2. requirements.txt 생성 ──
-        packages = []
-        if settings.get("auto_requirements", True):
-            packages = self._collect_all_packages(session)
-            req_content = self._generate_requirements(packages)
-            (output_dir / "requirements.txt").write_text(req_content, encoding="utf-8")
-            logger.info(f"requirements.txt 생성 완료 ({len(packages)}개 패키지)")
+        # run.bat 이 이 파일로 설치하므로 항상 만든다 (없으면 내보낸 프로그램이 실행되지 않는다)
+        packages = self._collect_all_packages(session)
+        req_content = self._generate_requirements(packages)
+        (output_dir / "requirements.txt").write_text(req_content, encoding="utf-8")
+        logger.info(f"requirements.txt 생성 완료 ({len(packages)}개 패키지)")
 
         # ── 3. README.md 생성 ──
         if settings.get("auto_readme", True):
@@ -742,9 +818,14 @@ class SessionManager:
             # 저장값 미리보기는 이 PC 의 사용자에게 보여 주려는 것 — 남에게 줄 폴더에는 넣지 않는다
             from .saved_preview import without_preview
 
-            data = json.loads(src_session_json.read_text(encoding="utf-8"))
+            data = without_preview(json.loads(src_session_json.read_text(encoding="utf-8")))
+            # 이 PC 에서 실행한 결과(화면에서 읽은 값·오류 글)도 넣지 않는다 — 남에게 주는 폴더다
+            for step in data.get("steps") or []:
+                if isinstance(step, dict):
+                    step["execution_result"] = None
+                    step["status"] = "pending"
             (output_dir / "session.json").write_text(
-                json.dumps(without_preview(data), ensure_ascii=False, indent=2), encoding="utf-8"
+                json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
             )
             for sub in ("captures", "scripts"):
                 src_sub = src_dir / sub
@@ -797,44 +878,42 @@ class SessionManager:
         if not src_session_json.exists():
             raise FileNotFoundError(f"session.json 없음 (export 가 아닌 것으로 보임): {source_dir}")
 
-        with open(src_session_json, "r", encoding="utf-8") as f:
-            data = json.load(f)
+        # 먼저 읽어서 확인한다 — 전에는 확인 없이 저장소에 써서, 깨진 파일을 가져오면 오류가 난 뒤에도
+        # 그 파일이 남아 세션 목록 전체가 열리지 않았다.
+        try:
+            data = json.loads(src_session_json.read_text(encoding="utf-8-sig"))
+            session = _session_from(data)
+        except (ValueError, TypeError, AttributeError) as e:
+            raise ValueError("ohdo 에서 내보낸 폴더가 아니거나 session.json 이 손상되었습니다.") from e
+        old_id = session.session_id
 
-        old_id = data.get("session_id")
-        if not old_id:
-            raise ValueError(f"session.json 에 session_id 없음: {src_session_json}")
-
-        # 충돌 방지 — 항상 새 UUID 발급. 옛 UUID 가 이미 data/sessions/ 에 있어도 OK.
+        # 충돌 방지 — 항상 새 번호. 임시 폴더에서 다 만든 뒤 한 번에 옮긴다 (중간에 실패하면 남지 않는다).
         new_id = str(uuid.uuid4())
         new_dir = self.sessions_dir / new_id
-        new_dir.mkdir(parents=True, exist_ok=True)
-
-        # 옛 UUID → 새 UUID 일괄 치환 (절대 경로 + session_id 필드 모두 cover).
-        # captures 가 절대 경로 문자열이므로 내용 string replace 가 안전.
-        raw = src_session_json.read_text(encoding="utf-8")
-        raw = raw.replace(old_id, new_id)
-        if new_title:
-            data2 = json.loads(raw)
-            data2["title"] = new_title
-            raw = json.dumps(data2, ensure_ascii=False, indent=2)
-        (new_dir / "session.json").write_text(raw, encoding="utf-8")
-
-        # captures/ + scripts/ 도 함께 복사. 파일명은 그대로 유지 (안의 절대 경로
-        # 문자열은 위 raw replace 로 이미 새 UUID 를 가리킴).
-        for sub in ("captures", "scripts"):
-            src_sub = source_dir / sub
-            if src_sub.exists() and src_sub.is_dir():
-                dst_sub = new_dir / sub
-                if dst_sub.exists():
-                    shutil.rmtree(dst_sub, ignore_errors=True)
-                shutil.copytree(src_sub, dst_sub)
-
-        # 다른 PC 에서 내보낸 폴더면 그림 경로의 앞부분도 다르다 — 이 PC 의 경로로 맞춘다
+        work = self.sessions_dir.parent / f"import-{new_id}"
+        try:
+            work.mkdir(parents=True)
+            for sub in ("captures", "scripts"):
+                src_sub = source_dir / sub
+                if src_sub.is_dir():
+                    shutil.copytree(src_sub, work / sub)
+                else:
+                    (work / sub).mkdir()
+            session.session_id = new_id
+            if new_title:
+                session.title = new_title
+            # 다른 PC 에서 내보낸 폴더면 그림 경로의 앞부분이 다르다 — 이 PC 의 경로로 맞춘다
+            for s in session.steps:
+                if s.get("captures"):
+                    names = [re.split(r"[\\/]", str(c))[-1] for c in s["captures"]]
+                    s["captures"] = [str(new_dir / "captures" / n) for n in names]
+            (work / "session.json").write_text(
+                json.dumps(asdict(session), ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+            _retry_locked(lambda: os.replace(work, new_dir))
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
         session = self.load_session(new_id)
-        for s in session.steps:
-            if isinstance(s, dict) and s.get("captures"):
-                names = [re.split(r"[\\/]", str(c))[-1] for c in s["captures"]]
-                s["captures"] = [str(new_dir / "captures" / n) for n in names]
         self.save_session(session)
         logger.info(f"세션 임포트: {old_id} → {new_id}")
         return session

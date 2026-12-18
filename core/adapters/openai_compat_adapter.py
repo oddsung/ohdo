@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import logging
 import os
 import time
 from typing import Optional
@@ -21,6 +22,8 @@ from typing import Optional
 import requests
 
 from .base_adapter import AIResponse, BaseAIAdapter
+
+logger = logging.getLogger(__name__)
 
 # 프리셋 — 사용자 편의용 (Settings 다이얼로그 드롭다운에서 base_url 자동 채움)
 PRESETS: dict[str, dict[str, str]] = {
@@ -200,7 +203,8 @@ class OpenAICompatAdapter(BaseAIAdapter):
             return AIResponse(
                 response_time_ms=elapsed_ms,
                 success=False,
-                error=f"연결 실패 (base_url 또는 네트워크 확인): {e}",
+                error="AI 서비스에 연결하지 못했습니다. 인터넷 연결과 설정의 주소를 확인해 주세요. "
+                f"({type(e).__name__})",
             )
         except Exception as e:
             elapsed_ms = int((time.time() - start) * 1000)
@@ -221,11 +225,21 @@ class OpenAICompatAdapter(BaseAIAdapter):
 
         if resp.status_code != 200:
             # 422/429/500 등 — 응답 본문에 서비스별 에러 메시지 포함.
-            return AIResponse(
-                response_time_ms=elapsed_ms,
-                success=False,
-                error=f"API 오류 (HTTP {resp.status_code}): {resp.text[:500]}",
+            # 서비스가 보낸 원문(영어 JSON)은 로그에만 — 화면에는 할 일을 알려 준다
+            logger.warning("AI 서비스 오류 HTTP %s: %s", resp.status_code, resp.text[:500])
+            code = resp.status_code
+            reason = (
+                "API 키가 맞지 않거나 만료되었습니다. 설정에서 키를 확인해 주세요."
+                if code in (401, 403)
+                else "AI 서비스 사용 한도를 넘었거나 잔액이 부족합니다. 잠시 뒤 다시 하거나 요금제를 확인해 주세요."
+                if code in (402, 429)
+                else "모델 이름이나 주소가 맞지 않습니다. 설정을 확인해 주세요."
+                if code == 404
+                else "AI 서비스에 문제가 있습니다. 잠시 뒤 다시 해 주세요."
+                if code >= 500
+                else "AI 서비스가 요청을 받아들이지 않았습니다. 설정을 확인해 주세요."
             )
+            return AIResponse(response_time_ms=elapsed_ms, success=False, error=f"{reason} (HTTP {code})")
 
         try:
             data = resp.json()
@@ -244,6 +258,13 @@ class OpenAICompatAdapter(BaseAIAdapter):
                 error=f"응답에 choices 없음: {data}",
             )
 
+        if choices[0].get("finish_reason") == "length":
+            return AIResponse(
+                response_time_ms=elapsed_ms,
+                success=False,
+                partial=True,
+                error="AI 의 답이 너무 길어 중간에 잘렸습니다. 요청을 둘로 나눠 다시 해 주세요.",
+            )
         msg = choices[0].get("message") or {}
         raw_text = msg.get("content") or ""
         if not isinstance(raw_text, str):

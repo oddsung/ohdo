@@ -51,7 +51,7 @@ export function PickActions({ busy, onAction }: Props) {
               if (e.key === "Escape") setTyping(false);
             }}
             placeholder={t("pickAction.typePlaceholder")}
-            className="min-w-0 flex-1 rounded-md border border-black/30 bg-discord-active px-2 py-1 text-sm text-discord-text placeholder:text-discord-muted focus:outline-none"
+            className="min-w-0 flex-1 rounded-md border border-black/30 bg-discord-bg px-2 py-1 text-sm text-discord-text placeholder:text-discord-muted focus:outline-none"
             data-testid="pick-action-text"
           />
           <button className={cls} disabled={busy || !text} onClick={add} data-testid="pick-action-type-add">

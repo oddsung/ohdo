@@ -33,6 +33,9 @@ export function TabBar() {
             tabIndex={0}
             onClick={() => select(id)}
             onKeyDown={(e) => {
+              // 안의 닫기 버튼에서 누른 Enter/Space 는 탭 선택으로 받지 않는다
+              if (e.target !== e.currentTarget) return;
+              if (e.key === " ") e.preventDefault();
               if (e.key === "Enter" || e.key === " ") select(id);
             }}
             className={`group flex max-w-[180px] cursor-pointer items-center gap-1.5 rounded-t-md px-3 text-xs transition-colors ${
@@ -51,7 +54,7 @@ export function TabBar() {
               }}
               title={t("tab.close")}
               className={`shrink-0 rounded p-0.5 hover:bg-white/10 hover:text-discord-text ${
-                isActive ? "opacity-70" : "opacity-0 group-hover:opacity-100"
+                isActive ? "opacity-70" : "opacity-0 focus-visible:opacity-100 group-hover:opacity-100"
               }`}
             >
               <X className="h-3 w-3" />

@@ -48,6 +48,53 @@ class StepResult:
     duration_ms: int = 0
 
 
+def _children_named(parent_pid: int, name: str) -> list[int]:
+    """parent_pid 가 직접 띄운 프로세스 가운데 이름이 name 인 것들의 번호 (윈도우 전용, 그 밖은 빈 목록)."""
+    if os.name != "nt":
+        return []
+    import ctypes
+    from ctypes import wintypes
+
+    class Entry(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("th32ProcessID", wintypes.DWORD),
+            ("th32DefaultHeapID", ctypes.c_void_p), ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
+            ("th32ParentProcessID", wintypes.DWORD), ("pcPriClassBase", ctypes.c_long), ("dwFlags", wintypes.DWORD),
+            ("szExeFile", ctypes.c_wchar * 260),
+        ]  # fmt: skip
+
+    found: list[int] = []
+    try:
+        k32 = ctypes.windll.kernel32
+        k32.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
+        snap = k32.CreateToolhelp32Snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
+        if not snap or snap == ctypes.c_void_p(-1).value:
+            return []
+        try:
+            entry = Entry()
+            entry.dwSize = ctypes.sizeof(Entry)
+            ok = k32.Process32FirstW(ctypes.c_void_p(snap), ctypes.byref(entry))
+            while ok:
+                if entry.th32ParentProcessID == parent_pid and entry.szExeFile.lower() == name.lower():
+                    found.append(int(entry.th32ProcessID))
+                ok = k32.Process32NextW(ctypes.c_void_p(snap), ctypes.byref(entry))
+        finally:
+            k32.CloseHandle(ctypes.c_void_p(snap))
+    except Exception as e:  # noqa: BLE001 — 정리는 되면 좋은 것, 실패해도 종료를 막지 않는다
+        logger.debug("자식 프로세스 조회 실패: %s", e)
+    return found
+
+
+def _kill_pid(pid: int) -> None:
+    try:
+        subprocess.run(
+            ["taskkill", "/PID", str(pid), "/F"], capture_output=True, timeout=5, check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )  # fmt: skip
+    except Exception as e:  # noqa: BLE001
+        logger.debug("프로세스 종료 실패 (%s): %s", pid, e)
+
+
 class ExecutionKernel:
     """
     영속적 Python 커널.
@@ -93,6 +140,7 @@ class ExecutionKernel:
         self._reader_thread: Optional[threading.Thread] = None
         self._lock = threading.Lock()
         self._executed_steps: list[int] = []
+        self.last_step_id: int = -1  # 가장 최근에 실행을 시도한 단계 (브라우저가 어느 단계 뒤의 화면인지)
         # 마지막으로 실행된 라이브러리 블럭 코드의 hash — workflow_engine 이
         # 라이브러리 변경 (예: 새 step 으로 helper 함수 추가) 감지해 재실행 결정.
         # 사용자 보고 (5/5): step 1 시점에 cached 된 후 step 2 의 helper 누락.
@@ -119,6 +167,8 @@ class ExecutionKernel:
         env["PYTHONIOENCODING"] = "utf-8"
         env["PYTHONUNBUFFERED"] = "1"
         env["OHDO_PARENT_PID"] = str(os.getpid())
+        env.pop("OHDO_API_TOKEN", None)  # 자동화가 띄운 프로그램까지 물려받지 않게
+        env.pop("OHDO_ELECTRON_PID", None)
 
         # ADR 0003 Phase 2-b — vault 의 모든 시크릿을 OHDO_SECRET_<label> 환경변수로
         # 주입. kernel_worker 의 get_secret() helper 가 그 값을 읽어 step 코드에
@@ -178,6 +228,7 @@ class ExecutionKernel:
             bufsize=1,  # 라인 버퍼 (실시간 출력)
         )
         self._executed_steps = []
+        self.last_step_id = -1
         self.library_hash = None
         self._output_queue = queue.Queue()
 
@@ -204,10 +255,16 @@ class ExecutionKernel:
         self._proc = None
         self._reader_thread = None
         self._executed_steps = []
+        self.last_step_id = -1
         self.library_hash = None
 
         if proc is not None:
+            drivers = _children_named(proc.pid, "chromedriver.exe")
             terminated = self._terminate_proc_gracefully(proc)
+            # 실행기가 띄운 크롬 드라이버는 실행기가 끝나도 남아 쌓였다. 드라이버만 끝낸다 —
+            # 사용자가 보고 있을 수 있는 크롬 창은 닫지 않는다.
+            for pid in drivers:
+                _kill_pid(pid)
             if terminated:
                 logger.info("ExecutionKernel 종료 (PID=%s)", proc.pid)
             else:
@@ -305,7 +362,12 @@ class ExecutionKernel:
 
         try:
             labels = self._secrets_vault.list(namespace="secret")
-            payload = {lab.label: (self._secrets_vault.get(lab) or "") for lab in labels}
+            # 읽지 못한 값은 보내지 않는다 — 빈 글자로 보내면 빈 비밀번호를 입력하고 계속 진행했다
+            payload = {}
+            for lab in labels:
+                value = self._secrets_vault.get(lab)
+                if value is not None:
+                    payload[lab.label] = value
             payload_json = json.dumps(payload, ensure_ascii=False)
             self._proc.stdin.write(self._SET_SECRETS + "\n")
             self._proc.stdin.write(payload_json + "\n")
@@ -377,6 +439,15 @@ class ExecutionKernel:
         with self._lock:
             return self._execute_locked(code, step_id, timeout, silent)
 
+    def execute_if_idle(self, code: str, timeout: int) -> Optional[StepResult]:
+        """다른 블럭이 실행 중이면 기다리지 않고 None. 기록(executed_steps)에 남지 않는다."""
+        if not self.is_alive or not self._lock.acquire(blocking=False):
+            return None
+        try:
+            return self._execute_locked(code, -1, timeout, False)
+        finally:
+            self._lock.release()
+
     def ping(self, timeout: float = 3.0) -> bool:
         """커널 프로세스가 응답하는지 확인합니다."""
         if not self.is_alive:
@@ -415,6 +486,8 @@ class ExecutionKernel:
         """Lock 내부에서 실행되는 실제 실행 로직"""
         start_time = time.time()
         t = timeout if timeout is not None else self.default_timeout
+        if step_id >= 1:
+            self.last_step_id = step_id
 
         # PING 명령이면 코드 대신 PING 센티넬 전송
         actual_code = self._PING if code.strip() == self._PING else code
@@ -455,7 +528,9 @@ class ExecutionKernel:
                 return StepResult(
                     step_id=step_id,
                     success=False,
-                    error=f"실행 시간 초과 ({t}초). 실행을 중단했습니다.",
+                    output="" if silent else "\n".join(output_lines).strip()[-4000:],
+                    error=f"실행 시간 초과: 이 단계가 {t}초 안에 끝나지 않아 중단했습니다. 더 오래 걸리는 "
+                    "작업이면 설정에서 '단계 최대 실행 시간'을 늘리세요.",
                     duration_ms=int((time.time() - start_time) * 1000),
                 )
 
@@ -468,7 +543,9 @@ class ExecutionKernel:
                     return StepResult(
                         step_id=step_id,
                         success=False,
-                        error=f"실행 시간 초과 ({t}초). 실행을 중단했습니다.",
+                        output="" if silent else "\n".join(output_lines).strip()[-4000:],
+                    error=f"실행 시간 초과: 이 단계가 {t}초 안에 끝나지 않아 중단했습니다. 더 오래 걸리는 "
+                    "작업이면 설정에서 '단계 최대 실행 시간'을 늘리세요.",
                         duration_ms=int((time.time() - start_time) * 1000),
                     )
                 continue

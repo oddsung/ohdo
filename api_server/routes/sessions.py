@@ -12,6 +12,7 @@ from api_server.deps import (
     ExportRequest,
     GenerateRequest,
     ImportRequest,
+    ImportStepsRequest,
     RenameSessionRequest,
     drop_kernel,
     effective_settings,
@@ -89,7 +90,17 @@ def get_session(session_id: str, request: Request, _: None = Depends(require_tok
         session = service.get_session(session_id)
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail=f"session not found: {session_id}")
-    return {"session": to_dict(session)}
+    data = to_dict(session)
+    # 안내가 생기기 전에 실패한 단계에도 '할 일' 안내를 붙여 보낸다 (파일은 고치지 않는다)
+    from core.failure_hints import hint_code_for
+
+    for step in data.get("steps") or []:
+        result = step.get("execution_result") if isinstance(step, dict) else None
+        if isinstance(result, dict) and result.get("success") is False and not result.get("hint_code"):
+            code, hint = hint_code_for(result.get("error"))
+            if hint:
+                result.update(hint=hint, hint_code=code)
+    return {"session": data}
 
 
 @router.post("/sessions")
@@ -119,12 +130,48 @@ def rename_session(
         session = service.get_session(session_id)
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail=f"session not found: {session_id}")
-    title = (body.title or "").strip()
-    if not title:
-        raise HTTPException(status_code=400, detail="title 이 비어 있습니다.")
-    session.title = title
+    from core.session_manager import clean_folder
+
+    if body.title is None and body.folder is None:
+        raise HTTPException(status_code=400, detail="바꿀 내용이 없습니다.")
+    if body.title is not None:
+        title = body.title.strip()
+        if not title:
+            raise HTTPException(status_code=400, detail="이름이 비어 있습니다.")
+        session.title = title
+    if body.folder is not None:
+        session.folder = clean_folder(body.folder)
     service.save_session(session)
     return {"success": True, "session": to_dict(service.get_session(session_id))}
+
+
+@router.post("/sessions/{session_id}/import-steps")
+def import_steps(
+    session_id: str,
+    body: ImportStepsRequest,
+    request: Request,
+    _: None = Depends(require_token),
+) -> dict:
+    """다른 작업의 단계를 이 작업의 끝에 복사해 붙인다 (만들어 둔 자동화를 이어 쓰기)."""
+    from api_server.routes.steps import _rebuild_generated_code_chain
+
+    service = get_app_service(request.app)
+    try:
+        session = service.get_session(session_id)
+        source = service.get_session(body.source_id)
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="작업을 찾을 수 없습니다.")
+    manager = getattr(getattr(service, "_repo", None), "manager", None)
+    if manager is None or not hasattr(manager, "import_steps"):
+        raise HTTPException(status_code=501, detail="가져오기를 지원하지 않는 저장소입니다.")
+    try:
+        added = manager.import_steps(session, source)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if added:
+        _rebuild_generated_code_chain(service, session_id)
+        drop_kernel(request.app, session_id)
+    return {"success": True, "added": added, "session": to_dict(service.get_session(session_id))}
 
 
 @router.delete("/sessions/{session_id}")
@@ -135,11 +182,14 @@ def delete_session(session_id: str, request: Request, _: None = Depends(require_
     """
     app = request.app
     service = get_app_service(app)
+    manager = getattr(getattr(service, "_repo", None), "manager", None)
     try:
         service.get_session(session_id)
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail=f"session not found: {session_id}")
-    manager = getattr(getattr(service, "_repo", None), "manager", None)
+    except Exception:  # noqa: BLE001 — 손상되어 열 수 없는 세션도 지울 수는 있어야 한다
+        if manager is None:
+            raise
     if manager is not None and hasattr(manager, "trash_session"):
         manager.trash_session(session_id)  # 30일 동안 되살릴 수 있다
     else:
@@ -257,6 +307,14 @@ def export_session(
         raise HTTPException(
             status_code=501, detail="이 저장소 백엔드는 내보내기를 지원하지 않습니다."
         )
+    except OSError as exc:  # 쓸 수 없는 폴더, 너무 긴 경로, 디스크 부족
+        import shutil
+
+        shutil.rmtree(target, ignore_errors=True)  # 만들다 만 폴더를 남기지 않는다
+        raise HTTPException(
+            status_code=400,
+            detail=f"이 폴더에 저장하지 못했습니다. 다른 폴더를 골라 주세요. ({exc.strerror or type(exc).__name__})",
+        )
     return {"success": True, "path": str(path)}
 
 
@@ -284,6 +342,8 @@ def import_session(body: ImportRequest, request: Request, _: None = Depends(requ
         )
     except (FileNotFoundError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=f"가져오기 실패: {exc}")
+    except OSError as exc:
+        raise HTTPException(status_code=400, detail=f"가져오기 실패: 폴더를 읽지 못했습니다. ({exc.strerror or type(exc).__name__})")
     return {"success": True, "session": to_dict(session)}
 
 

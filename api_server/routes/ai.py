@@ -17,7 +17,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from api_server.deps import (
     SwitchEngineRequest,
     get_app_service,
-    load_json,
+    read_settings_for_update,
     require_token,
     save_json,
     settings_path,
@@ -66,7 +66,7 @@ def switch_engine(
     persist_error = None
     try:
         path = settings_path(request.app)
-        current = load_json(path)
+        current = read_settings_for_update(path)  # 읽지 못하면 덮어쓰지 않는다 (키가 지워진다)
         ai_section = dict(current.get("ai") or {})
         ai_section["selected"] = name
         current["ai"] = ai_section

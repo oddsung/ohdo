@@ -18,6 +18,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from api_server.deps import (
     CONFIG_DIR,
     SaveSettingsRequest,
+    clean_settings,
     get_app_service,
     load_json,
     require_token,
@@ -68,7 +69,11 @@ def save_settings(
     if not isinstance(settings, dict):
         raise HTTPException(status_code=400, detail="settings 는 객체여야 합니다.")
 
-    save_json(settings_path(request.app), settings)
+    settings = clean_settings(settings, load_json(CONFIG_DIR / "default_settings.json"))
+    try:
+        save_json(settings_path(request.app), settings)
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"설정을 저장하지 못했습니다. ({exc.strerror or type(exc).__name__})")
 
     # AI 재초기화 — 캐시된 AppService 의 ai_manager 를 새 설정으로 교체.
     if settings.get("ai"):
