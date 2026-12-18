@@ -308,14 +308,21 @@ def get_kernel(app, service, session_id: str):
     return kernel
 
 
-async def current_page_outline(app, session_id: str, user_request: str, regenerating: bool = False) -> str:
-    """이 세션의 실행기가 열어 둔 웹 화면의 구조(값은 가림). 없으면 '' — 실행기를 새로 띄우지 않는다."""
+async def current_page_outline(app, session_id: str, user_request: str, step_id: int, regenerating: bool = False) -> str:
+    """이 세션의 실행기가 열어 둔 웹 화면의 구조(값은 가림). 없으면 '' — 실행기를 새로 띄우지 않는다.
+
+    step_id: 만들 단계의 번호. 브라우저가 그 단계가 볼 화면에 있을 때만 — 바로 앞 단계까지 실행했거나 그 단계를
+    마지막으로 실행했을 때. 전체 실행 뒤 가운데 단계를 다시 만들면 브라우저는 다른 화면에 있고, 그 구조를 알려 주면
+    짐작보다 나쁘다.
+    """
     import asyncio
 
     from core.page_outline import read_outline, wants_outline
 
     kernel = app.state.kernels.get(session_id)
     if kernel is None or not wants_outline(user_request, regenerating):
+        return ""
+    if getattr(kernel, "last_step_id", -1) not in (step_id - 1, step_id):
         return ""
     try:
         return await asyncio.to_thread(read_outline, kernel)

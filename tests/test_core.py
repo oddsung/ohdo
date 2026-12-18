@@ -11624,6 +11624,22 @@ if __name__ == "__main__":
         self.assert_equal(read_outline(None), "", "실행기 없음")
         self.assert_equal(read_outline(_Kernel()), "", "실행 중이면 기다리지 않음")
 
+        # 브라우저가 그 단계가 볼 화면에 있을 때만 — 전체 실행 뒤 가운데 단계를 다시 만들 때는 보내지 않는다
+        import asyncio
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from api_server.deps import current_page_outline
+
+        kernel = SimpleNamespace(last_step_id=5)
+        app = SimpleNamespace(state=SimpleNamespace(kernels={"s": kernel}))
+        with mock.patch("core.page_outline.read_outline", return_value="구조"):
+            for step_id, want in ((6, "구조"), (5, "구조"), (3, ""), (8, "")):
+                got = asyncio.run(current_page_outline(app, "s", "값을 저장해줘", step_id))
+                self.assert_equal(got, want, f"마지막 실행 5 → {step_id}번 만들기")
+            self.assert_equal(asyncio.run(current_page_outline(app, "없음", "값을 저장해줘", 1)), "", "실행기 없음")
+        self.assert_true(not wants_outline("확인 버튼 눌러줘"), "버튼 이름의 '확인'")
+
     def test_315_page_outline_in_real_browser(self):
         """실제 크롬(보이지 않게): 글자·주소·입력값·긴 번호가 나가지 않고, 떠 있는 알림창을 닫지 않는다."""
         self.require_windows()

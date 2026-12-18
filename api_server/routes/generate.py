@@ -136,7 +136,7 @@ async def ws_generate(ws: WebSocket) -> None:
                 images=images,
                 page_outline=""
                 if element_context
-                else await current_page_outline(app, session_id, user_request),
+                else await current_page_outline(app, session_id, user_request, len(session.steps) + 1),
                 on_progress=lambda m: _emit({"type": "progress", "message": str(m)}),
             )
             if step is None or not response.success:

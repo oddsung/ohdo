@@ -16,7 +16,7 @@ _MARK = "__OHDO_OUTLINE__"
 _MAX_CHARS = 4000
 
 _READS = re.compile(
-    r"저장|읽|가져|적어|정리|뽑|복사|추출|모아|모으|기록|옮겨|긁|알려|확인|"
+    r"저장|읽|가져|적어|정리|뽑|복사|추출|모아|모으|기록|옮겨|긁|알려|"
     r"\b(?:save|read|extract|copy|collect|get|scrape|write|fetch)\b",
     re.I,
 )

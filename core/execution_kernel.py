@@ -93,6 +93,7 @@ class ExecutionKernel:
         self._reader_thread: Optional[threading.Thread] = None
         self._lock = threading.Lock()
         self._executed_steps: list[int] = []
+        self.last_step_id: int = -1  # 가장 최근에 실행을 시도한 단계 (브라우저가 어느 단계 뒤의 화면인지)
         # 마지막으로 실행된 라이브러리 블럭 코드의 hash — workflow_engine 이
         # 라이브러리 변경 (예: 새 step 으로 helper 함수 추가) 감지해 재실행 결정.
         # 사용자 보고 (5/5): step 1 시점에 cached 된 후 step 2 의 helper 누락.
@@ -178,6 +179,7 @@ class ExecutionKernel:
             bufsize=1,  # 라인 버퍼 (실시간 출력)
         )
         self._executed_steps = []
+        self.last_step_id = -1
         self.library_hash = None
         self._output_queue = queue.Queue()
 
@@ -204,6 +206,7 @@ class ExecutionKernel:
         self._proc = None
         self._reader_thread = None
         self._executed_steps = []
+        self.last_step_id = -1
         self.library_hash = None
 
         if proc is not None:
@@ -424,6 +427,8 @@ class ExecutionKernel:
         """Lock 내부에서 실행되는 실제 실행 로직"""
         start_time = time.time()
         t = timeout if timeout is not None else self.default_timeout
+        if step_id >= 1:
+            self.last_step_id = step_id
 
         # PING 명령이면 코드 대신 PING 센티넬 전송
         actual_code = self._PING if code.strip() == self._PING else code

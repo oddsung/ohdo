@@ -1,6 +1,6 @@
 [project]
 name = "ohdo"
-version = "0.1.4"
+version = "0.1.5"
 description = "AI 와 대화하며 Windows 프로그램과 웹 작업을 단계별로 자동화하는 데스크톱 앱."
 readme = "README.md"
 requires-python = ">=3.12"
