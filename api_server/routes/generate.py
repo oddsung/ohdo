@@ -108,6 +108,10 @@ async def ws_generate(ws: WebSocket) -> None:
         req = await ws.receive_json()
     except WebSocketDisconnect:
         return
+    except Exception:  # noqa: BLE001 — 깨진 첫 메시지
+        await ws.send_json({"type": "error", "message": "요청을 읽지 못했습니다. 다시 보내 주세요."})
+        await ws.close()
+        return
     user_request = (req or {}).get("user_request", "")
     element_context = (req or {}).get("element_context")
     is_browser_element = bool((req or {}).get("is_browser_element", False))

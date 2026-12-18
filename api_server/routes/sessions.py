@@ -135,11 +135,14 @@ def delete_session(session_id: str, request: Request, _: None = Depends(require_
     """
     app = request.app
     service = get_app_service(app)
+    manager = getattr(getattr(service, "_repo", None), "manager", None)
     try:
         service.get_session(session_id)
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail=f"session not found: {session_id}")
-    manager = getattr(getattr(service, "_repo", None), "manager", None)
+    except Exception:  # noqa: BLE001 — 손상되어 열 수 없는 세션도 지울 수는 있어야 한다
+        if manager is None:
+            raise
     if manager is not None and hasattr(manager, "trash_session"):
         manager.trash_session(session_id)  # 30일 동안 되살릴 수 있다
     else:
@@ -257,6 +260,14 @@ def export_session(
         raise HTTPException(
             status_code=501, detail="이 저장소 백엔드는 내보내기를 지원하지 않습니다."
         )
+    except OSError as exc:  # 쓸 수 없는 폴더, 너무 긴 경로, 디스크 부족
+        import shutil
+
+        shutil.rmtree(target, ignore_errors=True)  # 만들다 만 폴더를 남기지 않는다
+        raise HTTPException(
+            status_code=400,
+            detail=f"이 폴더에 저장하지 못했습니다. 다른 폴더를 골라 주세요. ({exc.strerror or type(exc).__name__})",
+        )
     return {"success": True, "path": str(path)}
 
 
@@ -284,6 +295,8 @@ def import_session(body: ImportRequest, request: Request, _: None = Depends(requ
         )
     except (FileNotFoundError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=f"가져오기 실패: {exc}")
+    except OSError as exc:
+        raise HTTPException(status_code=400, detail=f"가져오기 실패: 폴더를 읽지 못했습니다. ({exc.strerror or type(exc).__name__})")
     return {"success": True, "session": to_dict(session)}
 
 

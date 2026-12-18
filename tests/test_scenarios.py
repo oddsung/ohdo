@@ -403,8 +403,8 @@ class ScenariosTest(TestCase):
             f"error 에 status code 포함. 실제: {resp.error!r}",
         )
         self.assert_true(
-            "rate limit" in (resp.error or ""),
-            "에러 메시지 본문 보존",
+            "한도" in (resp.error or "") and "rate limit" not in (resp.error or ""),
+            f"서비스의 영어 원문 대신 할 일을 알려 줌: {resp.error!r}",
         )
 
     def test_15_openai_compat_image_attachment_format(self):

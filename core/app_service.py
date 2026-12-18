@@ -17,6 +17,7 @@ UI 와 같은 import 경로를 반복할 수는 없다.
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Optional
 
@@ -491,7 +492,12 @@ class AppService:
             # PR-19i (2026-05-24): raw events JSONL 저장 — 사후 재변환 / 디버깅 /
             # 옵션 비교 분석용. 저장 실패해도 commit 자체는 성공 (graceful).
             # InMemoryRepository / 백엔드 미지원 시 None 반환 → metadata 미기록.
-            if self._recorder is not None and self._recorder.current_session is not None:
+            # 설치본에서는 남기지 않는다 — 누른 키가 모두 들어 있어 녹화 중 친 비밀번호가 파일로 남는다
+            if (
+                not getattr(sys, "frozen", False)
+                and self._recorder is not None
+                and self._recorder.current_session is not None
+            ):
                 rs = self._recorder.current_session
                 try:
                     events_json = [
@@ -824,7 +830,18 @@ class AppService:
         # UI 는 onDone 후 세션을 invalidate→refetch 하므로 영속화돼야 배지가 실제 실행
         # 결과를 보여준다. 이전엔 미영속화로 status 가 'pending' 에 고착했다.
         try:
-            self.save_session(session)
+            ran = {s.get("step_id"): s for s in session.steps if isinstance(s, dict)}
+            try:
+                fresh = self._repo.load_session(session.session_id)
+            except FileNotFoundError:
+                return report  # 실행 중에 지운 세션 — 다시 만들지 않는다
+            for step in fresh.steps:
+                done = ran.get(step.get("step_id")) if isinstance(step, dict) else None
+                # 실행 중에 코드가 바뀐 단계는 그 결과가 아니다
+                if done and done.get("step_code") == step.get("step_code") and "execution_result" in done:
+                    step["status"] = done.get("status", step.get("status"))
+                    step["execution_result"] = done.get("execution_result")
+            self.save_session(fresh)
         except Exception:
             import logging
 
@@ -1057,6 +1074,10 @@ class AppService:
             if on_progress:
                 on_progress(f"대화 로그 저장 실패 (무시): {_log_err}")
 
+        if response.success and getattr(response, "partial", False):
+            # 코드가 끝나기 전에 잘린 답 — 그대로 단계로 만들면 실행에서 실패하거나 절반만 한다
+            response.success = False
+            response.error = "AI 의 답이 중간에 잘렸습니다. 다시 요청해 주세요."
         if not response.success:
             return None, response
 
@@ -1173,13 +1194,14 @@ class AppService:
                 "ai_description": response.description or "",
                 "generated_code": full_code,
                 "required_packages": list(response.packages or []),
-                "captures": list(images) if images else [],
                 "step_code": delta_body,
                 "step_imports": delta_imports,
                 "validation_warnings": validation_warnings,
                 "status": "pending",
                 "execution_result": None,  # 이전 실행 결과 무효화
             }
+            if images is not None:  # 다시 만들기는 그림을 새로 주지 않는다 — 붙어 있던 그림을 지우지 않는다
+                updates["captures"] = list(images)
             self.update_step(session.session_id, replaces_step_id, updates)
             step.step_id = replaces_step_id
         else:
@@ -1192,6 +1214,8 @@ class AppService:
             return self.get_ai_engine_name() if self._ai else "unknown"
         except Exception:
             return type(self._ai).__name__ if self._ai else "unknown"
+
+    _CONVERSATION_LOGS_KEPT = 200
 
     def _save_conversation_log(
         self,
@@ -1221,7 +1245,16 @@ class AppService:
         # 프로젝트 루트 = core/app_service.py 의 부모의 부모
         project_root = Path(__file__).resolve().parent.parent
         log_dir = project_root / "tmp" / "conversations"
+        # 설치본은 설치 폴더가 아니라 사용자 데이터 폴더에 — 설치 폴더는 업데이트 때 지워지고 쓰지 못할 수도 있다
+        data_dir = getattr(self._repo, "data_dir", None)
+        if getattr(sys, "frozen", False) and data_dir:
+            log_dir = Path(data_dir) / "logs" / "conversations"
         log_dir.mkdir(parents=True, exist_ok=True)
+        try:  # 끝없이 쌓이지 않게 최근 것만 남긴다
+            for old in sorted(log_dir.glob("*.md"))[: -self._CONVERSATION_LOGS_KEPT + 1 or None]:
+                old.unlink()
+        except OSError:
+            pass
 
         ts = datetime.now().strftime("%Y%m%d_%H%M%S")
         next_step_id = len(session.steps) + 1 if hasattr(session, "steps") else 0

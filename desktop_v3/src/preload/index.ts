@@ -60,6 +60,7 @@ const api = {
   checkForUpdates: (): Promise<{ status: string; version?: string; message?: string }> =>
     ipcRenderer.invoke("updater:manual-check"),
   openRepo: (): Promise<void> => ipcRenderer.invoke("shell:open-repo"),
+  openLogs: (): Promise<void> => ipcRenderer.invoke("app:open-logs"),
 };
 
 contextBridge.exposeInMainWorld("ohdo", api);

@@ -37,6 +37,11 @@ class LocalJsonRepository(SessionRepository):
     # 기존 SessionManager 인스턴스를 그대로 필요로 하는 UI 코드를 위해 노출.
     # 신규 코드는 이 속성 사용을 지양하고 인터페이스 메서드만 호출할 것.
     @property
+    def data_dir(self) -> Path:
+        """세션·로그가 저장되는 폴더."""
+        return Path(self._manager.sessions_dir).parent
+
+    @property
     def manager(self) -> SessionManager:
         return self._manager
 

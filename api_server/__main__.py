@@ -157,6 +157,11 @@ def main(argv: "list[str] | None" = None) -> None:
     sock, port = _bind_free_socket(args.host, args.port)
 
     app = create_app(token=token, data_dir=args.data_dir, config_dir=args.config_dir)
+    parent = os.environ.get("OHDO_ELECTRON_PID", "")
+    if parent.isdigit():
+        from api_server.deps import watch_parent
+
+        watch_parent(app, int(parent))
     config = uvicorn.Config(app, log_level="info")
     server = uvicorn.Server(config)
 

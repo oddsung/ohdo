@@ -120,6 +120,8 @@ class ExecutionKernel:
         env["PYTHONIOENCODING"] = "utf-8"
         env["PYTHONUNBUFFERED"] = "1"
         env["OHDO_PARENT_PID"] = str(os.getpid())
+        env.pop("OHDO_API_TOKEN", None)  # 자동화가 띄운 프로그램까지 물려받지 않게
+        env.pop("OHDO_ELECTRON_PID", None)
 
         # ADR 0003 Phase 2-b — vault 의 모든 시크릿을 OHDO_SECRET_<label> 환경변수로
         # 주입. kernel_worker 의 get_secret() helper 가 그 값을 읽어 step 코드에
@@ -308,7 +310,12 @@ class ExecutionKernel:
 
         try:
             labels = self._secrets_vault.list(namespace="secret")
-            payload = {lab.label: (self._secrets_vault.get(lab) or "") for lab in labels}
+            # 읽지 못한 값은 보내지 않는다 — 빈 글자로 보내면 빈 비밀번호를 입력하고 계속 진행했다
+            payload = {}
+            for lab in labels:
+                value = self._secrets_vault.get(lab)
+                if value is not None:
+                    payload[lab.label] = value
             payload_json = json.dumps(payload, ensure_ascii=False)
             self._proc.stdin.write(self._SET_SECRETS + "\n")
             self._proc.stdin.write(payload_json + "\n")
@@ -469,7 +476,9 @@ class ExecutionKernel:
                 return StepResult(
                     step_id=step_id,
                     success=False,
-                    error=f"실행 시간 초과 ({t}초). 실행을 중단했습니다.",
+                    output="" if silent else "\n".join(output_lines).strip()[-4000:],
+                    error=f"실행 시간 초과: 이 단계가 {t}초 안에 끝나지 않아 중단했습니다. 더 오래 걸리는 "
+                    "작업이면 설정에서 '단계 최대 실행 시간'을 늘리세요.",
                     duration_ms=int((time.time() - start_time) * 1000),
                 )
 
@@ -482,7 +491,9 @@ class ExecutionKernel:
                     return StepResult(
                         step_id=step_id,
                         success=False,
-                        error=f"실행 시간 초과 ({t}초). 실행을 중단했습니다.",
+                        output="" if silent else "\n".join(output_lines).strip()[-4000:],
+                    error=f"실행 시간 초과: 이 단계가 {t}초 안에 끝나지 않아 중단했습니다. 더 오래 걸리는 "
+                    "작업이면 설정에서 '단계 최대 실행 시간'을 늘리세요.",
                         duration_ms=int((time.time() - start_time) * 1000),
                     )
                 continue

@@ -363,13 +363,13 @@ async def regenerate_step(
         error_context=failure,
         page_outline=await current_page_outline(app, session_id, user_request, step_id, regenerating=True),
     )
-    drop_kernel(app, session_id)
     if new_step is None or not response.success:
         return {
             "success": False,
             "error": response.error or "AI 응답 실패",
             "partial": getattr(response, "partial", False),
         }
+    drop_kernel(app, session_id)  # 코드가 바뀌었다 — 다음 실행은 처음부터 (실패했으면 열어 둔 브라우저를 그대로 둔다)
     return {
         "success": True,
         "step": to_dict(new_step),

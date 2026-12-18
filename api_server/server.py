@@ -25,6 +25,7 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 from fastapi import FastAPI
@@ -116,6 +117,22 @@ def create_app(
     app.state.recording_controller = None
 
     # ── 라우터 등록 ──────────────────────────────────
+    from fastapi.responses import JSONResponse
+
+    from core.session_manager import SessionDamaged
+
+    @app.exception_handler(SessionDamaged)
+    async def _damaged(_request, exc):  # 손상된 세션 파일 — 주소·오류 이름 대신 할 일을 알려 준다
+        return JSONResponse(status_code=422, content={"detail": str(exc)})
+
+    @app.exception_handler(Exception)
+    async def _unexpected(_request, exc):
+        logging.getLogger(__name__).exception("처리하지 못한 오류")
+        return JSONResponse(
+            status_code=500,
+            content={"detail": f"요청을 처리하지 못했습니다. 다시 해 보고, 계속되면 ohdo 를 다시 시작해 주세요. ({type(exc).__name__})"},
+        )
+
     app.include_router(health.router)
     app.include_router(sessions.router)
     app.include_router(steps.router)

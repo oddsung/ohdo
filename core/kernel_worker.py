@@ -63,8 +63,8 @@ def _get_secret(label: str) -> str:
     val = os.environ.get(f"OHDO_SECRET_{label}")
     if val is None:
         raise RuntimeError(
-            f"secret '{label}' 미등록 — ohdo Settings → 시크릿 관리에서 등록하세요. "
-            "PR-6 hot reload 로 다음 실행에 자동 반영 (kernel 재시작 불필요)."
+            f"비밀값 '{label}' 이(가) 등록되어 있지 않습니다. ohdo 의 비밀값 보관함에서 "
+            "이 이름으로 등록한 뒤 다시 실행하세요."
         )
     return val
 
@@ -91,6 +91,7 @@ def _run_loop():
         # 코드 블럭 수신 (SENTINEL_END까지 읽기)
         lines = []
         is_ping = False
+        got_end = False  # 끝 표시를 받았는가 — 못 받고 입력이 끝났으면 부모가 닫은 것
         is_set_secrets = False
         secrets_payload: str | None = None
 
@@ -98,6 +99,7 @@ def _run_loop():
             for raw_line in sys.stdin:
                 stripped = raw_line.rstrip("\r\n")
                 if stripped == SENTINEL_END:
+                    got_end = True
                     break
                 if stripped == PING_CMD:
                     is_ping = True
@@ -124,6 +126,9 @@ def _run_loop():
         except EOFError:
             # stdin이 닫히면 프로세스 종료
             break
+
+        if not (got_end or is_ping or is_set_secrets):
+            break  # 입력이 닫혔다 — 조용히 끝낸다 (전에는 끝나지 않고 돌아 강제 종료를 기다렸다)
 
         if is_ping:
             sys.stdout.write("\n" + PONG_RESP + "\n" + RESULT_DONE + "\n")
@@ -180,8 +185,17 @@ def _run_loop():
                 sys.stdout.write(combined + "\n")
             sys.stdout.write(RESULT_DONE + "\n")
 
-        except Exception:
+        except (Exception, SystemExit, KeyboardInterrupt) as stopped:
+            # 만든 코드가 exit()/sys.exit() 를 불러도 실행기는 끝나지 않는다 — 끝나면 열어 둔
+            # 브라우저와 변수가 사라져 뒤 단계가 모두 실패했다.
             out = captured_out.getvalue()
+            if isinstance(stopped, SystemExit) and stopped.code in (None, 0):
+                sys.stdout.write("\n" + RESULT_SUCCESS + "\n")
+                if out.rstrip():
+                    sys.stdout.write(out.rstrip() + "\n")
+                sys.stdout.write(RESULT_DONE + "\n")
+                sys.stdout.flush()
+                continue
             err_trace = traceback.format_exc()
             combined_out = out.rstrip()
 

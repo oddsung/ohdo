@@ -1308,7 +1308,7 @@ if __name__ == "__main__":
         # handoff §36: 변수명 gemini_exec → cli_exec (일반화).
         import inspect
 
-        gen_src = inspect.getsource(CliAIAdapter.generate)
+        gen_src = inspect.getsource(CliAIAdapter._generate_blocking)
         self.assert_true(
             "self._build_args(cli_exec)" in gen_src,
             "[회귀] stdin path Popen 가 self._build_args(cli_exec) 사용 필수 "
@@ -3067,7 +3067,7 @@ if __name__ == "__main__":
             f"[ADR 0003 D1] 에러 메시지에 label 명시 필수: {msg}",
         )
         self.assert_true(
-            "Settings" in msg or "시크릿" in msg,
+            "Settings" in msg or "시크릿" in msg or "비밀값 보관함" in msg,
             f"[ADR 0003 D1] 사용자 안내 (Settings/시크릿) 필수: {msg}",
         )
 
@@ -11678,6 +11678,203 @@ if __name__ == "__main__":
         finally:
             kernel.execute_block("driver.quit()", timeout=30)
             kernel.stop()
+
+    def test_316_stop_reaches_server_while_a_step_runs(self):
+        """[점검 2026-12-18] 단계가 도는 동안 서버가 멈춰 중단이 전달되지 않았다 — 실행은 스레드에서."""
+        import asyncio
+        import time as _t
+        from types import SimpleNamespace
+
+        from core.execution_kernel import StepResult
+        from core.workflow_engine import WorkflowEngine
+
+        calls: list = []
+
+        class _Kernel:
+            executed_steps: list = []
+            library_hash = None
+            is_alive = True
+
+            def execute_block(self, code, step_id=-1, timeout=None, silent=False):
+                calls.append(step_id)
+                _t.sleep(0.6)  # 오래 걸리는 단계
+                return StepResult(step_id=step_id, success=not engine.should_stop, error="stopped")
+
+        step = lambda i: {"step_id": i, "step_code": f"x = {i}", "generated_code": f"x = {i}", "status": "pending"}  # noqa: E731
+        session = SimpleNamespace(session_id="s", steps=[step(1), step(2), step(3)], settings={})
+        engine = WorkflowEngine()
+        engine.step_delay_ms = 0
+        ticks = 0
+
+        async def scenario():
+            nonlocal ticks
+            task = asyncio.ensure_future(engine.execute_session_blocks(session=session, kernel=_Kernel()))
+            for _ in range(18):  # 실행 중에도 다른 일이 돌아야 한다
+                await asyncio.sleep(0.05)
+                ticks += 1
+            engine.stop()
+            await task
+
+        asyncio.run(scenario())
+        self.assert_true(ticks == 18, "단계가 도는 동안 서버가 멈추지 않음")
+        self.assert_equal([c for c in calls if c >= 1], [1], f"중단 뒤 다음 단계를 실행하지 않음: {calls}")
+        self.assert_equal(session.steps[0]["status"], "pending", "중단한 단계를 실패로 기록하지 않음")
+
+    def test_317_single_run_of_empty_step_does_not_run_next(self):
+        """[점검 2026-12-18] 빈 단계를 '이 단계만 실행' 하면 다음 단계가 대신 실행됐다."""
+        import asyncio
+        from types import SimpleNamespace
+
+        from core.execution_kernel import StepResult
+        from core.workflow_engine import WorkflowEngine
+
+        ran: list = []
+
+        class _Kernel:
+            executed_steps = [1]
+            library_hash = None
+            is_alive = True
+
+            def execute_block(self, code, step_id=-1, timeout=None, silent=False):
+                ran.append(step_id)
+                return StepResult(step_id=step_id, success=True)
+
+        steps = [
+            {"step_id": 1, "step_code": "a = 1", "generated_code": "a = 1"},
+            {"step_id": 2, "step_code": "", "generated_code": ""},
+            {"step_id": 3, "step_code": "b = 2", "generated_code": "a = 1\nb = 2"},
+        ]
+        session = SimpleNamespace(session_id="s", steps=steps, settings={})
+        asyncio.run(
+            WorkflowEngine().execute_session_blocks(
+                session=session, kernel=_Kernel(), start_from_step_id=2, stop_after_step_id=2
+            )
+        )
+        self.assert_true(3 not in ran, f"다음 단계가 실행됨: {ran}")
+
+    def test_318_worker_survives_exit_and_closed_input(self):
+        """[점검 2026-12-18] 만든 코드의 exit() 가 실행기를 끝내 뒤 단계가 모두 실패했다."""
+        from core.execution_kernel import ExecutionKernel
+
+        kernel = ExecutionKernel()
+        kernel.start()
+        try:
+            kernel.execute_block("kept = 7", timeout=30)
+            done = kernel.execute_block("print('끝')\nimport sys\nsys.exit(0)", timeout=30)
+            self.assert_true(done.success and "끝" in done.output, f"exit(0) 은 정상 끝: {done.error}")
+            bad = kernel.execute_block("raise SystemExit(3)", timeout=30)
+            self.assert_true(not bad.success, "exit(3) 은 실패")
+            after = kernel.execute_block("print(kept)", timeout=30)
+            self.assert_equal(after.output.strip(), "7", "실행기와 변수가 그대로")
+            proc = kernel._proc
+            proc.stdin.close()  # 부모가 닫으면 스스로 끝난다 (강제 종료를 기다리지 않는다)
+            self.assert_equal(proc.wait(timeout=5), 0, "입력이 닫히면 조용히 종료")
+        finally:
+            kernel.stop()
+
+    def test_319_damaged_or_foreign_session_files(self):
+        """[점검 2026-12-18] 손상된 세션 하나가 목록 전체를 막고, 경로가 섞인 번호로 다른 폴더를 지울 수 있었다."""
+        import json as _json
+        import tempfile
+        from pathlib import Path
+
+        from core.session_manager import SessionDamaged, SessionManager
+
+        root = Path(tempfile.mkdtemp())
+        m = SessionManager(root / "data")
+        good = m.create_session("정상", "desktop")
+        for name, text in (("null-meta", '{"session_id": "x", "workflow_metadata": null, "updated_at": null}'),
+                           ("cut", '{"session_id": "c", "ti'), ("list", "[1, 2]")):
+            (m.sessions_dir / name).mkdir()
+            (m.sessions_dir / name / "session.json").write_text(text, encoding="utf-8")
+        listed = [s.session_id for s in m.list_sessions()]
+        self.assert_true(good.session_id in listed, f"정상 세션은 보임: {listed}")
+        for name in ("cut", "list"):
+            try:
+                m.load_session(name)
+                self.assert_true(False, f"{name}: 예외 필수")
+            except SessionDamaged as e:
+                self.assert_true("손상" in str(e), "쉬운 안내")
+
+        outside = root / "밖의 폴더"
+        outside.mkdir()
+        (outside / "session.json").write_text(_json.dumps({"session_id": "o"}), encoding="utf-8")
+        for bad_id in (str(outside), "..\\..\\밖의 폴더", "a/b", "", "x" * 200):
+            for call in (m.load_session, m.trash_session, m.get_captures_dir, m.delete_session):
+                try:
+                    call(bad_id)
+                    self.assert_true(False, f"{call.__name__}({bad_id!r}): 거부 필수")
+                except FileNotFoundError:
+                    pass
+        self.assert_true((outside / "session.json").exists(), "저장소 밖 폴더는 그대로")
+
+        # 가져오기: 깨진 파일은 저장소에 아무것도 남기지 않는다
+        before = sorted(p.name for p in m.sessions_dir.iterdir())
+        for text in ("{", '{"session_id": "a", "steps": null}', '{"title": "번호 없음"}'):
+            (outside / "session.json").write_text(text, encoding="utf-8")
+            try:
+                m.import_session_folder(outside)
+                self.assert_true(False, "예외 필수")
+            except ValueError:
+                pass
+        self.assert_equal(sorted(p.name for p in m.sessions_dir.iterdir()), before, "남은 것이 없어야 함")
+        self.assert_true(not list((root / "data").glob("import-*")), "임시 폴더도 남지 않음")
+
+    def test_320_export_is_safe_to_hand_over(self):
+        """[점검 2026-12-18] 제목에 \\U 가 있으면 내보낸 main.py 가 문법 오류, 실행 결과가 함께 나갔다."""
+        import json as _json
+        import tempfile
+        from pathlib import Path
+
+        from core.session_manager import SessionManager
+
+        root = Path(tempfile.mkdtemp())
+        m = SessionManager(root / "data")
+        session = m.create_session('C:\\Users 정리 """끝', "desktop")
+        session.steps = [{
+            "step_id": 1, "status": "completed", "user_request": "인사", "step_code": "print('hi')",
+            "generated_code": "# === Step 1 ===\nprint('hi')", "captures": [],
+            "execution_result": {"success": True, "output": "화면에서 읽은 값 12345", "error": None},
+        }]
+        m.save_session(session)
+        out = root / "내보낸 폴더"
+        m.export_as_project(session, out, {"auto_requirements": False})
+        compile((out / "main.py").read_text(encoding="utf-8"), "main.py", "exec")
+        self.assert_true((out / "requirements.txt").exists(), "run.bat 이 쓰는 파일은 항상 있음")
+        saved = (out / "session.json").read_text(encoding="utf-8")
+        self.assert_true("12345" not in saved, "실행 결과는 내보내지 않음")
+        self.assert_equal(_json.loads(saved)["steps"][0]["status"], "pending", "상태도 처음으로")
+
+    def test_321_settings_are_checked_and_saved_whole(self):
+        """[점검 2026-12-18] 설정 저장이 겹치면 API 키가 지워지고, 빈 숫자 칸이 AI 연결을 깨뜨렸다."""
+        import json as _json
+        import tempfile
+        from pathlib import Path
+
+        from api_server.deps import clean_settings, read_settings_for_update, save_json
+
+        defaults = {"execution": {"step_delay_ms": 500, "step_timeout_seconds": 300, "image_confidence": 0.9},
+                    "ai": {"openai_compat": {"timeout_seconds": 120, "max_tokens": 8000, "temperature": 0.2}}}
+        got = clean_settings({
+            "execution": {"step_delay_ms": "", "step_timeout_seconds": 5, "image_confidence": "0.8"},
+            "ai": {"selected": "openai_compat",
+                   "openai_compat": {"api_key": "k", "timeout_seconds": "abc", "max_tokens": -1, "temperature": 0.7}},
+        }, defaults)
+        self.assert_equal(got["execution"], {"step_delay_ms": 500, "step_timeout_seconds": 300, "image_confidence": 0.8}, "범위 밖은 기본값")
+        self.assert_equal(got["ai"]["openai_compat"], {"api_key": "k", "timeout_seconds": 120, "max_tokens": 8000, "temperature": 0.7}, "AI 숫자")
+        self.assert_equal(got["ai"]["selected"], "openai_compat", "다른 값은 그대로")
+
+        path = Path(tempfile.mkdtemp()) / "settings.json"
+        save_json(path, {"ai": {"openai_compat": {"api_key": "k"}}})
+        self.assert_equal(read_settings_for_update(path)["ai"]["openai_compat"]["api_key"], "k", "저장·읽기")
+        self.assert_equal([p.name for p in path.parent.iterdir()], ["settings.json"], "임시 파일이 남지 않음")
+        path.write_text('{"ai": {"openai', encoding="utf-8")
+        try:
+            read_settings_for_update(path)
+            self.assert_true(False, "읽지 못하면 예외 — 빈 설정으로 덮어쓰지 않는다")
+        except ValueError:
+            pass
+        self.assert_true(_json.dumps(clean_settings({}, defaults)) == "{}", "없는 묶음을 만들지 않음")
 
 
 if __name__ == "__main__":

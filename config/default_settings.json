@@ -40,6 +40,7 @@
   },
   "execution": {
     "step_delay_ms": 500,
+    "step_timeout_seconds": 300,
     "max_retry_count": 3,
     "retry_delay_ms": 1000,
     "screenshot_on_error": true,

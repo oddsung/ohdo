@@ -45,6 +45,7 @@ export interface OhdoBridge {
   }>;
   checkForUpdates: () => Promise<{ status: string; version?: string; message?: string }>;
   openRepo: () => Promise<void>;
+  openLogs: () => Promise<void>;
 }
 
 declare global {
