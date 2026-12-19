@@ -12375,7 +12375,7 @@ if __name__ == "__main__":
 
         self.step("묶음 이름표: 요소가 직접 가진 글자만 그 이름이어도 찾는다 (화면 스크립트)")
         js = ns["_OHDO_ITEMS_JS"]
-        self.assert_true("nodeType === 3" in js and "own.replace" in js, "직접 가진 글자로도 비교")
+        self.assert_true("nodeType === 3" in js and "own === section" in js and "indexOf(section) === 0" in js, "직접 가진 글자·이름의 앞부분으로도 비교")
 
 if __name__ == "__main__":
     from tests.test_runner import TestRunner

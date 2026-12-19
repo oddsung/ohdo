@@ -1262,21 +1262,27 @@ var best = null, every = document.body ? Array.from(document.body.querySelectorA
 if (!section) best = find(every);
 else {  // 묶음의 이름표에서 바깥으로 나가며 목록이 처음 나오는 상자 — 메뉴의 같은 글자보다 작은 상자가 이긴다
   var size = Infinity;
-  every.forEach(function (e) {
-    if (!e.getClientRects().length) return;
-    // 이름표 요소의 글자 전체가 그 이름이거나, 요소가 직접 가진 글자만 그 이름일 때
-    // (실측 2026-12-19: <h2>실시간 인기뉴스 <i>12.19. 11:42 기준</i></h2> — 전체 글자로는 맞는 요소가 없었다)
-    if ((e.innerText || '').replace(/\s+/g, '') !== section) {
-      var own = '';
-      for (var n = e.firstChild; n; n = n.nextSibling) if (n.nodeType === 3) own += n.nodeValue;
-      if (own.replace(/\s+/g, '') !== section) return;
-    }
-    for (var box = e.parentElement, up = 0; box && box !== document.body && up < 6; box = box.parentElement, up++) {
-      var inside = [box].concat(Array.from(box.querySelectorAll('*')));
-      if (inside.length >= size) break;
-      var got = find(inside, e);
-      if (got) { best = got; size = inside.length; break; }
-    }
+  // 이름표 요소의 글자 전체가 그 이름이거나, 요소가 직접 가진 글자만 그 이름일 때
+  // (실측 2026-12-19: <h2>실시간 인기뉴스 <i>12.19. 11:42 기준</i></h2> — 전체 글자로는 맞는 요소가 없었다)
+  function named(e, loose) {
+    var own = '';
+    for (var n = e.firstChild; n; n = n.nextSibling) if (n.nodeType === 3) own += n.nodeValue;
+    own = own.replace(/\s+/g, '');
+    if (!loose) return (e.innerText || '').replace(/\s+/g, '') === section || own === section;
+    // 이름의 일부만 준 경우('실시간' ← '실시간 인기뉴스') — 짧은 이름표가 그 글자로 시작할 때만
+    return own.length <= 30 && own.indexOf(section) === 0;
+  }
+  [false, true].forEach(function (loose) {
+    if (best) return;
+    every.forEach(function (e) {
+      if (!e.getClientRects().length || !named(e, loose)) return;
+      for (var box = e.parentElement, up = 0; box && box !== document.body && up < 6; box = box.parentElement, up++) {
+        var inside = [box].concat(Array.from(box.querySelectorAll('*')));
+        if (inside.length >= size) break;
+        var got = find(inside, e);
+        if (got) { best = got; size = inside.length; break; }
+      }
+    });
   });
 }
 return (best || []).map(function (e) {
