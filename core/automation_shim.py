@@ -993,6 +993,49 @@ def labeled_value(driver, label, number=False, timeout=3):
     return same[0]
 
 
+_OHDO_PARAS_JS = """
+// 본문의 문단(p)을 화면 순서대로: [글자, 본문 영역(main·article) 안인가]. 메뉴·머리말·꼬리말·표·그림 설명은 뺀다.
+var out = [], main = document.querySelector('main,article,[role=main]');
+document.querySelectorAll('p').forEach(function (p) {
+  if (!p.getClientRects().length) return;
+  if (p.closest('nav,header,footer,aside,table,form,figure,[role=navigation],[role=banner],[role=contentinfo],[role=note]')) return;
+  var t = (p.innerText || '').trim();
+  if (t) out.push([t, !!(main && main.contains(p))]);
+});
+return out;
+"""
+
+
+def page_paragraphs(driver, limit=None, min_length=40, timeout=10):
+    """웹 문서의 본문 문단을 화면 순서대로 돌려준다 → ['첫 문단', '둘째 문단', ...].
+
+    실측(2026-12-19): '이 문서의 첫 문단' 을 읽는 코드가 문단이 본문 상자의 바로 아래 자식이라고 짐작해
+    문단을 0개로 읽고 세 번 연속 실패했다(실제로는 한 겹 더 안쪽). 문단이 어디에 들어 있든 찾고,
+    메뉴·머리말·꼬리말·표 안의 글과 min_length 글자보다 짧은 조각(좌표·안내 한 줄)은 뺀다.
+    본문 영역(main·article)이 있으면 그 안의 문단만. 화면이 바뀌는 중일 수 있어 timeout 초까지 다시 본다.
+    못 찾으면 예외 (짐작한 값을 돌려주지 않는다).
+    """
+    import time as _t
+
+    deadline = _t.time() + timeout
+    while True:
+        rows = [(str(r[0]).strip(), bool(r[1])) for r in driver.execute_script(_OHDO_PARAS_JS) or []]
+        long = [r for r in rows if len(" ".join(r[0].split())) >= min_length]
+        inside = [r for r in long if r[1]]
+        found = [r[0] for r in (inside or long)]
+        if found or _t.time() >= deadline:
+            break
+        _t.sleep(0.3)
+    if not found:
+        seen = [r[0][:40] for r in rows[:5]]
+        raise RuntimeError(
+            f"페이지에서 본문 문단을 찾지 못했습니다 (제목: {getattr(driver, 'title', '')}, 짧은 문단: {seen})"
+        )
+    if limit and len(found) < limit:
+        print(f"참고: 문단 {limit}개를 요청했지만 페이지에는 {len(found)}개뿐입니다")
+    return found[:limit] if limit else found
+
+
 _OHDO_BLOCKS_JS = """
 // 화면에 보이는 글을 '줄(문단·칸·제목)' 단위로, 화면 순서대로 돌려준다.
 // 글자 조각마다 그것을 담은 가장 가까운 줄 요소를 찾아 그 줄에 모은다 (굵은 글자·링크는 줄의 일부).
@@ -1220,7 +1263,14 @@ if (!section) best = find(every);
 else {  // 묶음의 이름표에서 바깥으로 나가며 목록이 처음 나오는 상자 — 메뉴의 같은 글자보다 작은 상자가 이긴다
   var size = Infinity;
   every.forEach(function (e) {
-    if (!e.getClientRects().length || (e.innerText || '').replace(/\s+/g, '') !== section) return;
+    if (!e.getClientRects().length) return;
+    // 이름표 요소의 글자 전체가 그 이름이거나, 요소가 직접 가진 글자만 그 이름일 때
+    // (실측 2026-12-19: <h2>실시간 인기뉴스 <i>12.19. 11:42 기준</i></h2> — 전체 글자로는 맞는 요소가 없었다)
+    if ((e.innerText || '').replace(/\s+/g, '') !== section) {
+      var own = '';
+      for (var n = e.firstChild; n; n = n.nextSibling) if (n.nodeType === 3) own += n.nodeValue;
+      if (own.replace(/\s+/g, '') !== section) return;
+    }
     for (var box = e.parentElement, up = 0; box && box !== document.body && up < 6; box = box.parentElement, up++) {
       var inside = [box].concat(Array.from(box.querySelectorAll('*')));
       if (inside.length >= size) break;

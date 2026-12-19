@@ -12337,6 +12337,45 @@ if __name__ == "__main__":
         self.step("표가 여럿일 때의 안내")
         hint = " ".join(helper_hints("그 아래 Format 표에서 Format, C Type 을 전부 저장해줘", {"web"}))
         self.assert_true("page_table" in hint and "표가 여럿" in hint, "열 제목으로 표를 고른다는 안내")
+    def test_333_page_paragraphs_and_section_with_extra_text(self):
+        """[설치본 실측 2026-12-19] '첫 문단' 을 읽는 코드가 문단의 자리를 짐작해 0개로 읽었고(세 번 연속 실패),
+        목록의 묶음 이름표에 다른 글자가 붙어 있으면('실시간 인기뉴스 <i>기준 시각</i>') 묶음을 찾지 못했다."""
+        from core.automation_shim import AUTOMATION_HELPERS_SRC
+        from core.prompt_builder import helper_hints
+
+        class _Driver:
+            title = "문서"
+
+            def __init__(self, *pages):
+                self.pages = list(pages)
+
+            def execute_script(self, js):
+                return self.pages.pop(0) if len(self.pages) > 1 else self.pages[0]
+
+        ns: dict = {}
+        exec(AUTOMATION_HELPERS_SRC, ns)  # noqa: S102
+        paras = ns["page_paragraphs"]
+        lead = "제주특별자치도는 대한민국의 제주도와 부근 섬들을 관할하는 특별자치도이다. 도청 소재지는 제주시이다."
+        second = "제주도는 화산 활동으로 만들어진 섬으로, 한가운데에 한라산이 있고 주변에 여러 오름이 흩어져 있다."
+        page = [["좌표: 북위 33도", True], ["이 문서는 지역에 관한 것입니다. 다른 뜻은 여기를 보세요. 옆 칸의 안내문입니다.", False], [lead, True], [second, True]]
+        self.assert_equal(paras(_Driver(page), limit=1, timeout=0), [lead], "짧은 조각·본문 밖의 글은 빼고 첫 문단")
+        self.assert_equal(paras(_Driver(page), timeout=0), [lead, second], "화면 순서대로 모두")
+        self.step("본문 영역 표시가 없는 페이지 — 긴 문단을 순서대로")
+        self.assert_equal(paras(_Driver([[lead, False], [second, False]]), limit=1, timeout=0), [lead], "영역 표시 없음")
+        self.step("없으면 예외, 늦게 채워지면 다시 본다")
+        msg = self._error_of(lambda: paras(_Driver([["짧은 글", True]]), timeout=0))
+        self.assert_true("본문 문단을 찾지 못했습니다" in msg and "짧은 글" in msg, f"짐작하지 않음: {msg!r}")
+        self.assert_equal(paras(_Driver([], page), limit=1, timeout=3), [lead], "다시 봄")
+
+        self.step("요청에 맞을 때만 안내")
+        hints = " ".join(helper_hints("이 문서의 첫 문단을 C:\\a.txt 에 저장해줘", {"web"}))
+        self.assert_true("page_paragraphs" in hints, "문단 읽기 → 안내")
+        self.assert_true("page_paragraphs" not in " ".join(helper_hints("상품 목록 5개를 저장해줘", {"web"})), "무관한 요청에는 없음")
+        self.assert_true("page_paragraphs" not in " ".join(helper_hints("첫 문단을 저장해줘", {"desktop"})), "웹이 아니면 없음")
+
+        self.step("묶음 이름표: 요소가 직접 가진 글자만 그 이름이어도 찾는다 (화면 스크립트)")
+        js = ns["_OHDO_ITEMS_JS"]
+        self.assert_true("nodeType === 3" in js and "own.replace" in js, "직접 가진 글자로도 비교")
 
 if __name__ == "__main__":
     from tests.test_runner import TestRunner
