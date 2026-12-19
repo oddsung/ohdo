@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// 토스트 렌더러 (handoff §40 #4) — 우하단 스택. 콘솔이 열려 있으면 그 위에 띄워 마지막 줄을 가리지 않는다.
+// 토스트 렌더러 (handoff §40 #4) — 우하단 스택. 콘솔이 열려 있으면 그 위에, 콘솔이 없고 입력 칸이 그 자리에 있으면 입력 칸 위에 띄운다.
 import { useLayoutEffect, useState } from "react";
 import { CheckCircle2, Info, X, XCircle } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -27,6 +27,12 @@ export function Toaster() {
       if (r && r.height > 0) {
         const above = window.innerHeight - r.top + 8;
         next = above <= window.innerHeight * 0.6 ? { bottom: above } : { top: r.top + 40 };
+      } else {
+        // 콘솔이 없고(좁은 창·큰 배율) 입력 칸이 알림 자리까지 뻗어 있으면 입력 칸 위에 — 보내기 버튼을 가리지 않게
+        const c = document.querySelector('[data-testid="chat-composer"]')?.getBoundingClientRect();
+        if (c && c.height > 0 && c.right > window.innerWidth - 16 - 320) {
+          next = { bottom: window.innerHeight - c.top + 8 };
+        }
       }
       setPlace((cur) => (cur.top === next.top && cur.bottom === next.bottom ? cur : next));
     };

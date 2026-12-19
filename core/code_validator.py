@@ -472,3 +472,29 @@ def unused_request_files(user_request: str, code: str, prev_codes: list[str]) ->
     return [
         f"{stem}.{ext}" for stem, ext in _REQUEST_FILE.findall(user_request) if stem.strip() not in seen
     ]
+
+
+def syntax_problem(code: str) -> str:
+    """문법이 틀려 실행조차 못 하는 코드면 그 까닭(줄 번호 포함), 아니면 빈 글."""
+    try:
+        ast.parse(code or "")
+    except SyntaxError as exc:
+        return f"{exc.msg} ({exc.lineno}번째 줄)" if exc.lineno else str(exc.msg)
+    except ValueError as exc:  # 널 문자 등
+        return str(exc)
+    return ""
+
+
+def _code_lines(code: str) -> list[str]:
+    return [t for t in (line.strip() for line in (code or "").splitlines()) if t and not t.startswith("#")]
+
+
+def same_as_failed(new_code: str, failed_code: str) -> bool:
+    """다시 만든 코드에 실패한 코드가 그대로 들어 있는가 (빈 줄·주석·들여쓰기 차이는 무시).
+
+    실측(2026-12-19, 위키): 다시 만들기가 방금 실패한 코드를 글자 그대로 돌려줘 같은 곳에서 또 실패했다.
+    """
+    failed = _code_lines(failed_code)
+    if not failed:
+        return False
+    return "\n".join(failed) in "\n".join(_code_lines(new_code))
