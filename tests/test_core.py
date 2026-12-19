@@ -12261,6 +12261,82 @@ if __name__ == "__main__":
         self.assert_true("text_after" in hints, "글자 다음의 글 → 안내")
         self.assert_true("text_after" not in " ".join(helper_hints("상품 목록 5개를 저장해줘", {"web"})), "무관한 요청에는 없음")
         self.assert_true("text_after" not in " ".join(helper_hints("다음 문단을 저장해줘", {"desktop"})), "웹이 아니면 없음")
+    def test_332_click_finds_link_whose_text_starts_with_the_word(self):
+        """[설치본 실측 2026-12-19] 'csv' 링크를 누르는 코드가 실패했다 — 실제 글자는 'csv — CSV File Reading and Writing',
+        ('link text', …) 는 모르는 이름이라 조용히 아무것도 찾지 못했다."""
+        from core.automation_shim import AUTOMATION_HELPERS_SRC
+        from core.prompt_builder import helper_hints
+
+        class _Link:
+            def __init__(self, text, shown=True):
+                self.text, self.shown, self.clicked = text, shown, False
+                self.rect = {"x": 5, "y": 5, "width": 30, "height": 20}
+
+            def is_displayed(self):
+                return self.shown
+
+        class _Driver:
+            current_window_handle, window_handles = "w", ["w"]
+
+            def __init__(self, links):
+                self.links, self.asked = links, []
+
+            def find_elements(self, by, value):
+                self.asked.append((by, value))
+                if by == "xpath" and "starts-with(normalize-space(.)," in value:
+                    word = value.split('"')[1]
+                    return [a for a in self.links if a.text.startswith(word)]
+                if by == "xpath" and value.startswith("//a[normalize-space(.)="):
+                    return [a for a in self.links if a.text == value.split('"')[1]]
+                return []
+
+            def find_element(self, by, value):
+                found = self.find_elements(by, value)
+                if not found:
+                    raise LookupError(value)
+                return found[0]
+
+            def execute_script(self, js, el):
+                if "click" in js:
+                    el.clicked = True
+                return {"x": -1, "y": 5}
+
+            def switch_to(self):
+                raise AttributeError
+
+        ns: dict = {}
+        exec(AUTOMATION_HELPERS_SRC, ns)  # noqa: S102
+        click = ns["find_and_click"]
+        csv, other, hidden = _Link("csv — CSV File Reading and Writing"), _Link("csvkit tools"), _Link("csv (old)", shown=False)
+
+        self.step("('link text', …) 를 알아듣는다 — 딱 맞는 링크")
+        exact = _Link("Library reference")
+        drv = _Driver([exact])
+        self.assert_true(click(drv, [("link text", "Library reference")], timeout=1) is exact and exact.clicked, "딱 맞는 링크")
+        self.assert_true(all(by == "xpath" and v != "Library reference" for by, v in drv.asked), f"글자를 XPath 로 그대로 넘기지 않음: {drv.asked[:2]}")
+
+        self.step("딱 맞는 링크가 없으면 — 그 글자로 시작하는 하나뿐인 보이는 링크")
+        for locators in ([("link text", "csv")], [("xpath", '//a[normalize-space(text())="csv"]')], [("xpath", "//a[normalize-space(.)='csv']")]):
+            csv.clicked = False
+            got = click(_Driver([other, hidden, csv]), locators, timeout=0.3)
+            self.assert_true(got is csv and csv.clicked and not other.clicked, f"낱말 경계에서 끝나는 링크만: {locators}")
+
+        def failing(fn):
+            try:
+                fn()
+            except Exception as exc:  # noqa: BLE001
+                return str(exc)
+            return ""
+
+        self.step("둘 이상이면 짐작하지 않는다")
+        msg = failing(lambda: click(_Driver([csv, _Link("csv: other page")]), [("link text", "csv")], timeout=0.3))
+        self.assert_true("2개" in msg and "클릭 실패" in msg, f"여럿이면 예외: {msg[:200]}")
+        msg = failing(lambda: click(_Driver([other]), [("link text", "csv")], timeout=0.3))
+        self.assert_true("클릭 실패" in msg, "다른 낱말의 앞부분(csvkit)은 누르지 않음")
+
+        self.step("표가 여럿일 때의 안내")
+        hint = " ".join(helper_hints("그 아래 Format 표에서 Format, C Type 을 전부 저장해줘", {"web"}))
+        self.assert_true("page_table" in hint and "표가 여럿" in hint, "열 제목으로 표를 고른다는 안내")
 
 if __name__ == "__main__":
     from tests.test_runner import TestRunner

@@ -753,7 +753,13 @@ def find_and_click(driver, locators, timeout=10, visible_only=False):
         if "'" not in v: return f"'{v}'"
         return 'concat(' + ', \'"\', '.join(f'"{p}"' for p in v.split('"')) + ')'
     def _bv(strat, val):
-        bm = {'id': By.ID, 'css': By.CSS_SELECTOR, 'xpath': By.XPATH}
+        # 셀레늄의 이름('link text' 등)도 받는다 — 전에는 모르는 이름을 XPath 로 넘겨 조용히 아무것도 못 찾았다
+        bm = {'id': By.ID, 'css': By.CSS_SELECTOR, 'css selector': By.CSS_SELECTOR, 'xpath': By.XPATH,
+              'name': By.NAME, 'class name': By.CLASS_NAME, 'class': By.CLASS_NAME, 'tag name': By.TAG_NAME}
+        if strat in ('link text', 'link'):
+            return By.XPATH, f'//a[normalize-space(.)={_q(" ".join(val.split()))}]'
+        if strat == 'partial link text':
+            return By.XPATH, f'//a[contains(normalize-space(.),{_q(" ".join(val.split()))})]'
         if strat == 'title':
             v = _re.sub(r'[\\uE000-\\uF8FF]', '', val).strip()
             return By.XPATH, f'//*[contains(normalize-space(@title),{_q(v)})]'
@@ -844,6 +850,26 @@ def find_and_click(driver, locators, timeout=10, visible_only=False):
             last_err = e
             try: driver.switch_to.default_content()
             except Exception: pass
+    # 링크 글자가 딱 맞지 않을 때: 그 글자로 시작하는 보이는 링크가 하나뿐이면 그것이다
+    # (실측 2026-12-19: 'csv' 링크의 실제 글자는 'csv — CSV File Reading and Writing')
+    words = [v for s, v in locators if s in ('link text', 'link', 'text')]
+    for s, v in locators:
+        m = _re.match(r"^//a\[normalize-space\((?:text\(\)|\.)\)\s*=\s*([\"'])(.+)\1\]$", v.strip()) if s == 'xpath' else None
+        if m: words.append(m.group(2))
+    for word in dict.fromkeys(" ".join(w.split()) for w in words if w.strip()):
+        try: links = driver.find_elements(By.XPATH, f'//a[starts-with(normalize-space(.),{_q(word)})]')
+        except Exception: continue
+        near = []
+        for a in links:
+            try:
+                rest = " ".join((a.text or "").split())[len(word):]
+                if a.is_displayed() and rest and not (rest[0].isalnum() or rest[0] == '_'): near.append(a)
+            except Exception: continue
+        if len(near) == 1:
+            print(f"참고: '{word}' 와 글자가 딱 맞는 링크가 없어, 그 글자로 시작하는 하나뿐인 링크를 눌렀습니다: {' '.join(near[0].text.split())[:80]}")
+            return _press(driver, near[0])
+        if len(near) > 1:
+            last_err = f"'{word}' 로 시작하는 링크가 {len(near)}개입니다: {[' '.join(a.text.split())[:50] for a in near[:6]]}"
     raise Exception(f'클릭 실패: {locators} / {last_err}')
 
 
