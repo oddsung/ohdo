@@ -19,6 +19,8 @@ from api_server.deps import (
     require_token,
     to_dict,
 )
+from api_server.errors import session_gone
+from core.ui_text import tr
 
 router = APIRouter()
 
@@ -46,16 +48,16 @@ def recording_start(session_id: str, request: Request, _: None = Depends(require
     try:
         service.get_session(session_id)
     except FileNotFoundError:
-        raise HTTPException(status_code=404, detail=f"session not found: {session_id}")
+        raise HTTPException(status_code=404, detail=session_gone())
 
     controller = get_recording_controller(app)
     if controller.is_active() or service.is_recording:
-        raise HTTPException(status_code=409, detail="이미 녹화 중입니다.")
+        raise HTTPException(status_code=409, detail=tr("이미 녹화 중입니다.", "Recording is already in progress."))
 
     try:
         controller.start(session_id)
     except Exception as exc:  # noqa: BLE001
-        raise HTTPException(status_code=500, detail=f"녹화 시작 실패: {exc}")
+        raise HTTPException(status_code=500, detail=tr(f"녹화를 시작하지 못했습니다: {exc}", f"Could not start recording: {exc}"))
 
     rec = getattr(service, "_recorder", None)
     rec_session = getattr(rec, "current_session", None) if rec is not None else None
@@ -81,12 +83,12 @@ def recording_marker(request: Request, _: None = Depends(require_token)) -> dict
     """
     service = get_app_service(request.app)
     if not service.is_recording:
-        raise HTTPException(status_code=409, detail="녹화 중이 아닙니다.")
+        raise HTTPException(status_code=409, detail=tr("녹화 중이 아닙니다.", "No recording is in progress."))
     recorder = getattr(service, "_recorder", None)
     if recorder is not None and hasattr(recorder, "add_marker"):
         recorder.add_marker()
         return {"success": True}
-    raise HTTPException(status_code=500, detail="recorder marker 미지원")
+    raise HTTPException(status_code=500, detail=tr("구분점을 넣지 못했습니다.", "Could not add a marker."))
 
 
 @router.post("/sessions/{session_id}/recording/stop_commit")
@@ -102,12 +104,12 @@ def recording_stop_commit(
     controller = get_recording_controller(app)
     service = get_app_service(app)
     if not controller.is_active() and not service.is_recording:
-        raise HTTPException(status_code=409, detail="녹화 중이 아닙니다.")
+        raise HTTPException(status_code=409, detail=tr("녹화 중이 아닙니다.", "No recording is in progress."))
 
     try:
         steps = controller.stop(mode="commit")
     except Exception as exc:  # noqa: BLE001
-        raise HTTPException(status_code=500, detail=f"녹화 종료 실패: {exc}")
+        raise HTTPException(status_code=500, detail=tr(f"녹화를 끝내지 못했습니다: {exc}", f"Could not finish recording: {exc}"))
     steps = steps or []
     session = service.commit_recording(edited_steps=steps, target_session_id=session_id)
     drop_kernel(app, session_id)  # 녹화로 step 추가 → 캐시 kernel stale
@@ -131,11 +133,11 @@ def recording_stop_preview(
     controller = get_recording_controller(app)
     service = get_app_service(app)
     if not controller.is_active() and not service.is_recording:
-        raise HTTPException(status_code=409, detail="녹화 중이 아닙니다.")
+        raise HTTPException(status_code=409, detail=tr("녹화 중이 아닙니다.", "No recording is in progress."))
     try:
         steps = controller.stop(mode="preview")
     except Exception as exc:  # noqa: BLE001
-        raise HTTPException(status_code=500, detail=f"녹화 종료 실패: {exc}")
+        raise HTTPException(status_code=500, detail=tr(f"녹화를 끝내지 못했습니다: {exc}", f"Could not finish recording: {exc}"))
     return {"steps": [to_dict(s) for s in (steps or [])]}
 
 
@@ -155,7 +157,7 @@ def recording_commit(
     try:
         service.get_session(session_id)
     except FileNotFoundError:
-        raise HTTPException(status_code=404, detail=f"session not found: {session_id}")
+        raise HTTPException(status_code=404, detail=session_gone())
 
     from core.session_manager import Step
 
@@ -186,5 +188,5 @@ def recording_cancel(request: Request, _: None = Depends(require_token)) -> dict
     try:
         controller.stop(mode="cancel")
     except Exception as exc:  # noqa: BLE001
-        raise HTTPException(status_code=500, detail=f"녹화 취소 실패: {exc}")
+        raise HTTPException(status_code=500, detail=tr(f"녹화를 취소하지 못했습니다: {exc}", f"Could not cancel recording: {exc}"))
     return {"success": True, "was_recording": True}

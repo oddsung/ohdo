@@ -40,6 +40,7 @@ export const en: Catalog = {
     downloaded: "A new version v{{version}} is ready.",
     detail:
       "Restart now to apply the update. If you skip, it installs automatically when the app quits.",
+    downloading: "Downloading v{{version}}… {{percent}}%",
     restart: "Restart to update",
     later: "Later",
   },

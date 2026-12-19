@@ -1036,7 +1036,7 @@ function setupAutoUpdater(): void {
   });
 
   if (!app.isPackaged) return; // dev 는 app-update.yml 이 없어 에러만 난다.
-  const send = (status: string, info?: { version?: string; message?: string }) => {
+  const send = (status: string, info?: { version?: string; message?: string; percent?: number }) => {
     try {
       mainWindow?.webContents.send("updater:event", { status, info });
     } catch {
@@ -1046,6 +1046,14 @@ function setupAutoUpdater(): void {
   autoUpdater.autoDownload = true;
   autoUpdater.autoInstallOnAppQuit = true;
   autoUpdater.on("update-available", (i) => send("available", { version: i.version }));
+  // 받는 동안 얼마나 됐는지 알린다 (200MB 라 느린 회선에서는 몇 분 걸린다 — 전에는 아무 표시가 없었다)
+  let lastPercent = -1;
+  autoUpdater.on("download-progress", (p) => {
+    const percent = Math.floor(p.percent);
+    if (percent === lastPercent) return;
+    lastPercent = percent;
+    send("progress", { percent });
+  });
   autoUpdater.on("update-downloaded", (i) => send("downloaded", { version: i.version }));
   autoUpdater.on("error", (e) => {
     // repo 미공개/오프라인 등 — 사용자에게 소음 내지 않는다 (renderer 도 error 는 무시).

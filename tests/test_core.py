@@ -11277,7 +11277,7 @@ if __name__ == "__main__":
         for args in ((1, None), (3, 3)):
             step3, ran = run(*args)
             self.assert_true(step3["status"] == "failed" and 3 not in ran, "멈춘 뒤에는 실행하지 않음")
-            self.assert_true("앞 단계 2" in step3["execution_result"]["error"], "어느 단계 때문인지 알림")
+            self.assert_true("앞의 2단계" in step3["execution_result"]["error"], "어느 단계 때문인지 알림")
 
     def test_303_web_pick_fallback_is_web_code(self):
         """[네이버 증권 실측 2026-12-17] 웹 요소인데 데스크톱 예비 코드(그때의 크롬 PID·좌표)가 들어갔다."""
@@ -11634,7 +11634,7 @@ if __name__ == "__main__":
         self.assert_true(literal not in build(**args)[1], "입력 요청이 아니면 넣지 않음")
         # [설치본 실측 2026-12-18] 구조를 받은 AI 가 목록 제목을 링크 글자만 읽고, '○○ 다음' 을 순서로 짐작하고,
         # 나뉜 문구의 한쪽만 저장했다 (모두 '완료' 로 끝남)
-        for must in ("page_items / page_table 로 읽으세요", "그 글자를 화면에서 찾아", "following-sibling", "모두 읽으세요"):
+        for must in ("page_items / page_table 로 읽으세요", "그 글자를 화면에서 찾아", "text_after(driver,", "모두 읽으세요"):
             self.assert_true(must in text, f"구조 안내에 있어야 함: {must}")
 
         class _Kernel:
@@ -12063,6 +12063,319 @@ if __name__ == "__main__":
         for error in (None, "", "ZeroDivisionError: division by zero", "실행 시간 초과: 이 단계가 30초 안에 끝나지 않아 중단했습니다."):
             self.assert_equal(hint_for(error), "", f"모르는 오류·이미 쉬운 안내에는 붙이지 않음: {error}")
 
+    def test_326_run_console_follows_ui_language(self):
+        """[점검 2026-12-19] 영어 화면에서도 실행 콘솔의 글이 한글로 나왔다."""
+        import asyncio
+        import contextvars
+
+        from core.ui_text import language, set_language, tr
+
+        def in_new_context(lang):
+            def run():
+                if lang is not None:
+                    set_language(lang)
+                return language(), tr("3단계 완료", "Step 3 done")
+
+            return contextvars.copy_context().run(run)
+
+        self.assert_equal(in_new_context(None), ("ko", "3단계 완료"), "알려 주지 않으면 한국어")
+        self.assert_equal(in_new_context("en-US"), ("en", "Step 3 done"), "영어")
+        self.assert_equal(in_new_context("fr"), ("ko", "3단계 완료"), "모르는 언어는 한국어")
+        self.assert_equal(language(), "ko", "다른 요청의 언어가 새어 들지 않음")
+
+        async def threaded():
+            set_language("en")
+            return await asyncio.to_thread(lambda: tr("가", "a"))
+
+        self.assert_equal(contextvars.copy_context().run(lambda: asyncio.run(threaded())), "a", "스레드로 넘긴 작업에도 전해짐")
+
+    def test_327_stopping_the_cli_ai_stops_its_children(self):
+        """[점검 2026-12-19] AI 프로그램을 끝내도 그것이 띄운 프로세스(node 등)는 남아 계속 돌았다."""
+        import subprocess
+        import time
+
+        from core.adapters.cli_ai_adapter import _kill_tree
+        from core.execution_kernel import _children_named
+
+        self.require_windows()
+        parent = subprocess.Popen(["cmd", "/c", "ping", "-n", "30", "127.0.0.1"], stdout=subprocess.DEVNULL)
+        time.sleep(1.0)
+        self.assert_equal(len(_children_named(parent.pid, "ping.exe")), 1, "자식이 떠 있음")
+        _kill_tree(parent)
+        time.sleep(1.0)
+        self.assert_true(parent.poll() is not None, "맨 위 프로세스 끝남")
+        self.assert_equal(_children_named(parent.pid, "ping.exe"), [], "자식도 끝남")
+
+    def test_328_one_version_everywhere(self):
+        """[점검 2026-12-19] 정보 창의 '실행 프로그램 v0.2.0' 이 앱 버전과 달랐다 — 따로 적혀 있었다."""
+        import json
+        import re
+
+        import api_server
+        from core.version import VERSION
+
+        pyproject = (PROJECT_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+        self.assert_equal(re.search(r'(?m)^version = "([^"]+)"', pyproject).group(1), VERSION, "pyproject.toml")
+        pkg = json.loads((PROJECT_ROOT / "desktop_v3" / "package.json").read_text(encoding="utf-8"))
+        self.assert_equal(pkg["version"], VERSION, "desktop_v3/package.json")
+
+        try:
+            from fastapi.testclient import TestClient
+        except Exception:
+            self.step("TestClient 사용 불가 (httpx 미설치) — 건너뜀")
+            return
+
+        app = api_server.create_app(token="", data_dir=str(PROJECT_ROOT / "data"))
+        self.assert_equal(TestClient(app).get("/health").json()["version"], VERSION, "정보 창이 읽는 값")
+        self.assert_equal(app.version, VERSION, "서버 설명의 값")
+
+    def test_329_server_errors_follow_ui_language(self):
+        """[점검 2026-12-19] 알림에 'session not found: 3f2a…' 가 그대로 나왔고, 영어 화면에서도 한글 오류가 나왔다."""
+        import re
+
+        import api_server
+
+        try:
+            from fastapi.testclient import TestClient
+        except Exception:
+            self.step("TestClient 사용 불가 (httpx 미설치) — 건너뜀")
+            return
+
+        app = api_server.create_app(token="", data_dir=str(PROJECT_ROOT / "data"))
+        client = TestClient(app)
+        en = {"X-Ohdo-Lang": "en-US"}
+
+        ko_detail = client.get("/sessions/__none__").json()["detail"]
+        self.assert_true("찾을 수 없습니다" in ko_detail and "__none__" not in ko_detail, f"알려 주지 않으면 한국어, 쉬운 말: {ko_detail}")
+        en_detail = client.get("/sessions/__none__", headers=en).json()["detail"]
+        self.assert_true("not found" in en_detail and "__none__" not in en_detail, f"영어: {en_detail}")
+        self.assert_true(not re.search("[가-힣]", en_detail), "영어 문장에 한글 없음")
+        self.assert_true("찾을 수 없습니다" in client.get("/sessions/__none__").json()["detail"], "앞 요청의 언어가 남지 않음")
+
+        sid = client.post("/sessions", json={"title": "__t329_tmp__"}).json()["session"]["session_id"]
+        try:
+            # 스레드에서 도는(동기) 처리에도 언어가 전해지는지
+            r = client.patch(f"/sessions/{sid}", json={}, headers=en)
+            self.assert_equal((r.status_code, r.json()["detail"]), (400, "Nothing to change."), "동기 처리 — 영어")
+            self.assert_equal(client.patch(f"/sessions/{sid}", json={}).json()["detail"], "바꿀 내용이 없습니다.", "동기 처리 — 한국어")
+            # 코어가 만든 문장(str(exc))도
+            r = client.post(f"/sessions/{sid}/import-steps", json={"source_id": sid}, headers=en)
+            self.assert_true(not re.search("[가-힣]", r.json()["detail"]), f"코어의 문장 — 영어: {r.json()['detail']}")
+            r = client.delete(f"/sessions/{sid}/steps/99", headers=en)
+            self.assert_equal(r.json()["detail"], "This step was not found. It may have been deleted.", "단계 없음")
+            r = client.post(f"/sessions/{sid}/steps/99/copy", headers=en)
+            self.assert_equal(r.json()["detail"], "This step was not found. It may have been deleted.", "없는 단계 복사")
+            r = client.post("/secrets", json={"label": "Bad-Name", "value": "x"}, headers=en)
+            if r.status_code == 400:  # 비밀값 저장소를 쓸 수 없는 PC 는 503
+                self.assert_true(not re.search("[가-힣]", r.json()["detail"]), f"비밀값 이름 — 영어: {r.json()['detail']}")
+            # 코드 만들기 연결(웹소켓)은 주소의 lang 으로 받는다
+            with client.websocket_connect(f"/ws/generate?session_id={sid}&lang=en") as ws:
+                if app.state.app_service.ai_manager is not None:
+                    ws.send_json({"user_request": ""})
+                msg = ws.receive_json()
+                self.assert_true(msg.get("type") == "error" and not re.search("[가-힣]", msg.get("message", "")), f"코드 만들기 — 영어: {msg}")
+        finally:
+            client.delete(f"/sessions/{sid}")
+
+    def test_330_run_console_is_english_over_the_real_connection(self):
+        """[점검 2026-12-19] 영어 화면에서 실제로 실행했을 때 콘솔 글이 영어로 오는지 (연결 → 실행 → 기록)."""
+        import re
+        import threading
+
+        import api_server
+        from api_server.deps import stop_everything
+        from core.app_service import Step
+
+        try:
+            from fastapi.testclient import TestClient
+        except Exception:
+            self.step("TestClient 사용 불가 (httpx 미설치) — 건너뜀")
+            return
+
+        app = api_server.create_app(token="", data_dir=str(PROJECT_ROOT / "data"))
+        client = TestClient(app)
+
+        def run(lang):
+            sid = client.post("/sessions", json={"title": "__t330_tmp__"}).json()["session"]["session_id"]
+            try:
+                service = app.state.app_service
+                service.repo.add_step(service.get_session(sid), Step(generated_code="print('hi-330')"))
+                logs = []
+                # 실행기가 뜨지 못해도 시험이 멈춰 있지 않게 — 60초 뒤 실행을 끊는다
+                watchdog = threading.Timer(60, lambda: stop_everything(app))
+                watchdog.daemon = True
+                watchdog.start()
+                with client.websocket_connect(f"/ws/execute?session_id={sid}&mode=all{lang}") as ws:
+                    for _ in range(200):
+                        msg = ws.receive_json()
+                        if msg.get("type") == "log":
+                            logs.append(msg.get("message", ""))
+                        if msg.get("type") in ("done", "error"):
+                            break
+                return [m for m in logs if "hi-330" not in m]
+            finally:
+                watchdog.cancel()
+                client.delete(f"/sessions/{sid}")
+                stop_everything(app)
+
+        en_logs = run("&lang=en")
+        self.assert_true(any("Step 1" in m or "step 1" in m for m in en_logs), f"영어 기록: {en_logs}")
+        self.assert_equal([m for m in en_logs if re.search("[가-힣]", m)], [], "영어 화면의 기록에 한글 없음")
+        ko_logs = run("")
+        self.assert_true(any("1단계" in m for m in ko_logs), f"알려 주지 않으면 한국어: {ko_logs}")
+
+    def test_331_text_after_reads_what_follows_a_line(self):
+        """[설치본 실측 2026-12-19] '○○ 줄 다음 문단' 을 읽는 코드가 절반쯤 첫 시도에 실패했다 —
+        그 글자가 링크 안에 있다고 짐작했다(실제로는 굵은 글자 안). 글자가 든 줄을 찾아 다음 글을 돌려준다."""
+        from core.automation_shim import AUTOMATION_HELPERS_SRC
+        from core.prompt_builder import helper_hints
+
+        class _Driver:
+            title = "csv"
+
+            def __init__(self, *pages):
+                self.pages = list(pages)
+
+            def execute_script(self, js):
+                return self.pages.pop(0) if len(self.pages) > 1 else self.pages[0]
+
+        ns: dict = {}
+        exec(AUTOMATION_HELPERS_SRC, ns)  # noqa: S102
+        ta = ns["text_after"]
+        page = ["csv — CSV file", "Source code:  Lib/csv.py", "   ", "The so-called CSV\n format is common.", "Second para.", "See also"]
+        self.assert_equal(ta(_Driver(page), "Source code", timeout=0), "The so-called CSV format is common.", "빈 줄은 건너뛰고 다음 글")
+        self.assert_equal(ta(_Driver(page), "source  code", timeout=0), "The so-called CSV format is common.", "대소문자·빈칸 차이")
+        self.assert_equal(ta(_Driver(page), "Source code", count=2, timeout=0), ["The so-called CSV format is common.", "Second para."], "여러 줄")
+        self.step("같은 말이 여러 곳 — 그 글자로 시작하는 줄이 먼저")
+        many = ["Read the Notes below.", "Notes", "First note.", "Notes", "Other."]
+        self.assert_equal(ta(_Driver(many), "Notes", timeout=0), "First note.", "시작하는 줄 기준")
+        self.step("없는 글자·마지막 줄 → 예외")
+        msg = self._error_of(lambda: ta(_Driver(page), "License", timeout=0))
+        self.assert_true("찾지 못했습니다" in msg and "License" in msg, f"없는 글자: {msg!r}")
+        msg = self._error_of(lambda: ta(_Driver(page), "See also", timeout=0))
+        self.assert_true("다음에 나오는 글이 없습니다" in msg, f"마지막 줄: {msg!r}")
+        self.step("화면이 늦게 채워지면 다시 본다")
+        self.assert_equal(ta(_Driver(["Loading"], page), "Source code", timeout=3), "The so-called CSV format is common.", "다시 봄")
+        self.step("요청에 맞을 때만 안내")
+        hints = " ".join(helper_hints("Source code 줄 다음에 나오는 첫 설명 문단을 저장해줘", {"web"}))
+        self.assert_true("text_after" in hints, "글자 다음의 글 → 안내")
+        self.assert_true("text_after" not in " ".join(helper_hints("상품 목록 5개를 저장해줘", {"web"})), "무관한 요청에는 없음")
+        self.assert_true("text_after" not in " ".join(helper_hints("다음 문단을 저장해줘", {"desktop"})), "웹이 아니면 없음")
+    def test_332_click_finds_link_whose_text_starts_with_the_word(self):
+        """[설치본 실측 2026-12-19] 'csv' 링크를 누르는 코드가 실패했다 — 실제 글자는 'csv — CSV File Reading and Writing',
+        ('link text', …) 는 모르는 이름이라 조용히 아무것도 찾지 못했다."""
+        from core.automation_shim import AUTOMATION_HELPERS_SRC
+        from core.prompt_builder import helper_hints
+
+        class _Link:
+            def __init__(self, text, shown=True):
+                self.text, self.shown, self.clicked = text, shown, False
+                self.rect = {"x": 5, "y": 5, "width": 30, "height": 20}
+
+            def is_displayed(self):
+                return self.shown
+
+        class _Driver:
+            current_window_handle, window_handles = "w", ["w"]
+
+            def __init__(self, links):
+                self.links, self.asked = links, []
+
+            def find_elements(self, by, value):
+                self.asked.append((by, value))
+                if by == "xpath" and "starts-with(normalize-space(.)," in value:
+                    word = value.split('"')[1]
+                    return [a for a in self.links if a.text.startswith(word)]
+                if by == "xpath" and value.startswith("//a[normalize-space(.)="):
+                    return [a for a in self.links if a.text == value.split('"')[1]]
+                return []
+
+            def find_element(self, by, value):
+                found = self.find_elements(by, value)
+                if not found:
+                    raise LookupError(value)
+                return found[0]
+
+            def execute_script(self, js, el):
+                if "click" in js:
+                    el.clicked = True
+                return {"x": -1, "y": 5}
+
+            def switch_to(self):
+                raise AttributeError
+
+        ns: dict = {}
+        exec(AUTOMATION_HELPERS_SRC, ns)  # noqa: S102
+        click = ns["find_and_click"]
+        csv, other, hidden = _Link("csv — CSV File Reading and Writing"), _Link("csvkit tools"), _Link("csv (old)", shown=False)
+
+        self.step("('link text', …) 를 알아듣는다 — 딱 맞는 링크")
+        exact = _Link("Library reference")
+        drv = _Driver([exact])
+        self.assert_true(click(drv, [("link text", "Library reference")], timeout=1) is exact and exact.clicked, "딱 맞는 링크")
+        self.assert_true(all(by == "xpath" and v != "Library reference" for by, v in drv.asked), f"글자를 XPath 로 그대로 넘기지 않음: {drv.asked[:2]}")
+
+        self.step("딱 맞는 링크가 없으면 — 그 글자로 시작하는 하나뿐인 보이는 링크")
+        for locators in ([("link text", "csv")], [("xpath", '//a[normalize-space(text())="csv"]')], [("xpath", "//a[normalize-space(.)='csv']")]):
+            csv.clicked = False
+            got = click(_Driver([other, hidden, csv]), locators, timeout=0.3)
+            self.assert_true(got is csv and csv.clicked and not other.clicked, f"낱말 경계에서 끝나는 링크만: {locators}")
+
+        def failing(fn):
+            try:
+                fn()
+            except Exception as exc:  # noqa: BLE001
+                return str(exc)
+            return ""
+
+        self.step("둘 이상이면 짐작하지 않는다")
+        msg = failing(lambda: click(_Driver([csv, _Link("csv: other page")]), [("link text", "csv")], timeout=0.3))
+        self.assert_true("2개" in msg and "클릭 실패" in msg, f"여럿이면 예외: {msg[:200]}")
+        msg = failing(lambda: click(_Driver([other]), [("link text", "csv")], timeout=0.3))
+        self.assert_true("클릭 실패" in msg, "다른 낱말의 앞부분(csvkit)은 누르지 않음")
+
+        self.step("표가 여럿일 때의 안내")
+        hint = " ".join(helper_hints("그 아래 Format 표에서 Format, C Type 을 전부 저장해줘", {"web"}))
+        self.assert_true("page_table" in hint and "표가 여럿" in hint, "열 제목으로 표를 고른다는 안내")
+    def test_333_page_paragraphs_and_section_with_extra_text(self):
+        """[설치본 실측 2026-12-19] '첫 문단' 을 읽는 코드가 문단의 자리를 짐작해 0개로 읽었고(세 번 연속 실패),
+        목록의 묶음 이름표에 다른 글자가 붙어 있으면('실시간 인기뉴스 <i>기준 시각</i>') 묶음을 찾지 못했다."""
+        from core.automation_shim import AUTOMATION_HELPERS_SRC
+        from core.prompt_builder import helper_hints
+
+        class _Driver:
+            title = "문서"
+
+            def __init__(self, *pages):
+                self.pages = list(pages)
+
+            def execute_script(self, js):
+                return self.pages.pop(0) if len(self.pages) > 1 else self.pages[0]
+
+        ns: dict = {}
+        exec(AUTOMATION_HELPERS_SRC, ns)  # noqa: S102
+        paras = ns["page_paragraphs"]
+        lead = "제주특별자치도는 대한민국의 제주도와 부근 섬들을 관할하는 특별자치도이다. 도청 소재지는 제주시이다."
+        second = "제주도는 화산 활동으로 만들어진 섬으로, 한가운데에 한라산이 있고 주변에 여러 오름이 흩어져 있다."
+        page = [["좌표: 북위 33도", True], ["이 문서는 지역에 관한 것입니다. 다른 뜻은 여기를 보세요. 옆 칸의 안내문입니다.", False], [lead, True], [second, True]]
+        self.assert_equal(paras(_Driver(page), limit=1, timeout=0), [lead], "짧은 조각·본문 밖의 글은 빼고 첫 문단")
+        self.assert_equal(paras(_Driver(page), timeout=0), [lead, second], "화면 순서대로 모두")
+        self.step("본문 영역 표시가 없는 페이지 — 긴 문단을 순서대로")
+        self.assert_equal(paras(_Driver([[lead, False], [second, False]]), limit=1, timeout=0), [lead], "영역 표시 없음")
+        self.step("없으면 예외, 늦게 채워지면 다시 본다")
+        msg = self._error_of(lambda: paras(_Driver([["짧은 글", True]]), timeout=0))
+        self.assert_true("본문 문단을 찾지 못했습니다" in msg and "짧은 글" in msg, f"짐작하지 않음: {msg!r}")
+        self.assert_equal(paras(_Driver([], page), limit=1, timeout=3), [lead], "다시 봄")
+
+        self.step("요청에 맞을 때만 안내")
+        hints = " ".join(helper_hints("이 문서의 첫 문단을 C:\\a.txt 에 저장해줘", {"web"}))
+        self.assert_true("page_paragraphs" in hints, "문단 읽기 → 안내")
+        self.assert_true("page_paragraphs" not in " ".join(helper_hints("상품 목록 5개를 저장해줘", {"web"})), "무관한 요청에는 없음")
+        self.assert_true("page_paragraphs" not in " ".join(helper_hints("첫 문단을 저장해줘", {"desktop"})), "웹이 아니면 없음")
+
+        self.step("묶음 이름표: 요소가 직접 가진 글자만 그 이름이어도 찾는다 (화면 스크립트)")
+        js = ns["_OHDO_ITEMS_JS"]
+        self.assert_true("nodeType === 3" in js and "own === section" in js and "indexOf(section) === 0" in js, "직접 가진 글자·이름의 앞부분으로도 비교")
 
 if __name__ == "__main__":
     from tests.test_runner import TestRunner

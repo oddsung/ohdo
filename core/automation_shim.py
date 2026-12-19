@@ -753,7 +753,13 @@ def find_and_click(driver, locators, timeout=10, visible_only=False):
         if "'" not in v: return f"'{v}'"
         return 'concat(' + ', \'"\', '.join(f'"{p}"' for p in v.split('"')) + ')'
     def _bv(strat, val):
-        bm = {'id': By.ID, 'css': By.CSS_SELECTOR, 'xpath': By.XPATH}
+        # 셀레늄의 이름('link text' 등)도 받는다 — 전에는 모르는 이름을 XPath 로 넘겨 조용히 아무것도 못 찾았다
+        bm = {'id': By.ID, 'css': By.CSS_SELECTOR, 'css selector': By.CSS_SELECTOR, 'xpath': By.XPATH,
+              'name': By.NAME, 'class name': By.CLASS_NAME, 'class': By.CLASS_NAME, 'tag name': By.TAG_NAME}
+        if strat in ('link text', 'link'):
+            return By.XPATH, f'//a[normalize-space(.)={_q(" ".join(val.split()))}]'
+        if strat == 'partial link text':
+            return By.XPATH, f'//a[contains(normalize-space(.),{_q(" ".join(val.split()))})]'
         if strat == 'title':
             v = _re.sub(r'[\\uE000-\\uF8FF]', '', val).strip()
             return By.XPATH, f'//*[contains(normalize-space(@title),{_q(v)})]'
@@ -844,6 +850,26 @@ def find_and_click(driver, locators, timeout=10, visible_only=False):
             last_err = e
             try: driver.switch_to.default_content()
             except Exception: pass
+    # 링크 글자가 딱 맞지 않을 때: 그 글자로 시작하는 보이는 링크가 하나뿐이면 그것이다
+    # (실측 2026-12-19: 'csv' 링크의 실제 글자는 'csv — CSV File Reading and Writing')
+    words = [v for s, v in locators if s in ('link text', 'link', 'text')]
+    for s, v in locators:
+        m = _re.match(r"^//a\[normalize-space\((?:text\(\)|\.)\)\s*=\s*([\"'])(.+)\1\]$", v.strip()) if s == 'xpath' else None
+        if m: words.append(m.group(2))
+    for word in dict.fromkeys(" ".join(w.split()) for w in words if w.strip()):
+        try: links = driver.find_elements(By.XPATH, f'//a[starts-with(normalize-space(.),{_q(word)})]')
+        except Exception: continue
+        near = []
+        for a in links:
+            try:
+                rest = " ".join((a.text or "").split())[len(word):]
+                if a.is_displayed() and rest and not (rest[0].isalnum() or rest[0] == '_'): near.append(a)
+            except Exception: continue
+        if len(near) == 1:
+            print(f"참고: '{word}' 와 글자가 딱 맞는 링크가 없어, 그 글자로 시작하는 하나뿐인 링크를 눌렀습니다: {' '.join(near[0].text.split())[:80]}")
+            return _press(driver, near[0])
+        if len(near) > 1:
+            last_err = f"'{word}' 로 시작하는 링크가 {len(near)}개입니다: {[' '.join(a.text.split())[:50] for a in near[:6]]}"
     raise Exception(f'클릭 실패: {locators} / {last_err}')
 
 
@@ -965,6 +991,107 @@ def labeled_value(driver, label, number=False, timeout=3):
     if len(same) > 1:
         print(f"참고: '{label}' 이(가) 여러 곳에 있어 첫 번째 값을 썼습니다: {same[:5]}")
     return same[0]
+
+
+_OHDO_PARAS_JS = """
+// 본문의 문단(p)을 화면 순서대로: [글자, 본문 영역(main·article) 안인가]. 메뉴·머리말·꼬리말·표·그림 설명은 뺀다.
+var out = [], main = document.querySelector('main,article,[role=main]');
+document.querySelectorAll('p').forEach(function (p) {
+  if (!p.getClientRects().length) return;
+  if (p.closest('nav,header,footer,aside,table,form,figure,[role=navigation],[role=banner],[role=contentinfo],[role=note]')) return;
+  var t = (p.innerText || '').trim();
+  if (t) out.push([t, !!(main && main.contains(p))]);
+});
+return out;
+"""
+
+
+def page_paragraphs(driver, limit=None, min_length=40, timeout=10):
+    """웹 문서의 본문 문단을 화면 순서대로 돌려준다 → ['첫 문단', '둘째 문단', ...].
+
+    실측(2026-12-19): '이 문서의 첫 문단' 을 읽는 코드가 문단이 본문 상자의 바로 아래 자식이라고 짐작해
+    문단을 0개로 읽고 세 번 연속 실패했다(실제로는 한 겹 더 안쪽). 문단이 어디에 들어 있든 찾고,
+    메뉴·머리말·꼬리말·표 안의 글과 min_length 글자보다 짧은 조각(좌표·안내 한 줄)은 뺀다.
+    본문 영역(main·article)이 있으면 그 안의 문단만. 화면이 바뀌는 중일 수 있어 timeout 초까지 다시 본다.
+    못 찾으면 예외 (짐작한 값을 돌려주지 않는다).
+    """
+    import time as _t
+
+    deadline = _t.time() + timeout
+    while True:
+        rows = [(str(r[0]).strip(), bool(r[1])) for r in driver.execute_script(_OHDO_PARAS_JS) or []]
+        long = [r for r in rows if len(" ".join(r[0].split())) >= min_length]
+        inside = [r for r in long if r[1]]
+        found = [r[0] for r in (inside or long)]
+        if found or _t.time() >= deadline:
+            break
+        _t.sleep(0.3)
+    if not found:
+        seen = [r[0][:40] for r in rows[:5]]
+        raise RuntimeError(
+            f"페이지에서 본문 문단을 찾지 못했습니다 (제목: {getattr(driver, 'title', '')}, 짧은 문단: {seen})"
+        )
+    if limit and len(found) < limit:
+        print(f"참고: 문단 {limit}개를 요청했지만 페이지에는 {len(found)}개뿐입니다")
+    return found[:limit] if limit else found
+
+
+_OHDO_BLOCKS_JS = """
+// 화면에 보이는 글을 '줄(문단·칸·제목)' 단위로, 화면 순서대로 돌려준다.
+// 글자 조각마다 그것을 담은 가장 가까운 줄 요소를 찾아 그 줄에 모은다 (굵은 글자·링크는 줄의 일부).
+var out = [], at = new Map(), last = -1;
+if (!document.body) return out;
+var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT), node;
+while ((node = walker.nextNode())) {
+  // 빈칸만 든 조각은 앞 줄의 낱말 사이 빈칸이다 (굵은 글자와 링크 사이 등)
+  if (!/\\S/.test(node.nodeValue)) { if (last >= 0) out[last] += ' '; continue; }
+  var el = node.parentElement;
+  if (!el || el.closest('script,style,noscript,template')) continue;
+  if (getComputedStyle(el).visibility === 'hidden') continue;
+  while (el !== document.body && /^(inline|contents)/.test(getComputedStyle(el).display)) el = el.parentElement;
+  if (!el.getClientRects().length) continue;
+  if (!at.has(el)) { if (out.length >= 20000) break; at.set(el, out.length); out.push(''); }
+  last = at.get(el);
+  out[last] += node.nodeValue;
+}
+return out;
+"""
+
+
+def text_after(driver, text, count=1, timeout=10):
+    """화면에서 text 가 든 줄을 찾아, 그 다음에 나오는 글(문단·줄)을 돌려준다.
+
+    실측(2026-12-19): '○○ 줄 다음 문단' 을 읽을 때 그 글자가 링크 안에 있다고 짐작한 선택자가
+    절반쯤 실패했다(실제로는 굵은 글자 안). 글자가 어느 요소에 있든 줄 전체에서 찾고,
+    사이에 낀 빈 요소(구분선 등)는 건너뛴다. count 가 1 이면 글자, 2 이상이면 그 수만큼의 목록.
+    화면이 바뀌는 중일 수 있어 timeout 초까지 다시 본다. 못 찾으면 예외.
+    """
+    import time as _t
+
+    want = " ".join(str(text).split())
+    if not want:
+        raise ValueError("찾을 글자가 비어 있습니다")
+    deadline = _t.time() + timeout
+    while True:
+        blocks = [" ".join(str(b).split()) for b in driver.execute_script(_OHDO_BLOCKS_JS) or []]
+        blocks = [b for b in blocks if b]
+        hits = [i for i, b in enumerate(blocks) if want in b]
+        if not hits:  # 대소문자만 다른 경우
+            hits = [i for i, b in enumerate(blocks) if want.lower() in b.lower()]
+        # 그 글자로 시작하는 줄이 먼저다 — 본문 속에 지나가듯 나온 같은 말보다
+        starts = [i for i in hits if blocks[i].lower().startswith(want.lower())]
+        first = (starts or hits or [None])[0]
+        following = [] if first is None else blocks[first + 1 : first + 1 + max(1, int(count))]
+        if following or _t.time() >= deadline:
+            break
+        _t.sleep(0.3)
+    if first is None:
+        raise RuntimeError(f"화면에서 '{text}' 글자를 찾지 못했습니다 (제목: {getattr(driver, 'title', '')})")
+    if not following:
+        raise RuntimeError(f"'{text}' 다음에 나오는 글이 없습니다 (그 줄: {blocks[first][:80]})")
+    if len(starts or hits) > 1:
+        print(f"참고: '{text}' 이(가) {len(starts or hits)}곳에 있어 첫 번째를 기준으로 삼았습니다: {blocks[first][:60]}")
+    return following[0] if int(count) <= 1 else following
 
 
 def type_into(driver, locators, text, timeout=10):
@@ -1135,14 +1262,27 @@ var best = null, every = document.body ? Array.from(document.body.querySelectorA
 if (!section) best = find(every);
 else {  // 묶음의 이름표에서 바깥으로 나가며 목록이 처음 나오는 상자 — 메뉴의 같은 글자보다 작은 상자가 이긴다
   var size = Infinity;
-  every.forEach(function (e) {
-    if (!e.getClientRects().length || (e.innerText || '').replace(/\s+/g, '') !== section) return;
-    for (var box = e.parentElement, up = 0; box && box !== document.body && up < 6; box = box.parentElement, up++) {
-      var inside = [box].concat(Array.from(box.querySelectorAll('*')));
-      if (inside.length >= size) break;
-      var got = find(inside, e);
-      if (got) { best = got; size = inside.length; break; }
-    }
+  // 이름표 요소의 글자 전체가 그 이름이거나, 요소가 직접 가진 글자만 그 이름일 때
+  // (실측 2026-12-19: <h2>실시간 인기뉴스 <i>12.19. 11:42 기준</i></h2> — 전체 글자로는 맞는 요소가 없었다)
+  function named(e, loose) {
+    var own = '';
+    for (var n = e.firstChild; n; n = n.nextSibling) if (n.nodeType === 3) own += n.nodeValue;
+    own = own.replace(/\s+/g, '');
+    if (!loose) return (e.innerText || '').replace(/\s+/g, '') === section || own === section;
+    // 이름의 일부만 준 경우('실시간' ← '실시간 인기뉴스') — 짧은 이름표가 그 글자로 시작할 때만
+    return own.length <= 30 && own.indexOf(section) === 0;
+  }
+  [false, true].forEach(function (loose) {
+    if (best) return;
+    every.forEach(function (e) {
+      if (!e.getClientRects().length || !named(e, loose)) return;
+      for (var box = e.parentElement, up = 0; box && box !== document.body && up < 6; box = box.parentElement, up++) {
+        var inside = [box].concat(Array.from(box.querySelectorAll('*')));
+        if (inside.length >= size) break;
+        var got = find(inside, e);
+        if (got) { best = got; size = inside.length; break; }
+      }
+    });
   });
 }
 return (best || []).map(function (e) {

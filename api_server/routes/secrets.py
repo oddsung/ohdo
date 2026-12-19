@@ -15,6 +15,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
+from core.ui_text import tr
 from api_server.deps import get_app_service, require_token
 
 router = APIRouter()
@@ -66,9 +67,9 @@ def set_secret(
     """
     vault = _vault(request)
     if vault is None:
-        raise HTTPException(status_code=503, detail="시크릿 볼트를 사용할 수 없습니다 (keyring 미설치).")
+        raise HTTPException(status_code=503, detail=tr("이 PC 에서는 비밀값을 저장할 수 없습니다.", "Secrets cannot be saved on this PC."))
     if not body.value:
-        raise HTTPException(status_code=400, detail="값이 비어 있습니다.")
+        raise HTTPException(status_code=400, detail=tr("값이 비어 있습니다.", "The value is empty."))
 
     from core.secrets import SecretLabel
 
@@ -80,7 +81,7 @@ def set_secret(
     try:
         vault.set(label, body.value)
     except Exception as exc:  # noqa: BLE001 — keyring set 실패
-        raise HTTPException(status_code=500, detail=f"시크릿 저장 실패: {exc}")
+        raise HTTPException(status_code=500, detail=tr(f"비밀값을 저장하지 못했습니다: {exc}", f"Could not save the secret: {exc}"))
     return {"success": True, "label": body.label}
 
 
@@ -124,7 +125,7 @@ def delete_secret(label: str, request: Request, _: None = Depends(require_token)
     """시크릿 삭제. vault 미가용 503, label 패턴 위반 400. 미존재는 success=False(404 아님)."""
     vault = _vault(request)
     if vault is None:
-        raise HTTPException(status_code=503, detail="시크릿 볼트를 사용할 수 없습니다 (keyring 미설치).")
+        raise HTTPException(status_code=503, detail=tr("이 PC 에서는 비밀값을 저장할 수 없습니다.", "Secrets cannot be saved on this PC."))
 
     from core.secrets import SecretLabel
 
@@ -136,5 +137,5 @@ def delete_secret(label: str, request: Request, _: None = Depends(require_token)
     try:
         ok = vault.delete(sl)
     except Exception as exc:  # noqa: BLE001
-        raise HTTPException(status_code=500, detail=f"시크릿 삭제 실패: {exc}")
+        raise HTTPException(status_code=500, detail=tr(f"비밀값을 지우지 못했습니다: {exc}", f"Could not delete the secret: {exc}"))
     return {"success": bool(ok), "label": label}

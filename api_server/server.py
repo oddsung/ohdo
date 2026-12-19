@@ -41,6 +41,7 @@ from api_server.deps import (  # noqa: F401  (CreateSessionRequest/Generate/Upda
     GenerateRequest,
     UpdateStepRequest,
 )
+from api_server.errors import UiLanguageMiddleware
 from api_server.routes import (
     ai,
     capture,
@@ -56,6 +57,7 @@ from api_server.routes import (
     settings,
     steps,
 )
+from core.version import VERSION
 
 __all__ = [
     "create_app",
@@ -90,13 +92,14 @@ def create_app(
 
     app = FastAPI(
         title="ohdo desktop_v3 bridge",
-        version="0.2.0",
+        version=VERSION,
         summary="Electron + React UI 가 core/ 도메인 로직을 호출하는 localhost 브리지",
     )
 
     # localhost 만 listen 하지만, electron-vite dev 서버(렌더러 origin)와
     # 패키징된 file:// origin 모두에서 fetch 가능하도록 CORS 를 허용한다.
     # credentials 없이 토큰 헤더로 인증하므로 와일드카드 origin 이 안전하다.
+    app.add_middleware(UiLanguageMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],

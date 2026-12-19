@@ -25,6 +25,7 @@ from api_server.deps import (
     save_json,
     settings_path,
 )
+from core.ui_text import tr
 
 router = APIRouter()
 
@@ -73,7 +74,7 @@ def save_settings(
     try:
         save_json(settings_path(request.app), settings)
     except OSError as exc:
-        raise HTTPException(status_code=500, detail=f"설정을 저장하지 못했습니다. ({exc.strerror or type(exc).__name__})")
+        raise HTTPException(status_code=500, detail=tr(f"설정을 저장하지 못했습니다. ({exc.strerror or type(exc).__name__})", f"Could not save settings. ({exc.strerror or type(exc).__name__})"))
 
     # AI 재초기화 — 캐시된 AppService 의 ai_manager 를 새 설정으로 교체.
     if settings.get("ai"):

@@ -31,6 +31,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
+from core.ui_text import tr
+
 logger = logging.getLogger(__name__)
 
 __all__ = [
@@ -72,7 +74,10 @@ class SecretLabel:
 
         if not re.match(_LABEL_PATTERN, self.label):
             raise ValueError(
-                f"잘못된 label: '{self.label}' (허용 패턴 {_LABEL_PATTERN} — 소문자/숫자/_, 1~32자)"
+                tr(
+                    f"이름 '{self.label}' 은(는) 쓸 수 없습니다. 영어 소문자·숫자·_ 로 1~32자까지 적어 주세요.",
+                    f"The name '{self.label}' cannot be used. Use 1-32 lowercase letters, digits or _.",
+                )
             )
         if self.namespace not in {"secret", "apikey"}:
             raise ValueError(f"알 수 없는 namespace: '{self.namespace}' (허용: secret | apikey)")

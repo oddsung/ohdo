@@ -446,7 +446,7 @@ export function ChatPanel({ sessionId }: { sessionId: string }) {
   const setChatBusy = useUiStore((st) => st.setChatBusy);
   const sending = useRef(false); // 보내는 중 — Enter 를 빠르게 두 번 눌러도 단계가 하나만 생기게
 
-  const { data: session, isLoading, isError, refetch } = useQuery({
+  const { data: session, isLoading, isError, error: loadError, refetch } = useQuery({
     queryKey: ["session", sessionId],
     queryFn: () => fetchSession(sessionId),
   });
@@ -835,10 +835,14 @@ export function ChatPanel({ sessionId }: { sessionId: string }) {
           {isError && !session && (
             <div className="flex items-center gap-2 px-1 py-4 text-sm text-discord-text" data-testid="chat-load-failed">
               <AlertTriangle className="h-4 w-4 shrink-0 text-amber-500" />
-              <span>{t("common.loadFailed")}</span>
-              <Button size="sm" variant="secondary" className="h-7" onClick={() => void refetch()}>
-                {t("common.retry")}
-              </Button>
+              <span>{/* 서버가 준 까닭(지워진 작업 등)이 있으면 그것을 보인다 */}
+                {(loadError as Error | null)?.message || t("common.loadFailed")}</span>
+              {/* 없는 작업(지워짐)은 다시 해도 같다 — 단추를 내지 않는다 */}
+              {(loadError as { status?: number } | null)?.status !== 404 && (
+                <Button size="sm" variant="secondary" className="h-7" onClick={() => void refetch()}>
+                  {t("common.retry")}
+                </Button>
+              )}
             </div>
           )}
           {session && session.steps.length === 0 && (

@@ -23,6 +23,8 @@ from api_server.deps import (
     session_captures_dir,
     to_dict,
 )
+from api_server.errors import no_ai_engine, session_gone, step_gone
+from core.ui_text import tr
 
 logger = logging.getLogger(__name__)
 
@@ -102,10 +104,10 @@ def update_step(
     try:
         session = service.get_session(session_id)
     except FileNotFoundError:
-        raise HTTPException(status_code=404, detail=f"session not found: {session_id}")
+        raise HTTPException(status_code=404, detail=session_gone())
 
     if not _has_step(session, step_id):
-        raise HTTPException(status_code=404, detail=f"step not found: {step_id}")
+        raise HTTPException(status_code=404, detail=step_gone())
 
     # §73: 뷰어가 step 별 코드(step_code)만 표시/편집하므로 편집 내용을 step_code 로 저장하고
     # manually_edited 로 마킹(run-time 이 이 step_code 를 우선 실행). 누적 generated_code 는
@@ -145,11 +147,11 @@ def attach_step_capture(
     try:
         session = service.get_session(session_id)
     except FileNotFoundError:
-        raise HTTPException(status_code=404, detail=f"session not found: {session_id}")
+        raise HTTPException(status_code=404, detail=session_gone())
 
     step = _find_step(session, step_id)
     if step is None:
-        raise HTTPException(status_code=404, detail=f"step not found: {step_id}")
+        raise HTTPException(status_code=404, detail=step_gone())
 
     existing = list(_step_field(step, "captures") or [])
     if body.path and body.path not in existing:
@@ -171,9 +173,9 @@ def delete_step(
     try:
         session = service.get_session(session_id)
     except FileNotFoundError:
-        raise HTTPException(status_code=404, detail=f"session not found: {session_id}")
+        raise HTTPException(status_code=404, detail=session_gone())
     if not _has_step(session, step_id):
-        raise HTTPException(status_code=404, detail=f"step not found: {step_id}")
+        raise HTTPException(status_code=404, detail=step_gone())
     captures = list(_step_field(_find_step(session, step_id), "captures") or [])
     ok = service.delete_step(session_id, step_id)
     drop_kernel(app, session_id)
@@ -200,12 +202,12 @@ def move_step(
     try:
         session = service.get_session(session_id)
     except FileNotFoundError:
-        raise HTTPException(status_code=404, detail=f"session not found: {session_id}")
+        raise HTTPException(status_code=404, detail=session_gone())
     if not _has_step(session, step_id):
-        raise HTTPException(status_code=404, detail=f"step not found: {step_id}")
+        raise HTTPException(status_code=404, detail=step_gone())
     if body.to is not None:
         if not _has_step(session, body.to):
-            raise HTTPException(status_code=404, detail=f"step not found: {body.to}")
+            raise HTTPException(status_code=404, detail=step_gone())
         ok = service.reorder_step(session_id, step_id, body.to)
     else:
         ok = service.move_step(session_id, step_id, direction)
@@ -224,8 +226,8 @@ def copy_step(
         raise HTTPException(status_code=501, detail="복사를 지원하지 않는 저장소입니다.")
     try:
         new_id = manager.copy_step(service.get_session(session_id), step_id)
-    except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail=step_gone())
     _rebuild_generated_code_chain(service, session_id)
     drop_kernel(request.app, session_id)
     return {"success": True, "new_step_id": new_id, "session": to_dict(service.get_session(session_id))}
@@ -248,9 +250,9 @@ def insert_step(
     try:
         session = service.get_session(session_id)
     except FileNotFoundError:
-        raise HTTPException(status_code=404, detail=f"session not found: {session_id}")
+        raise HTTPException(status_code=404, detail=session_gone())
     if not _has_step(session, step_id):
-        raise HTTPException(status_code=404, detail=f"step not found: {step_id}")
+        raise HTTPException(status_code=404, detail=step_gone())
     new_id = service.insert_step(session_id, step_id, code=body.code, description=body.description)
     drop_kernel(app, session_id)
     return {
@@ -336,19 +338,19 @@ async def regenerate_step(
     if service.ai_manager is None:
         raise HTTPException(
             status_code=503,
-            detail="AI 엔진이 구성되지 않았습니다 (config/settings.json 의 ai 섹션 확인).",
+            detail=no_ai_engine(),
         )
     try:
         session = service.get_session(session_id)
     except FileNotFoundError:
-        raise HTTPException(status_code=404, detail=f"session not found: {session_id}")
+        raise HTTPException(status_code=404, detail=session_gone())
     step = _find_step(session, step_id)
     if step is None:
-        raise HTTPException(status_code=404, detail=f"step not found: {step_id}")
+        raise HTTPException(status_code=404, detail=step_gone())
 
     user_request = (body.user_request or "").strip() or (_step_field(step, "user_request") or "")
     if not user_request:
-        raise HTTPException(status_code=400, detail="재생성할 user_request 가 없습니다.")
+        raise HTTPException(status_code=400, detail=tr("다시 만들 요청 글이 없습니다. 이 단계는 코드를 직접 고쳐 주세요.", "This step has no request text to regenerate from. Edit its code instead."))
 
     if body.wrong_result is not None:
         failure = wrong_result_context(step, body.wrong_result)
@@ -393,13 +395,13 @@ def confirm_saved(
     try:
         session = service.get_session(session_id)
     except FileNotFoundError:
-        raise HTTPException(status_code=404, detail=f"session not found: {session_id}")
+        raise HTTPException(status_code=404, detail=session_gone())
     step = _find_step(session, step_id)
     if step is None:
-        raise HTTPException(status_code=404, detail=f"step not found: {step_id}")
+        raise HTTPException(status_code=404, detail=step_gone())
     step = step if isinstance(step, dict) else to_dict(step)
     if not confirm(step):
-        raise HTTPException(status_code=409, detail="확인할 저장값이 없습니다.")
+        raise HTTPException(status_code=409, detail=tr("확인할 저장값이 없습니다.", "There is no saved value to confirm."))
     service.update_step(session_id, step_id, {"execution_result": step["execution_result"]})
     return {"success": True}
 
@@ -427,13 +429,13 @@ def add_image_step(
     try:
         service.get_session(session_id)
     except FileNotFoundError:
-        raise HTTPException(status_code=404, detail=f"session not found: {session_id}")
+        raise HTTPException(status_code=404, detail=session_gone())
     folder = session_captures_dir(service, session_id)
     name = re.split(r"[\\/]", body.image)[-1]
     if folder is None or not name or not (folder / name).is_file():
-        raise HTTPException(status_code=404, detail="캡처한 그림을 찾을 수 없습니다. 다시 캡처해 주세요.")
+        raise HTTPException(status_code=404, detail=tr("캡처한 그림을 찾을 수 없습니다. 다시 캡처해 주세요.", "The captured picture was not found. Capture it again."))
     if body.action == "type" and not body.text:
-        raise HTTPException(status_code=422, detail="입력할 내용을 적어 주세요.")
+        raise HTTPException(status_code=422, detail=tr("입력할 내용을 적어 주세요.", "Enter the text to type."))
     code = image_code(body.action, name, body.text)
     service.add_step(
         session_id,
@@ -475,9 +477,9 @@ def add_action_step(
     try:
         session = service.get_session(session_id)
     except FileNotFoundError:
-        raise HTTPException(status_code=404, detail=f"session not found: {session_id}")
+        raise HTTPException(status_code=404, detail=session_gone())
     if body.action == "type" and not body.text:
-        raise HTTPException(status_code=422, detail="입력할 내용을 적어 주세요.")
+        raise HTTPException(status_code=422, detail=tr("입력할 내용을 적어 주세요.", "Enter the text to type."))
     if (
         body.action == "type"
         and body.element.get("is_password_field")
@@ -485,14 +487,14 @@ def add_action_step(
     ):
         raise HTTPException(
             status_code=422,
-            detail="비밀번호 칸입니다. 비밀번호를 그대로 저장하지 않도록 {{secret:이름}} 으로 입력해 주세요.",
+            detail=tr("비밀번호 칸입니다. 비밀번호를 그대로 저장하지 않도록 {{secret:이름}} 으로 입력해 주세요.", "This is a password field. Enter it as {{secret:name}} so the password is not saved as plain text."),
         )
     selenium = is_selenium_session(session)
     code = action_code(body.action, body.element, body.target, body.text, selenium=selenium)
     if not code:
         raise HTTPException(
             status_code=422,
-            detail="이 요소는 버튼으로 만들 수 없습니다. 아래 입력창에 원하는 동작을 적어 주세요.",
+            detail=tr("이 요소는 버튼으로 만들 수 없습니다. 아래 입력창에 원하는 동작을 적어 주세요.", "A button cannot be made for this element. Describe what you want in the box below."),
         )
     service.add_step(
         session_id,

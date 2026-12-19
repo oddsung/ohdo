@@ -22,6 +22,8 @@ from api_server.deps import (
     save_json,
     settings_path,
 )
+from api_server.errors import no_ai_engine
+from core.ui_text import tr
 
 router = APIRouter()
 
@@ -50,14 +52,14 @@ def switch_engine(
     service = get_app_service(request.app)
     name = (body.name or "").strip()
     if not name:
-        raise HTTPException(status_code=400, detail="engine name 이 비어 있습니다.")
+        raise HTTPException(status_code=400, detail=tr("AI 이름이 비어 있습니다.", "The AI name is empty."))
 
     try:
         service.switch_ai_engine(name)
     except RuntimeError:  # AIEngineManager 미주입 (AI 미구성)
         raise HTTPException(
             status_code=503,
-            detail="AI 엔진이 구성되지 않았습니다 (config/settings.json 의 ai 섹션 확인).",
+            detail=no_ai_engine(),
         )
     except ValueError as exc:  # 알 수 없는 엔진 이름
         raise HTTPException(status_code=400, detail=str(exc))

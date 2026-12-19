@@ -93,6 +93,7 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
       ...init,
       headers: {
         Authorization: `Bearer ${token}`,
+        "X-Ohdo-Lang": i18n.language, // 서버가 주는 오류 문장을 화면 언어로 받는다
         ...(init?.body ? { "Content-Type": "application/json" } : {}),
         ...(init?.headers ?? {}),
       },
@@ -110,11 +111,11 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
     }
     // 경로·상태 코드는 기록에만 남기고, 화면에는 서버가 준 문장이나 쉬운 말만 보인다.
     console.warn(`[api] ${path} → HTTP ${res.status}`, detail ?? "");
-    if (typeof detail === "string" && detail.trim()) throw new Error(detail);
     const s = res.status;
+    if (typeof detail === "string" && detail.trim()) throw Object.assign(new Error(detail), { status: s });
     const key =
       s === 401 || s === 403 ? "errors.auth" : s === 404 ? "errors.notFound" : s >= 500 ? "errors.server" : "errors.request";
-    throw new Error(i18n.t(key));
+    throw Object.assign(new Error(i18n.t(key)), { status: s });
   }
   return res.json() as Promise<T>;
 }
