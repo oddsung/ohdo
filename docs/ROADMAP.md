@@ -457,7 +457,7 @@ TS UI v3 트랙으로 Python 외 **Node.js 툴체인**이 개발환경 표준에
 - **Python 브리지**: `api_server/` (FastAPI + uvicorn, `pyproject.toml` deps). 실행 `python -m api_server`.
 - **재현**: `cd desktop_v3 && npm install` — lockfile `package-lock.json` 커밋, `node_modules`/`out`/`dist` 는 `.gitignore`.
 - **실행**: 루트 `uv sync` —> `cd desktop_v3 && npm run dev` (Electron 이 Python 브리지 자동 spawn).
-- **CI (미구현, Phase E 예정)**: electron-builder + Node 매트릭스. 현재는 로컬 빌드만.
+- **CI**: PR 마다 typecheck + build(`ci.yml`). **배포용 설치 파일은 GitHub Actions 에서 만든다**(`release.yml`, 2026-12-19) — 직접 실행하면 초안 릴리스에 올리고, 설치 확인 뒤 공개한다. PC 빌드(`make.ps1`)는 시험용. 절차는 `docs/BUILD.md`.
 
 ---
 
@@ -527,5 +527,6 @@ Phase 0~1 착수 시 가장 먼저 손대야 할 파일 (프로젝트 루트 기
 | 2026-12-18 | **다음 버전: 열려 있는 웹 화면의 구조를 AI 에 알려 줌**(사용자 결정) — 태그·영문 id/class·반복 횟수·글자 모양만. 화면의 글자·주소·입력값은 보내지 않는다. 값을 읽는 요청과 다시 만들기에만. `core/page_outline.py`. |
 | 2026-12-18 | **0.1.5 준비: 완성도 점검**(사용자 요청 — 큰 회사 제품 수준으로) — 105건 점검·수정, 설정에 '단계 최대 실행 시간'(기본 5분, 전에는 60초 고정), 앱을 닫으면 자동화가 멈춤(`/shutdown`, 부모 감시), `%APPDATA%\ohdo\logs\main.log`, 설치본 실사이트 시험. 기록: `devloop/QA_2026-12-18.md` |
 | 2026-12-18 | **0.1.5 범위 추가**(사용자 요청) — 화면 용어 '세션' → '작업', 작업 폴더(`Session.folder`, 목록 묶음용 이름표 — 저장소 스키마에 필드 1개 추가, 예전 파일은 빈 값), 다른 작업의 단계 가져오기(`POST /sessions/{id}/import-steps`, 복사 방식 — 원본과 연결되는 '호출' 방식은 실행 구조 변경이 필요해 보류), 메뉴 정리와 설정의 '화면' 항목(언어·테마·화면 크기·패널), 실패한 단계의 '할 일' 안내(`execution_result.hint`) |
+| 2026-12-19 | 개발환경 표준: 배포용 설치 파일을 개발 PC 가 아니라 GitHub Actions 에서 만든다(`.github/workflows/release.yml` → 초안 릴리스 → 설치 확인 → 공개). 서명은 SignPath 무료 서명으로 결정(사용자 결정) — 자동 빌드가 조건이라 먼저 옮김. 제거할 때 작업·설정을 지울지 묻는다(사용자 결정, `desktop_v3/build/installer.nsh`). §7.5 갱신. |
 | 2026-12-19 | 0.1.7 준비(미배포): 실행해 보나 마나 실패할 AI 답(문법이 틀린 코드, 다시 만들기에서 실패한 코드와 똑같은 코드)은 한 번만 다시 묻는다(`core/code_validator.py` `syntax_problem`·`same_as_failed`, `test_334`). 좁은 창·큰 배율에서 알림이 입력 칸을 가리지 않게. |
 | 2026-12-19 | 0.1.6 (2026-12-19 배포): 업데이트를 받는 동안 진행 표시·실행 중에는 재시작 안내 미룸, 실행 콘솔과 서버 오류 문장이 화면 언어를 따름(`core/ui_text.py`, `X-Ohdo-Lang`), 제품 버전을 `core/version.py` 한 곳에(시험이 pyproject·package.json 과 같은지 확인), CLI AI 를 끝낼 때 자식 프로세스까지, 알림이 콘솔을 가리지 않게. 웹 읽기 주입 함수 `text_after`(글자 다음의 글)·`page_paragraphs`(본문 문단) 추가, `find_and_click` 이 셀레늄 이름('link text')을 알아듣고 하나뿐인 링크를 찾음, `page_items(section=)` 이 다른 글자가 붙은 이름표·이름의 앞부분도 찾음 | 0.1.5 점검에서 미룬 항목 정리 — `devloop/QA_2026-12-18.md` 4차·5차. 버전 올릴 때 세 곳을 함께 바꿀 것(개발환경 표준) |
