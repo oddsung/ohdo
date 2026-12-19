@@ -1062,6 +1062,42 @@ class AppService:
                 system=system_text or None,
             )
 
+        # 실행해 보나 마나 실패할 답이면 한 번만 다시 묻는다: 문법이 틀린 코드, 실패한 코드와 똑같은 코드.
+        # 다시 받은 답이 더 낫지 않으면 처음 답을 그대로 둔다.
+        if response.success and not getattr(response, "partial", False):
+            from .code_validator import same_as_failed, syntax_problem
+
+            failed_code = ""
+            if replaces_step_id is not None and error_context:
+                for s in session.steps:
+                    d = s if isinstance(s, dict) else vars(s)
+                    if d.get("step_id") == replaces_step_id:
+                        failed_code = d.get("step_code") or ""
+            bad = syntax_problem(response.code or "")
+            again = ""
+            if bad:
+                again = (
+                    f"※ 방금 만든 코드는 문법 오류로 실행할 수 없습니다: {bad}. 따옴표·괄호·들여쓰기를 확인해 "
+                    "전체 코드를 다시 작성하세요."
+                )
+            elif same_as_failed(response.code or "", failed_code):
+                again = (
+                    "※ 방금 만든 코드는 실패한 [이전 코드]와 똑같습니다. 같은 코드는 같은 곳에서 또 실패합니다. "
+                    "위의 실행 결과를 근거로 값을 찾는 방법을 바꿔 다시 작성하세요."
+                )
+            if again:
+                if on_progress:
+                    on_progress(tr("만든 코드에 문제가 있어 다시 만드는 중…", "The code had a problem — writing it again…"))
+                second = await self._ai.generate(f"{user_text}\n\n{again}", None, system=system_text or None)
+                if (
+                    second.success
+                    and (second.code or "").strip()
+                    and not getattr(second, "partial", False)
+                    and not syntax_problem(second.code or "")
+                    and not unused_request_files(user_request, second.code or "", prev_codes)
+                ):
+                    response = second
+
         # AI 대화 로그 저장 (성공/실패 모두) — 추후 디버깅·재현용.
         # 백업 [ohdo_20260505_backup/.../step0_prompt.txt + step0_generated_code.py] 처럼
         # 두 파일로 나누는 대신 하나의 파일에 prompt + 응답 합쳐 저장.
