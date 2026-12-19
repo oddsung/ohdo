@@ -204,6 +204,13 @@ _HELPER_HINTS = (
         "limit 은 요청에 개수가 있을 때만 넣고, '전부·모두' 면 넣지 마세요.",
     ),
     (
+        r"다음|아래|밑|뒤에|바로\s*뒤|\bafter\b|\bbelow\b|\bunder\b",
+        r"문단|줄|글|내용|설명|문장|paragraph|text|line",
+        "웹 화면의 어떤 글자 다음·아래에 나오는 글을 읽는 것이면 `text_after(driver, '기준이 되는 글자')` 로 읽으세요 "
+        "(다음 문단·줄의 글자를 돌려주고, 여러 줄이면 count=N). 그 글자가 링크나 굵은 글자 안에 있다고 짐작해 "
+        "선택자를 만들지 마세요.",
+    ),
+    (
         r"순위|\d+\s*위|환율|시세|표(?:에|의|를|로)",
         r"저장|읽|적어|가져|알려|정리|뽑",
         "웹 화면의 표를 읽는 것이면 `page_table(driver, columns=[열 제목, ...], rows=…, limit=…)` 로 읽으세요. "
@@ -942,7 +949,9 @@ class PromptBuilder:
         parts.append(
             "     ⑥-1 웹 값 읽기 표준 함수: 라벨 옆 값('수량: 37개' 등)은 ohdo 가 자동 주입한 "
             "labeled_value(driver, '수량', number=True) 로 읽으세요 (→ 37). 동작 결과는 "
-            "page_changes(driver, page_before) 로 새로 생긴 줄만 받으세요 (가이드 #26)."
+            "page_changes(driver, page_before) 로 새로 생긴 줄만 받으세요 (가이드 #26). "
+            "화면의 어떤 글자 '다음·아래' 에 나오는 글은 text_after(driver, '그 글자') 로 읽으세요 "
+            "(→ 다음 문단·줄의 글자, count=N 이면 목록). 그 글자가 어느 태그 안에 있는지 짐작해 선택자를 만들지 마세요."
         )
         parts.append(
             "     ⑥-2 웹 목록 읽기 표준 함수: 상품·기사처럼 반복되는 목록은 ohdo 가 자동 주입한 "

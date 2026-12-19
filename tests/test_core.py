@@ -11634,7 +11634,7 @@ if __name__ == "__main__":
         self.assert_true(literal not in build(**args)[1], "입력 요청이 아니면 넣지 않음")
         # [설치본 실측 2026-12-18] 구조를 받은 AI 가 목록 제목을 링크 글자만 읽고, '○○ 다음' 을 순서로 짐작하고,
         # 나뉜 문구의 한쪽만 저장했다 (모두 '완료' 로 끝남)
-        for must in ("page_items / page_table 로 읽으세요", "그 글자를 화면에서 찾아", "following-sibling", "모두 읽으세요"):
+        for must in ("page_items / page_table 로 읽으세요", "그 글자를 화면에서 찾아", "text_after(driver,", "모두 읽으세요"):
             self.assert_true(must in text, f"구조 안내에 있어야 함: {must}")
 
         class _Kernel:
@@ -12224,6 +12224,43 @@ if __name__ == "__main__":
         ko_logs = run("")
         self.assert_true(any("1단계" in m for m in ko_logs), f"알려 주지 않으면 한국어: {ko_logs}")
 
+    def test_331_text_after_reads_what_follows_a_line(self):
+        """[설치본 실측 2026-12-19] '○○ 줄 다음 문단' 을 읽는 코드가 절반쯤 첫 시도에 실패했다 —
+        그 글자가 링크 안에 있다고 짐작했다(실제로는 굵은 글자 안). 글자가 든 줄을 찾아 다음 글을 돌려준다."""
+        from core.automation_shim import AUTOMATION_HELPERS_SRC
+        from core.prompt_builder import helper_hints
+
+        class _Driver:
+            title = "csv"
+
+            def __init__(self, *pages):
+                self.pages = list(pages)
+
+            def execute_script(self, js):
+                return self.pages.pop(0) if len(self.pages) > 1 else self.pages[0]
+
+        ns: dict = {}
+        exec(AUTOMATION_HELPERS_SRC, ns)  # noqa: S102
+        ta = ns["text_after"]
+        page = ["csv — CSV file", "Source code:  Lib/csv.py", "   ", "The so-called CSV\n format is common.", "Second para.", "See also"]
+        self.assert_equal(ta(_Driver(page), "Source code", timeout=0), "The so-called CSV format is common.", "빈 줄은 건너뛰고 다음 글")
+        self.assert_equal(ta(_Driver(page), "source  code", timeout=0), "The so-called CSV format is common.", "대소문자·빈칸 차이")
+        self.assert_equal(ta(_Driver(page), "Source code", count=2, timeout=0), ["The so-called CSV format is common.", "Second para."], "여러 줄")
+        self.step("같은 말이 여러 곳 — 그 글자로 시작하는 줄이 먼저")
+        many = ["Read the Notes below.", "Notes", "First note.", "Notes", "Other."]
+        self.assert_equal(ta(_Driver(many), "Notes", timeout=0), "First note.", "시작하는 줄 기준")
+        self.step("없는 글자·마지막 줄 → 예외")
+        msg = self._error_of(lambda: ta(_Driver(page), "License", timeout=0))
+        self.assert_true("찾지 못했습니다" in msg and "License" in msg, f"없는 글자: {msg!r}")
+        msg = self._error_of(lambda: ta(_Driver(page), "See also", timeout=0))
+        self.assert_true("다음에 나오는 글이 없습니다" in msg, f"마지막 줄: {msg!r}")
+        self.step("화면이 늦게 채워지면 다시 본다")
+        self.assert_equal(ta(_Driver(["Loading"], page), "Source code", timeout=3), "The so-called CSV format is common.", "다시 봄")
+        self.step("요청에 맞을 때만 안내")
+        hints = " ".join(helper_hints("Source code 줄 다음에 나오는 첫 설명 문단을 저장해줘", {"web"}))
+        self.assert_true("text_after" in hints, "글자 다음의 글 → 안내")
+        self.assert_true("text_after" not in " ".join(helper_hints("상품 목록 5개를 저장해줘", {"web"})), "무관한 요청에는 없음")
+        self.assert_true("text_after" not in " ".join(helper_hints("다음 문단을 저장해줘", {"desktop"})), "웹이 아니면 없음")
 
 if __name__ == "__main__":
     from tests.test_runner import TestRunner
