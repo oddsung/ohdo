@@ -12439,6 +12439,109 @@ if __name__ == "__main__":
         step, prompts = run([broken, "print('b)"], False)
         self.assert_true(len(prompts) == 2 and step is not None and "'a)" in (step.step_code or step.generated_code), "처음 답 유지")
 
+    def test_335_click_that_opens_a_tab_moves_to_it(self):
+        """[사용자 실측 2026-12-21, 네이버 '지도' → '지하철'] 클릭이 새 탭을 열었는데 옛 탭에 남아,
+        다음 클릭이 옛 탭과 그 안의 프레임 11개를 다 뒤진 뒤에야(70초 넘게) 새 탭에서 눌렸다."""
+        import io
+        import time
+        from contextlib import redirect_stdout
+
+        from core.automation_shim import AUTOMATION_HELPERS_SRC
+
+        ns: dict = {}
+        exec(AUTOMATION_HELPERS_SRC, ns)
+
+        class _El:
+            rect = {"x": 5, "y": 5, "width": 10, "height": 10}
+
+            def __init__(self, driver, opens=None):
+                self.driver, self.opens = driver, opens
+
+            def is_displayed(self):
+                return True
+
+            def click(self):
+                self.driver.clicked.append(self.driver.current_window_handle)
+                if self.opens:
+                    self.driver.window_handles.append(self.opens)
+
+        class _Switch:
+            def __init__(self, driver):
+                self.driver = driver
+
+            def window(self, handle):
+                self.driver.current_window_handle = handle
+
+            def default_content(self):
+                pass
+
+            def frame(self, _f):
+                pass
+
+        class _Driver:
+            session_id = "s1"
+
+            def __init__(self, pages, frames=0):
+                self.pages, self.frames = pages, frames  # 탭 → {찾는 글자: 클릭하면 열리는 탭}
+                self.current_window_handle, self.window_handles, self.clicked = "a", ["a"], []
+                self.switch_to = _Switch(self)
+
+            def find_elements(self, by, value):
+                if by == "tag name":
+                    return [object()] * self.frames
+                page = self.pages.get(self.current_window_handle, {})
+                return [_El(self, opens) for word, opens in page.items() if word in value]
+
+            def find_element(self, by, value):
+                found = self.find_elements(by, value)
+                if not found:
+                    from selenium.common.exceptions import NoSuchElementException
+
+                    raise NoSuchElementException(value)
+                return found[0]
+
+            def execute_script(self, script, *args):
+                if "click()" in script:
+                    args[0].click()
+                    return None
+                return {"x": -1, "y": -1, "w": 10, "h": 10, "width": 10, "height": 10}
+
+        def click(driver, word, **kw):
+            out = io.StringIO()
+            began = time.time()
+            with redirect_stdout(out):
+                ns["find_and_click"](driver, [("text", word)], **kw)
+            return out.getvalue(), time.time() - began
+
+        self.step("새 탭을 여는 클릭 → 그 탭으로 옮기고 알린다")
+        d = _Driver({"a": {"지도": "b"}, "b": {"지하철": None}})
+        said, _ = click(d, "지도")
+        self.assert_true(d.current_window_handle == "b" and "새 탭" in said, f"옮김: {d.current_window_handle} {said!r}")
+        self.step("다음 클릭은 새 탭에서 바로")
+        said, took = click(d, "지하철")
+        self.assert_true(d.clicked == ["a", "b"] and took < 2 and "새 탭" not in said, f"바로 누름: {d.clicked} {took:.1f}초")
+        self.step("새 탭이 열리지 않는 클릭은 그대로")
+        d = _Driver({"a": {"확인": None}})
+        said, took = click(d, "확인")
+        self.assert_true(d.current_window_handle == "a" and "새 탭" not in said and took < 2, f"그대로: {took:.1f}초")
+        self.step("클릭이 끝난 뒤 늦게 열린 탭도 다음 클릭 때 따라간다")
+        d = _Driver({"a": {"지도": None}, "b": {"지하철": None}})
+        click(d, "지도")
+        d.window_handles.append("b")
+        said, _ = click(d, "지하철")
+        self.assert_true(d.clicked == ["a", "b"] and "새 탭" in said, f"따라감: {d.clicked}")
+        self.step("없는 글자: 프레임이 많아도 오래 걸리지 않고 실패한다")
+        d = _Driver({"a": {}}, frames=11)
+        began = time.time()
+        msg = ""
+        try:
+            ns["find_and_click"](d, [("text", "없는글자")], timeout=1)
+        except Exception as exc:
+            msg = str(exc)
+        # 전에는 프레임마다 4초씩(11개면 44초) 기다렸다
+        self.assert_true("클릭 실패" in msg and time.time() - began < 25, f"{time.time() - began:.1f}초: {msg[:60]!r}")
+
+
 if __name__ == "__main__":
     from tests.test_runner import TestRunner
 
