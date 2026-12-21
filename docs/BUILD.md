@@ -23,6 +23,28 @@ Electron 메인이 시작 시 `ohdo-bridge.exe --port <p> --data-dir <userData>/
 
 ---
 
+## 배포용 설치 파일은 GitHub 에서 만든다 (2026-12-19 부터)
+
+배포하는 설치 파일은 개발 PC 가 아니라 GitHub Actions(`.github/workflows/release.yml`, GitHub 이 띄운
+Windows)에서 만든다. 누가 어느 PC 에서 만들었는지에 따라 결과가 달라지지 않게 하고, 무료 코드 서명
+(SignPath — 자동 빌드에서 나온 파일만 서명해 준다)을 받을 수 있게 하기 위해서다. 아래 0~3단계는 그
+워크플로가 하는 일이며, PC 에서 시험용으로 만들 때도 그대로 쓴다(`desktop_v3\build\make.ps1`).
+
+배포 순서:
+
+1. 버전을 세 곳(`pyproject.toml`, `desktop_v3/package.json`, `core/version.py`)에서 올리고 `main` 에 병합한다.
+2. 워크플로를 실행한다: `gh workflow run release.yml --ref main` (또는 Actions → Release build → Run workflow).
+   설치 파일·blockmap·`latest.yml` 이 **초안** 릴리스 `v<버전>` 에 올라간다. 초안은 공개되지 않고
+   앱의 자동 업데이트에도 잡히지 않는다. 같은 버전으로 다시 실행하면 앞선 초안을 지우고 새로 만든다.
+3. 초안의 설치 파일을 받아 설치해 확인한다: `gh release download v<버전> --pattern "*setup.exe"`.
+4. 안내문을 쓰고 공개한다: `gh release edit v<버전> --notes-file <파일> --draft=false --latest`.
+   확인한 그 파일이 그대로 나간다. 공개된 버전은 워크플로가 덮어쓰지 않는다(버전을 올려야 한다).
+
+빌드에 쓰이는 파일(`desktop_v3/build/**`, `package.json`, `pyproject.toml`, `uv.lock`, 워크플로)을 바꾼 PR 에서는
+같은 워크플로가 설치 파일이 만들어지는지만 확인한다(릴리스는 만들지 않고, 파일은 그 실행의 Artifacts 에 14일).
+
+---
+
 ## 0. 사전 준비 (1회)
 
 | 도구 | 용도 | 확인 |

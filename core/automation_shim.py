@@ -740,9 +740,45 @@ def save_as_to_path(path, win=None):
 # NameError 가 났다(실측 2026-12-15). 주입해 두면 언제나 쓸 수 있다.) ──────────────
 
 
+_OHDO_TABS = globals().get("_OHDO_TABS") or {}  # 브라우저마다 마지막으로 본 탭 목록
+
+
+def _ohdo_new_tab(driver, known, wait=0.0):
+    """known 에 없던 탭이 생겼으면 그 탭으로 옮긴다 (wait 초까지 기다려 본다). 옮겼으면 True."""
+    import time as _t
+    end = _t.time() + wait
+    while True:
+        try: fresh = [h for h in driver.window_handles if h not in known]
+        except Exception: return False
+        if fresh:
+            try: driver.switch_to.window(fresh[-1])
+            except Exception: return False
+            print("참고: 새 탭이 열려 그 탭으로 옮겼습니다. 다음 동작은 새 탭에서 합니다.")
+            return True
+        if _t.time() >= end: return False
+        _t.sleep(0.05)
+
+
 def find_and_click(driver, locators, timeout=10, visible_only=False):
     """범용 웹 요소 클릭 함수.
-    새 탭/창·iframe 자동 탐색, PUA 아이콘 문자 자동 처리, off-canvas JS click 지원."""
+    새 탭/창·iframe 자동 탐색, PUA 아이콘 문자 자동 처리, off-canvas JS click 지원.
+    클릭으로 새 탭이 열리면 그 탭으로 옮긴다 — 다음 동작은 새 탭에서 한다
+    (실측 2026-12-21, 네이버 '지도': 옛 탭에 남아 다음 클릭이 70초 넘게 걸렸다)."""
+    key = getattr(driver, 'session_id', None) or id(driver)
+    try: before = list(driver.window_handles)
+    except Exception: before = None
+    if before is not None and _OHDO_TABS.get(key):
+        if _ohdo_new_tab(driver, _OHDO_TABS[key]):  # 앞 단계의 클릭이 늦게 연 탭
+            before = list(driver.window_handles)
+    el = _ohdo_find_and_click(driver, locators, timeout, visible_only)
+    if before is not None:
+        _ohdo_new_tab(driver, before, 0.4)
+        try: _OHDO_TABS[key] = list(driver.window_handles)
+        except Exception: pass
+    return el
+
+
+def _ohdo_find_and_click(driver, locators, timeout=10, visible_only=False):
     import time as _t, re as _re
     from selenium.webdriver.support.ui import WebDriverWait
     from selenium.webdriver.support import expected_conditions as EC
@@ -823,9 +859,10 @@ def find_and_click(driver, locators, timeout=10, visible_only=False):
     orig = None
     try: orig = driver.current_window_handle
     except Exception: pass
-    for strat, val in locators:
+    for _i, (strat, val) in enumerate(locators):
         by, bval = _bv(strat, val)
-        try: return _click(driver, by, bval, visible_only, timeout)  # 현재 컨텍스트
+        # 첫 로케이터만 끝까지 기다린다 — 그동안 페이지는 다 떴으므로 뒤의 것은 짧게 본다
+        try: return _click(driver, by, bval, visible_only, timeout if _i == 0 else min(timeout, 2))  # 현재 컨텍스트
         except Exception as e: last_err = e
         try:  # 새 탭/창 탐색
             for h in driver.window_handles:
@@ -842,9 +879,9 @@ def find_and_click(driver, locators, timeout=10, visible_only=False):
         try:  # iframe 탐색
             driver.switch_to.default_content()
             for _f in driver.find_elements(By.TAG_NAME,'iframe'):
-                try:
+                try:  # 프레임마다 오래 기다리면 프레임이 많은 페이지에서 몇 분이 걸린다 (네이버 첫 화면 11개)
                     driver.switch_to.frame(_f)
-                    return _click(driver, by, bval, visible_only, min(timeout,4))
+                    return _click(driver, by, bval, visible_only, min(timeout,0.5))
                 except Exception: driver.switch_to.default_content()
         except Exception as e:
             last_err = e

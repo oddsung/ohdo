@@ -972,7 +972,7 @@ export function ChatPanel({ sessionId }: { sessionId: string }) {
           />
         ))}
 
-      <div className="border-t border-black/20 p-3">
+      <div data-testid="chat-composer" className="border-t border-black/20 p-3">
         <div className="flex items-end gap-2">
           <Button
             size="icon"

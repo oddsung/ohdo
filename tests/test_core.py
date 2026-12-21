@@ -12377,6 +12377,171 @@ if __name__ == "__main__":
         js = ns["_OHDO_ITEMS_JS"]
         self.assert_true("nodeType === 3" in js and "own === section" in js and "indexOf(section) === 0" in js, "직접 가진 글자·이름의 앞부분으로도 비교")
 
+    def test_334_useless_answer_is_asked_again_once(self):
+        """[설치본 실측 2026-12-19] 다시 만들기가 실패한 코드를 그대로 돌려줘 같은 곳에서 또 실패했고,
+        문법이 틀린 코드가 단계로 저장돼 실행에서야 드러났다. 그런 답은 한 번만 다시 묻는다."""
+        import asyncio
+
+        from core.adapters.base_adapter import AIResponse
+        from core.app_service import AppService, PromptBuilder
+        from core.code_validator import same_as_failed, syntax_problem
+        from core.session_manager import Step
+        from core.storage.local_json import LocalJsonRepository
+
+        self.step("판정 함수")
+        self.assert_equal(syntax_problem("x = 1\nprint(x)"), "", "바른 코드")
+        self.assert_true("2번째 줄" in syntax_problem("x = 1\nprint('a)"), "틀린 줄을 알려 줌")
+        failed = "els = d.find('p')\nif not els:\n    raise RuntimeError('없음')"
+        self.assert_true(same_as_failed("import os\n# 고침\n\n" + failed.replace("    ", "\t"), failed), "주석·빈 줄만 다름")
+        self.assert_true(not same_as_failed(failed.replace("'p'", "'main p'"), failed), "고친 코드")
+        self.assert_true(not same_as_failed(failed, "") and not same_as_failed(failed, "# 주석뿐"), "비교할 코드 없음")
+
+        class _FakeAI:
+            def __init__(self, codes):
+                self.codes, self.prompts = list(codes), []
+
+            async def generate(self, prompt, images=None, system=None):
+                self.prompts.append(prompt)
+                code = self.codes.pop(0)
+                return AIResponse(success=True, code=code, text=code)
+
+        good = "els = d.find('main p')\nprint(len(els))"
+
+        def run(codes, regenerate):
+            with tempfile.TemporaryDirectory() as tmp:
+                repo, ai = LocalJsonRepository(data_dir=Path(tmp)), _FakeAI(codes)
+                svc = AppService(session_repo=repo, ai_manager=ai)
+                sess = svc.create_session(title="again")
+                repo.add_step(sess, Step(user_request="첫 문단 읽어줘", generated_code=failed, step_code=failed))
+                sess = svc.get_session(sess.session_id)
+                first = sess.steps[0]
+                sid = first.get("step_id") if isinstance(first, dict) else first.step_id
+                kwargs = {"replaces_step_id": sid, "error_context": "[이전 코드]\n" + failed} if regenerate else {}
+                step, resp = asyncio.run(
+                    svc.generate_step(session=sess, user_request="첫 문단 읽어줘", prompt_builder=PromptBuilder({}), **kwargs)
+                )
+                return step, ai.prompts
+
+        self.step("실패한 코드와 같은 답 → 한 번 다시 묻고 새 답을 씀")
+        step, prompts = run([failed, good], True)
+        self.assert_true(len(prompts) == 2 and "똑같습니다" in prompts[1], f"다시 물음: {len(prompts)}")
+        self.assert_true("main p" in step.step_code, f"새 답: {step.step_code!r}")
+        self.step("또 같은 답이어도 두 번까지만 — 끝없이 묻지 않는다")
+        step, prompts = run([failed, failed, good], True)
+        self.assert_equal(len(prompts), 2, "두 번")
+        self.step("고친 답이면 다시 묻지 않는다 / 새 단계에서는 비교하지 않는다")
+        self.assert_equal(len(run([good], True)[1]), 1, "고친 답")
+        self.assert_equal(len(run([failed], False)[1]), 1, "새 단계")
+        self.step("문법이 틀린 답 → 한 번 다시 묻고, 다시 받은 답도 틀리면 처음 답을 둔다")
+        broken = "print('a)"
+        step, prompts = run([broken, good], False)
+        self.assert_true(len(prompts) == 2 and "문법 오류" in prompts[1] and "main p" in step.step_code, "문법 오류 → 다시")
+        step, prompts = run([broken, "print('b)"], False)
+        self.assert_true(len(prompts) == 2 and step is not None and "'a)" in (step.step_code or step.generated_code), "처음 답 유지")
+
+    def test_335_click_that_opens_a_tab_moves_to_it(self):
+        """[사용자 실측 2026-12-21, 네이버 '지도' → '지하철'] 클릭이 새 탭을 열었는데 옛 탭에 남아,
+        다음 클릭이 옛 탭과 그 안의 프레임 11개를 다 뒤진 뒤에야(70초 넘게) 새 탭에서 눌렸다."""
+        import io
+        import time
+        from contextlib import redirect_stdout
+
+        from core.automation_shim import AUTOMATION_HELPERS_SRC
+
+        ns: dict = {}
+        exec(AUTOMATION_HELPERS_SRC, ns)
+
+        class _El:
+            rect = {"x": 5, "y": 5, "width": 10, "height": 10}
+
+            def __init__(self, driver, opens=None):
+                self.driver, self.opens = driver, opens
+
+            def is_displayed(self):
+                return True
+
+            def click(self):
+                self.driver.clicked.append(self.driver.current_window_handle)
+                if self.opens:
+                    self.driver.window_handles.append(self.opens)
+
+        class _Switch:
+            def __init__(self, driver):
+                self.driver = driver
+
+            def window(self, handle):
+                self.driver.current_window_handle = handle
+
+            def default_content(self):
+                pass
+
+            def frame(self, _f):
+                pass
+
+        class _Driver:
+            session_id = "s1"
+
+            def __init__(self, pages, frames=0):
+                self.pages, self.frames = pages, frames  # 탭 → {찾는 글자: 클릭하면 열리는 탭}
+                self.current_window_handle, self.window_handles, self.clicked = "a", ["a"], []
+                self.switch_to = _Switch(self)
+
+            def find_elements(self, by, value):
+                if by == "tag name":
+                    return [object()] * self.frames
+                page = self.pages.get(self.current_window_handle, {})
+                return [_El(self, opens) for word, opens in page.items() if word in value]
+
+            def find_element(self, by, value):
+                found = self.find_elements(by, value)
+                if not found:
+                    from selenium.common.exceptions import NoSuchElementException
+
+                    raise NoSuchElementException(value)
+                return found[0]
+
+            def execute_script(self, script, *args):
+                if "click()" in script:
+                    args[0].click()
+                    return None
+                return {"x": -1, "y": -1, "w": 10, "h": 10, "width": 10, "height": 10}
+
+        def click(driver, word, **kw):
+            out = io.StringIO()
+            began = time.time()
+            with redirect_stdout(out):
+                ns["find_and_click"](driver, [("text", word)], **kw)
+            return out.getvalue(), time.time() - began
+
+        self.step("새 탭을 여는 클릭 → 그 탭으로 옮기고 알린다")
+        d = _Driver({"a": {"지도": "b"}, "b": {"지하철": None}})
+        said, _ = click(d, "지도")
+        self.assert_true(d.current_window_handle == "b" and "새 탭" in said, f"옮김: {d.current_window_handle} {said!r}")
+        self.step("다음 클릭은 새 탭에서 바로")
+        said, took = click(d, "지하철")
+        self.assert_true(d.clicked == ["a", "b"] and took < 2 and "새 탭" not in said, f"바로 누름: {d.clicked} {took:.1f}초")
+        self.step("새 탭이 열리지 않는 클릭은 그대로")
+        d = _Driver({"a": {"확인": None}})
+        said, took = click(d, "확인")
+        self.assert_true(d.current_window_handle == "a" and "새 탭" not in said and took < 2, f"그대로: {took:.1f}초")
+        self.step("클릭이 끝난 뒤 늦게 열린 탭도 다음 클릭 때 따라간다")
+        d = _Driver({"a": {"지도": None}, "b": {"지하철": None}})
+        click(d, "지도")
+        d.window_handles.append("b")
+        said, _ = click(d, "지하철")
+        self.assert_true(d.clicked == ["a", "b"] and "새 탭" in said, f"따라감: {d.clicked}")
+        self.step("없는 글자: 프레임이 많아도 오래 걸리지 않고 실패한다")
+        d = _Driver({"a": {}}, frames=11)
+        began = time.time()
+        msg = ""
+        try:
+            ns["find_and_click"](d, [("text", "없는글자")], timeout=1)
+        except Exception as exc:
+            msg = str(exc)
+        # 전에는 프레임마다 4초씩(11개면 44초) 기다렸다
+        self.assert_true("클릭 실패" in msg and time.time() - began < 25, f"{time.time() - began:.1f}초: {msg[:60]!r}")
+
+
 if __name__ == "__main__":
     from tests.test_runner import TestRunner
 

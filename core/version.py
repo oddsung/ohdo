@@ -5,4 +5,4 @@
 pyproject.toml · desktop_v3/package.json 과 같은 값이어야 한다(단위 시험이 지킨다).
 """
 
-VERSION = "0.1.6"
+VERSION = "0.1.7"

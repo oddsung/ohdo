@@ -1,0 +1,131 @@
+# 설치 파일을 GitHub 에서 만든다 (개발 PC 가 아니라 GitHub 이 띄운 Windows 에서).
+#
+#   - 직접 실행(Actions → Release build → Run workflow, 또는 `gh workflow run release.yml --ref main`):
+#     설치 파일을 만들고 '초안' 릴리스(v<버전>)에 올린다. 초안은 공개되지 않고 자동 업데이트에도 잡히지 않는다.
+#     초안의 설치 파일로 설치를 확인한 뒤 초안을 공개하면 그것이 배포다 — 확인한 파일이 그대로 나간다.
+#   - 빌드에 쓰이는 파일을 바꾼 PR: 설치 파일이 만들어지는지만 본다(릴리스는 만들지 않음).
+#
+# 절차와 까닭은 docs/BUILD.md '0. GitHub 에서 만들기' 참조.
+
+name: Release build
+
+on:
+  workflow_dispatch: {}
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/release.yml
+      - desktop_v3/build/**
+      - desktop_v3/package.json
+      - desktop_v3/package-lock.json
+      - pyproject.toml
+      - uv.lock
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: 설치 파일 만들기 (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v3
+        with:
+          enable-cache: true
+
+      # 개발 PC 와 같은 파이썬·노드로 만든다 (실행기 안에 파이썬이 통째로 들어간다)
+      - name: 파이썬 의존성 (.venv — make.ps1 이 이 자리를 쓴다)
+        run: uv sync --python 3.12 --extra build
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop_v3/package-lock.json
+
+      - run: npm ci
+        working-directory: desktop_v3
+
+      - name: 버전이 세 곳에서 같은지
+        id: meta
+        shell: pwsh
+        run: |
+          $pkg = (Get-Content desktop_v3/package.json -Raw | ConvertFrom-Json).version
+          $core = (Select-String -Path core/version.py -Pattern 'VERSION = "([^"]+)"').Matches[0].Groups[1].Value
+          $py = (Select-String -Path pyproject.toml -Pattern '^version = "([^"]+)"').Matches[0].Groups[1].Value
+          if ($pkg -ne $core -or $pkg -ne $py) { throw "버전이 다릅니다: package.json=$pkg core/version.py=$core pyproject.toml=$py" }
+          "version=$pkg" >> $env:GITHUB_OUTPUT
+
+      - name: 설치 파일 만들기 (실행기 → 라이브러리 확인 → 설치 파일)
+        shell: pwsh
+        env:
+          PYTHONUTF8: "1"
+        run: ./desktop_v3/build/make.ps1 -Installer
+
+      - name: 만들어진 파일 확인
+        shell: pwsh
+        run: |
+          $v = "${{ steps.meta.outputs.version }}"
+          $dir = "desktop_v3/release"
+          $setup = "$dir/ohdo-$v-setup.exe"
+          foreach ($f in $setup, "$setup.blockmap", "$dir/latest.yml") { if (-not (Test-Path $f)) { throw "없음: $f" } }
+          if (-not (Select-String -Path "$dir/latest.yml" -Pattern "^version: $([regex]::Escape($v))$" -Quiet)) { throw "latest.yml 의 버전이 $v 가 아닙니다" }
+          if (Get-ChildItem "$dir/win-unpacked/resources" -Recurse -Filter settings.json) { throw "설치본에 settings.json 이 들어 있습니다" }
+          $hash = (Get-FileHash $setup -Algorithm SHA256).Hash
+          $mb = [math]::Round((Get-Item $setup).Length / 1MB, 1)
+          "### ohdo $v`n`n- 설치 파일: ``ohdo-$v-setup.exe`` ($mb MB)`n- SHA256: ``$hash``" >> $env:GITHUB_STEP_SUMMARY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ohdo-setup
+          path: |
+            desktop_v3/release/ohdo-*-setup.exe
+            desktop_v3/release/ohdo-*-setup.exe.blockmap
+            desktop_v3/release/latest.yml
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
+  draft:
+    name: 초안 릴리스에 올리기
+    if: github.event_name == 'workflow_dispatch'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: v${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ohdo-setup
+          path: out
+
+      - name: 이미 공개된 버전이면 멈춤, 앞선 초안이면 지우고 다시
+        run: |
+          state=$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null || echo none)
+          if [ "$state" = "false" ]; then
+            echo "::error::$TAG 는 이미 공개된 릴리스입니다. 버전을 올린 뒤 다시 실행하세요."
+            exit 1
+          fi
+          if [ "$state" = "true" ]; then gh release delete "$TAG" --yes; fi
+
+      - name: 초안 만들기
+        run: |
+          hash=$(sha256sum out/ohdo-*-setup.exe | cut -d' ' -f1 | tr a-f A-F)
+          printf '확인 중인 빌드입니다. 설치를 확인한 뒤 공개합니다.\n\nSHA256: `%s`\n' "$hash" > notes.md
+          gh release create "$TAG" out/ohdo-*-setup.exe out/ohdo-*-setup.exe.blockmap out/latest.yml \
+            --draft --target "$GITHUB_SHA" --title "$TAG" --notes-file notes.md
+          echo "초안: $(gh release view "$TAG" --json url --jq .url)" >> "$GITHUB_STEP_SUMMARY"
